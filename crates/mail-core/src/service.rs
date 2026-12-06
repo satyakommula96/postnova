@@ -86,6 +86,9 @@ pub struct MailService {
     outbox_started: Arc<std::sync::atomic::AtomicBool>,
     /// Download every folder's older mail too, not just the newest.
     full_history: Arc<std::sync::atomic::AtomicBool>,
+    /// Addresses already looked up in their Web Key Directory this run,
+    /// so a composer does not ask their server again on every change.
+    wkd_tried: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl MailService {
@@ -112,6 +115,7 @@ impl MailService {
             outbox_wake: Arc::default(),
             outbox_started: Arc::default(),
             full_history: Arc::default(),
+            wkd_tried: Arc::default(),
         }
     }
 
@@ -233,6 +237,31 @@ impl MailService {
     }
 
     /// An attachment's (file name, MIME type, bytes), from the cached message.
+    /// Finds public keys for `emails` and imports them: first a key the
+    /// address announced in mail it sent (Autocrypt), then its domain's
+    /// Web Key Directory (asked once per run). Blocking (runs GnuPG):
+    /// call off the UI thread. Returns the addresses a key was found for.
+    pub fn find_keys(&self, gpg: &crate::crypto::Gpg, emails: &[String]) -> Vec<String> {
+        let mut found = Vec::new();
+        for email in emails {
+            let email = email.trim().to_ascii_lowercase();
+            let announced = self.db.lock().unwrap().autocrypt_key(&email).ok().flatten();
+            if announced.is_some_and(|key| gpg.import_announced(&key, &email)) {
+                tracing::info!("key found with Autocrypt");
+                found.push(email);
+                continue;
+            }
+            if !self.wkd_tried.lock().unwrap().insert(email.clone()) {
+                continue;
+            }
+            if gpg.locate_by_wkd(&email) {
+                tracing::info!("key found in a Web Key Directory");
+                found.push(email);
+            }
+        }
+        found
+    }
+
     pub fn attachment(&self, id: MessageId, index: usize) -> Result<(String, String, Vec<u8>)> {
         let raw = self
             .db
@@ -1159,6 +1188,17 @@ impl MailService {
         let db = self.db.lock().unwrap();
         db.store_body(id, raw, &parse::preview(&body.text), &body.text)?;
         db.set_has_attachments(id, !body.attachments.is_empty())?;
+        // A key the sender announced, kept for when the user writes to
+        // them encrypted. Not from junk: anyone can claim any address.
+        if let Some(announced) = crate::autocrypt::from_message(raw)
+            && let Ok(summary) = db.message(id)
+            && db
+                .folder(summary.folder_id)
+                .is_ok_and(|f| f.role != Some(FolderRole::Junk))
+            && let Err(e) = db.remember_autocrypt(&announced, summary.date)
+        {
+            tracing::debug!("could not keep an Autocrypt key: {e}");
+        }
         Ok(body)
     }
 
@@ -1628,16 +1668,15 @@ impl MailService {
     pub async fn send(&self, account: AccountId, out: Outgoing) -> Result<()> {
         let account = self.db.lock().unwrap().account(account)?;
         let credential = self.credential(&account).await?;
-        // Signing and encrypting run GnuPG, which may wait for the user's
-        // passphrase: off the async threads.
-        let message = if out.sign || out.encrypt {
+        // Building runs GnuPG (signing and encrypting may wait for the
+        // user's passphrase; the Autocrypt header needs the user's key):
+        // off the async threads.
+        let message = {
             let config = account.config.clone();
             let out = out.clone();
             tokio::task::spawn_blocking(move || smtp::build(&config, &out))
                 .await
                 .map_err(|e| Error::Message(e.to_string()))??
-        } else {
-            smtp::build(&account.config, &out)?
         };
         tracing::info!(
             account = account.id,

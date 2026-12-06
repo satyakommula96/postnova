@@ -465,10 +465,11 @@ impl App {
             return Task::none();
         }
         self.key_check_pending = Some(check.clone());
+        let service = self.service.clone().ok();
         cosmic::task::future(async move {
             let note = tokio::task::spawn_blocking({
                 let check = check.clone();
-                move || check.run()
+                move || check.run(service.as_ref())
             })
             .await
             .unwrap_or_else(|e| (true, e.to_string()));

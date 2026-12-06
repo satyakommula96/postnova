@@ -248,6 +248,79 @@ impl Gpg {
         .is_ok_and(|(ok, out, _)| ok && !out.is_empty())
     }
 
+    /// The user's own OpenPGP public key for `email`, in its smallest
+    /// form (for an `Autocrypt:` header); `None` without a secret key.
+    pub fn own_public_key(&self, email: &str) -> Option<Vec<u8>> {
+        if !self.has_secret_key(Scheme::Pgp, email) {
+            return None;
+        }
+        self.run(
+            Scheme::Pgp,
+            &[
+                "--export-options",
+                "export-minimal",
+                "--export",
+                &format!("<{email}>"),
+            ],
+            b"",
+        )
+        .ok()
+        .filter(|(ok, out, _)| *ok && !out.is_empty())
+        .map(|(_, out, _)| out)
+    }
+
+    /// Whether `data` holds only public keys (no secret ones), one of
+    /// them with a user ID for `email`. Nothing is imported.
+    fn is_public_key_for(&self, data: &[u8], email: &str) -> bool {
+        let Ok((true, out, _)) = self.run(Scheme::Pgp, &["--with-colons", "--show-keys"], data)
+        else {
+            return false;
+        };
+        let listing = String::from_utf8_lossy(&out);
+        let wanted = format!("<{}>", email.to_ascii_lowercase());
+        let mut public = false;
+        let mut named = false;
+        for line in listing.lines() {
+            let fields: Vec<&str> = line.split(':').collect();
+            match fields[0] {
+                "sec" | "ssb" => return false,
+                "pub" => public = true,
+                "uid" => {
+                    named |= fields
+                        .get(9)
+                        .is_some_and(|uid| uid.to_ascii_lowercase().contains(&wanted));
+                }
+                _ => {}
+            }
+        }
+        public && named
+    }
+
+    /// Imports a key someone announced for `email` (with Autocrypt), if
+    /// it is a public key for that address and nothing more.
+    pub fn import_announced(&self, data: &[u8], email: &str) -> bool {
+        self.is_public_key_for(data, email)
+            && self
+                .import(Scheme::Pgp, data)
+                .is_ok_and(|i| i.new > 0 || i.unchanged > 0)
+    }
+
+    /// Looks `email`'s key up in its domain's Web Key Directory (asking
+    /// that domain's server only) and imports it when found.
+    pub fn locate_by_wkd(&self, email: &str) -> bool {
+        self.run(
+            Scheme::Pgp,
+            &[
+                "--auto-key-locate",
+                "clear,wkd,nodefault",
+                "--locate-external-keys",
+                email,
+            ],
+            b"",
+        )
+        .is_ok_and(|(ok, out, _)| ok && !out.is_empty())
+    }
+
     /// The addresses among `emails` without a usable public key.
     pub fn missing_keys(&self, scheme: Scheme, emails: &[String]) -> Vec<String> {
         emails
@@ -831,6 +904,68 @@ pub(crate) mod tests {
         let draft = crate::smtp::build_draft(&account, &letter(true, false), "d@x").unwrap();
         assert!(String::from_utf8_lossy(&draft.formatted()).contains("Meet at noon"));
         assert!(crate::smtp::build_draft(&account, &letter(true, true), "d@x").is_err());
+    }
+
+    /// Sent mail announces the sender's key (Autocrypt); someone else's
+    /// keyring takes it only as a public key for that address.
+    #[test]
+    fn keys_announced_with_autocrypt() {
+        let Some((_dir, ada)) = test_keyring() else {
+            return;
+        };
+        let account = crate::config::guess_config("Ada", "ada@example.org");
+        let raw = crate::smtp::build_with(&account, &letter(false, false), &ada)
+            .unwrap()
+            .formatted();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(
+            text.contains("Autocrypt: addr=ada@example.org; keydata=\r\n "),
+            "{text}"
+        );
+        let announced = crate::autocrypt::from_message(&raw).expect("announced");
+        assert_eq!(
+            Some(announced.keydata.clone()),
+            ada.own_public_key("ada@example.org")
+        );
+
+        let other_home = tempfile::tempdir().unwrap();
+        let bob = Gpg::with_home(other_home.path());
+        assert!(
+            !bob.import_announced(&announced.keydata, "eve@example.org"),
+            "wrong address"
+        );
+        let secret = ada
+            .run(
+                Scheme::Pgp,
+                &[
+                    "--pinentry-mode",
+                    "loopback",
+                    "--passphrase",
+                    "",
+                    "--export-secret-keys",
+                    "ada@example.org",
+                ],
+                b"",
+            )
+            .unwrap()
+            .1;
+        assert!(!secret.is_empty());
+        assert!(
+            !bob.import_announced(&secret, "ada@example.org"),
+            "secret keys are refused"
+        );
+        assert_eq!(
+            bob.missing_keys(Scheme::Pgp, &["ada@example.org".into()])
+                .len(),
+            1
+        );
+        assert!(bob.import_announced(&announced.keydata, "ada@example.org"));
+        assert!(
+            bob.missing_keys(Scheme::Pgp, &["ada@example.org".into()])
+                .is_empty()
+        );
+        // Without a key of one's own, nothing is announced.
+        assert_eq!(bob.own_public_key("bob@example.org"), None);
     }
 
     #[test]
