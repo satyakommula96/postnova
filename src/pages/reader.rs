@@ -1174,6 +1174,11 @@ fn text_tools<'a>(id: MessageId) -> Vec<Element<'a, Message>> {
             Message::ToggleSelectText(id),
         ),
         html_view::tool("edit-copy-symbolic", fl!("copy-all"), Message::CopyText(id)),
+        html_view::tool(
+            "document-print-symbolic",
+            fl!("print"),
+            Message::MakePdf(id, crate::app::PdfFor::Print),
+        ),
     ]
 }
 

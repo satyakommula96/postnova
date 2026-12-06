@@ -123,7 +123,7 @@ pub fn view<'a>(
 /// The right-click menu of a message in the list.
 fn row_menu(m: &MessageSummary, snoozed_view: bool) -> Vec<widget::menu::Tree<Message>> {
     use crate::app::ComposeKind;
-    use crate::app::SnoozeUntil;
+    use crate::app::{PdfFor, SnoozeUntil};
     use mail_core::compose::ReplyKind;
     use mail_core::service::Destination;
     let item = |label: String, message: Message| {
@@ -201,6 +201,10 @@ fn row_menu(m: &MessageSummary, snoozed_view: bool) -> Vec<widget::menu::Tree<Me
         ]);
     }
     items.extend([
+        divider(),
+        item(fl!("print"), Message::MakePdf(m.id, PdfFor::Print)),
+        item(fl!("save-as-pdf"), Message::MakePdf(m.id, PdfFor::Save)),
+        item(fl!("save-as-eml"), Message::SaveEml(m.id)),
         divider(),
         item(fl!("archive"), Message::Move(m.id, Destination::Archive)),
         item(fl!("junk"), Message::Move(m.id, Destination::Junk)),

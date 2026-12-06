@@ -345,6 +345,20 @@ impl MailService {
         parse::attachment(&raw, index).ok_or(Error::NotFound("attachment"))
     }
 
+    /// The message exactly as received (RFC 5322), downloaded first when
+    /// it is not cached yet.
+    pub async fn raw_message(&self, id: MessageId) -> Result<Vec<u8>> {
+        if let Some(raw) = self.db.lock().unwrap().raw_body(id)? {
+            return Ok(raw);
+        }
+        self.body(id).await?;
+        self.db
+            .lock()
+            .unwrap()
+            .raw_body(id)?
+            .ok_or(Error::NotFound("downloaded message"))
+    }
+
     /// The parsed body if it is already cached.
     pub fn cached_body(&self, id: MessageId) -> Result<Option<MessageBody>> {
         Ok(self

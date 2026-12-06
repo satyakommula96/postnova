@@ -100,6 +100,113 @@ impl App {
         })
     }
 
+    /// Saves the message, exactly as received, as an .eml file.
+    pub(super) fn on_save_eml(&mut self, id: MessageId) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        let subject = self
+            .messages
+            .iter()
+            .chain(&self.conversation)
+            .find(|m| m.id == id)
+            .map(|m| m.subject.clone())
+            .unwrap_or_default();
+        let name = format!(
+            "{}.eml",
+            mail_core::parse::safe_file_name(if subject.trim().is_empty() {
+                "message"
+            } else {
+                subject.trim()
+            })
+        );
+        cosmic::task::future(async move {
+            let result = async {
+                let raw = service.raw_message(id).await.map_err(|e| e.to_string())?;
+                save_as(name, raw).await
+            }
+            .await;
+            Message::Done(result.map_err(|e| fl!("export-failed", error = e)))
+        })
+    }
+
+    /// Makes a PDF of the message (with a header naming sender,
+    /// recipients, date and subject), to save or to print.
+    pub(super) fn on_make_pdf(&mut self, id: MessageId, purpose: PdfFor) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        let Some(summary) = self
+            .conversation
+            .iter()
+            .chain(&self.messages)
+            .find(|m| m.id == id)
+            .cloned()
+        else {
+            return Task::none();
+        };
+        // What the reader shows (an opened encrypted message included),
+        // else the body from the cache or the server.
+        let shown = match self.bodies.get(&id) {
+            Some(BodyState::Loaded(body, ..)) => Some(body.clone()),
+            _ => None,
+        };
+        let options = mail_render::Options {
+            width: crate::print::PRINT_WIDTH,
+            scale: crate::print::PRINT_SCALE,
+            allow_remote: self.images_allowed(id),
+            dark: false,
+        };
+        let renderer = self.renderer.clone();
+        let toast = self
+            .toasts
+            .push(widget::toaster::Toast::new(fl!("pdf-making")))
+            .map(cosmic::Action::App);
+        let work = cosmic::task::future(async move {
+            let result = async {
+                let body = match shown {
+                    Some(body) => body,
+                    None => service.body(id).await.map_err(|e| e.to_string())?,
+                };
+                let html = crate::print::page_html(&summary, &body);
+                // Its own key, so the reader's render of it is untouched.
+                let page = renderer
+                    .render_all(u64::MAX - id as u64, html, options)
+                    .await?;
+                let pdf = tokio::task::spawn_blocking(move || crate::print::pdf(&page))
+                    .await
+                    .map_err(|e| e.to_string())??;
+                let name = format!(
+                    "{}.pdf",
+                    mail_core::parse::safe_file_name(if summary.subject.trim().is_empty() {
+                        "message"
+                    } else {
+                        summary.subject.trim()
+                    })
+                );
+                match purpose {
+                    PdfFor::Save => save_as(name, pdf).await,
+                    PdfFor::Print => {
+                        let path = dirs::cache_dir()
+                            .unwrap_or_else(std::env::temp_dir)
+                            .join("postnova")
+                            .join("pages")
+                            .join(name);
+                        let written = path.clone();
+                        tokio::task::spawn_blocking(move || write_private(&written, &pdf))
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .map_err(|e| e.to_string())?;
+                        open::that_detached(&path).map_err(|e| e.to_string())
+                    }
+                }
+            }
+            .await;
+            Message::Done(result.map_err(|e| fl!("export-failed", error = e)))
+        });
+        Task::batch([toast, work])
+    }
+
     pub(super) fn on_save_attachment(&mut self, id: MessageId, index: usize) -> Task<Message> {
         let Ok(service) = self.service.clone() else {
             return Task::none();
@@ -786,6 +893,27 @@ pub(super) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Res
         .open(path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.write_all(data)
+}
+
+/// Asks where to save `data` (suggesting `name`) and writes it there;
+/// cancelling is not an error.
+pub(super) async fn save_as(name: String, data: Vec<u8>) -> Result<(), String> {
+    let response = match cosmic::dialog::file_chooser::save::Dialog::new()
+        .title(fl!("save-as"))
+        .file_name(name)
+        .save_file()
+        .await
+    {
+        Ok(r) => r,
+        Err(cosmic::dialog::file_chooser::Error::Cancelled) => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let Some(path) = response.url().and_then(|u| u.to_file_path().ok()) else {
+        return Ok(());
+    };
+    tokio::fs::write(&path, &data)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
