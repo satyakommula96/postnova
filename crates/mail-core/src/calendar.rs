@@ -192,11 +192,14 @@ impl Invite {
     /// The iTIP REPLY telling the organizer `me` answered `status`.
     pub fn reply(&self, me: &Address, status: PartStat) -> String {
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+        // A line break (or other control character) in the name or
+        // address would start a line of its own in the reply.
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
         let mut attendee = format!("ATTENDEE;PARTSTAT={}", status.as_ical());
-        if let Some(name) = me.name.as_deref().filter(|n| !n.is_empty()) {
+        if let Some(name) = me.name.as_deref().map(clean).filter(|n| !n.is_empty()) {
             attendee.push_str(&format!(";CN=\"{}\"", name.replace('"', "")));
         }
-        attendee.push_str(&format!(":mailto:{}", me.email));
+        attendee.push_str(&format!(":mailto:{}", clean(&me.email)));
         let mut out = vec![
             "BEGIN:VCALENDAR".to_owned(),
             "PRODID:-//Postnova//EN".to_owned(),
@@ -586,6 +589,25 @@ END:VCALENDAR\r
         let back = Invite::parse(&reply).unwrap();
         assert_eq!(back.method, Method::Reply);
         assert_eq!(back.attendees[0].status, PartStat::Accepted);
+    }
+
+    #[test]
+    fn a_line_break_in_my_name_adds_no_line_to_the_reply() {
+        let i = Invite::parse(INVITE).unwrap();
+        let me = Address {
+            name: Some("Bob\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:eve@evil.example".into()),
+            email: "bob@example.org\r\nX-INJECTED:1".into(),
+        };
+        let reply = i.reply(&me, PartStat::Declined);
+        let attendees: Vec<&str> = reply
+            .split("\r\n")
+            .filter(|l| l.starts_with("ATTENDEE"))
+            .collect();
+        assert_eq!(attendees.len(), 1, "{reply}");
+        assert!(!reply.contains("\r\nX-INJECTED"), "{reply}");
+        let back = Invite::parse(&reply).unwrap();
+        assert_eq!(back.attendees.len(), 1);
+        assert_eq!(back.attendees[0].status, PartStat::Declined);
     }
 
     #[test]

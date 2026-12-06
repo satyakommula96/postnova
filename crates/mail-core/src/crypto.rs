@@ -492,48 +492,76 @@ fn failure(what: &str, status: &str) -> String {
 }
 
 /// The signature outcome in GnuPG's status lines, if there was one.
+///
+/// A message can carry several signatures, and GnuPG reports each in
+/// turn (`NEWSIG`, its result, `VALIDSIG`, its key's trust), so lines are
+/// read per signature: a key's trust says nothing about another key's
+/// signature.
 fn signature_status(status: &str) -> Option<SigStatus> {
-    let lines: Vec<Vec<&str>> = status
+    const RESULTS: [&str; 6] = [
+        "GOODSIG",
+        "BADSIG",
+        "EXPSIG",
+        "EXPKEYSIG",
+        "REVKEYSIG",
+        "ERRSIG",
+    ];
+    let lines = status
         .lines()
         .filter_map(|l| l.strip_prefix("[GNUPG:] "))
-        .map(|l| l.splitn(3, ' ').collect())
-        .collect();
-    let signer = |l: &Vec<&str>| l.get(2).map(|s| (*s).to_owned()).unwrap_or_default();
-    let trusted = lines
-        .iter()
-        .any(|l| matches!(l[0], "TRUST_FULLY" | "TRUST_ULTIMATE"));
-    for l in &lines {
-        match l[0] {
-            "BADSIG" => return Some(SigStatus::Bad { signer: signer(l) }),
-            "EXPKEYSIG" | "REVKEYSIG" | "EXPSIG" => {
-                return Some(SigStatus::Expired { signer: signer(l) });
-            }
-            _ => {}
+        .map(|l| l.splitn(3, ' ').collect::<Vec<&str>>());
+    // One group of lines per signature. Without `NEWSIG` (older GnuPG), a
+    // second result line starts the next signature.
+    let mut sigs: Vec<Vec<Vec<&str>>> = vec![Vec::new()];
+    for l in lines {
+        let current = sigs.last().expect("never empty");
+        let has_result = current.iter().any(|c| RESULTS.contains(&c[0]));
+        if l[0] == "NEWSIG" || (RESULTS.contains(&l[0]) && has_result) {
+            sigs.push(Vec::new());
         }
+        sigs.last_mut().expect("never empty").push(l);
     }
-    for l in &lines {
-        match l[0] {
-            "GOODSIG" => {
-                return Some(SigStatus::Good {
+    let signer = |l: &Vec<&str>| l.get(2).map(|s| (*s).to_owned()).unwrap_or_default();
+    let mut verdicts: Vec<SigStatus> = Vec::new();
+    for sig in &sigs {
+        let trusted = sig
+            .iter()
+            .any(|l| matches!(l[0], "TRUST_FULLY" | "TRUST_ULTIMATE"));
+        for l in sig {
+            let verdict = match l[0] {
+                "BADSIG" => SigStatus::Bad { signer: signer(l) },
+                "EXPKEYSIG" | "REVKEYSIG" | "EXPSIG" => SigStatus::Expired { signer: signer(l) },
+                "GOODSIG" => SigStatus::Good {
                     signer: signer(l),
                     trusted,
-                });
-            }
-            "ERRSIG" => {
-                let key = l.get(1).map(|s| (*s).to_owned()).unwrap_or_default();
-                // ERRSIG <key> <algo> <hash> <class> <time> <rc> [<fpr>];
-                // rc 9: no public key.
-                let rc = l.get(2).and_then(|rest| rest.split(' ').nth(4));
-                return Some(if rc == Some("9") {
-                    SigStatus::NoKey { key }
-                } else {
-                    SigStatus::Error(format!("the signature could not be checked ({key})"))
-                });
-            }
-            _ => {}
+                },
+                "ERRSIG" => {
+                    let key = l.get(1).map(|s| (*s).to_owned()).unwrap_or_default();
+                    // ERRSIG <key> <algo> <hash> <class> <time> <rc> [<fpr>];
+                    // rc 9: no public key.
+                    let rc = l.get(2).and_then(|rest| rest.split(' ').nth(4));
+                    if rc == Some("9") {
+                        SigStatus::NoKey { key }
+                    } else {
+                        SigStatus::Error(format!("the signature could not be checked ({key})"))
+                    }
+                }
+                _ => continue,
+            };
+            verdicts.push(verdict);
+            break;
         }
     }
-    None
+    // The worst signature counts: a bad or expired one is shown even
+    // beside a good one. Among good ones, a trusted signer is named.
+    let rank = |v: &SigStatus| match v {
+        SigStatus::Bad { .. } => 0,
+        SigStatus::Expired { .. } => 1,
+        SigStatus::Good { trusted: true, .. } => 2,
+        SigStatus::Good { .. } => 3,
+        _ => 4,
+    };
+    verdicts.into_iter().min_by_key(rank)
 }
 
 #[cfg(test)]
@@ -798,9 +826,11 @@ pub(crate) mod tests {
         let err = crate::smtp::build_with(&account, &out, &gpg).unwrap_err();
         assert!(err.to_string().contains("bob@example.org"), "{err}");
 
-        // Drafts stay as written.
-        let draft = crate::smtp::build_draft(&account, &letter(true, true), "d@x").unwrap();
+        // Drafts stay as written (unsigned); one to be encrypted is not
+        // kept on the server at all.
+        let draft = crate::smtp::build_draft(&account, &letter(true, false), "d@x").unwrap();
         assert!(String::from_utf8_lossy(&draft.formatted()).contains("Meet at noon"));
+        assert!(crate::smtp::build_draft(&account, &letter(true, true), "d@x").is_err());
     }
 
     #[test]
@@ -819,5 +849,58 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(signature_status("gpg: nothing\n"), None);
+    }
+
+    /// Trust belongs to the signature whose key it is: an unknown signer
+    /// is not vouched for by a trusted key's signature beside it.
+    #[test]
+    fn trust_goes_with_its_own_signature() {
+        let two = "[GNUPG:] NEWSIG\n\
+            [GNUPG:] GOODSIG M1 Mallory <m@x>\n\
+            [GNUPG:] VALIDSIG F1 2026-01-01 0\n\
+            [GNUPG:] TRUST_UNDEFINED 0 pgp\n\
+            [GNUPG:] NEWSIG\n\
+            [GNUPG:] GOODSIG A1 Ada <a@x>\n\
+            [GNUPG:] VALIDSIG F2 2026-01-01 0\n\
+            [GNUPG:] TRUST_ULTIMATE 0 pgp\n";
+        assert_eq!(
+            signature_status(two),
+            Some(SigStatus::Good {
+                signer: "Ada <a@x>".into(),
+                trusted: true
+            })
+        );
+        let unknown_beside_trusted_error = "[GNUPG:] NEWSIG\n\
+            [GNUPG:] GOODSIG M1 Mallory <m@x>\n\
+            [GNUPG:] TRUST_UNDEFINED 0 pgp\n\
+            [GNUPG:] NEWSIG\n\
+            [GNUPG:] ERRSIG A1 22 8 00 1700000000 4 -\n\
+            [GNUPG:] TRUST_ULTIMATE 0 pgp\n";
+        assert_eq!(
+            signature_status(unknown_beside_trusted_error),
+            Some(SigStatus::Good {
+                signer: "Mallory <m@x>".into(),
+                trusted: false
+            })
+        );
+        // Without NEWSIG, each result line starts a signature.
+        let old = "[GNUPG:] GOODSIG M1 Mallory <m@x>\n\
+            [GNUPG:] GOODSIG A1 Ada <a@x>\n\
+            [GNUPG:] TRUST_FULLY 0 pgp\n";
+        assert_eq!(
+            signature_status(old),
+            Some(SigStatus::Good {
+                signer: "Ada <a@x>".into(),
+                trusted: true
+            })
+        );
+        let bad_beside_good = "[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG A1 Ada <a@x>\n\
+            [GNUPG:] TRUST_ULTIMATE 0 pgp\n[GNUPG:] NEWSIG\n[GNUPG:] BADSIG M1 Mallory <m@x>\n";
+        assert_eq!(
+            signature_status(bad_beside_good),
+            Some(SigStatus::Bad {
+                signer: "Mallory <m@x>".into()
+            })
+        );
     }
 }

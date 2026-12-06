@@ -257,6 +257,13 @@ fn protect(body: Body, out: &Outgoing, me: &str, gpg: &crate::crypto::Gpg) -> Re
 /// A draft: like [`build`], but recipients are optional and the
 /// Message-ID is `draft_id`, so a later save can find and replace it.
 pub fn build_draft(account: &AccountConfig, out: &Outgoing, draft_id: &str) -> Result<Message> {
+    // Drafts are kept as written, so one marked to be encrypted would put
+    // its text on the server in the clear.
+    if out.encrypt {
+        return Err(Error::Message(
+            "an email to be encrypted is not saved as a draft".into(),
+        ));
+    }
     let me: lettre::Address = account
         .email
         .parse()
@@ -269,7 +276,7 @@ pub fn build_draft(account: &AccountConfig, out: &Outgoing, draft_id: &str) -> R
             draft_id.trim().trim_matches(['<', '>'])
         )))
         .envelope(envelope);
-    // Drafts are kept as written, not signed or encrypted.
+    // Drafts are kept as written, not signed.
     attach(builder, content(out))
 }
 
@@ -560,6 +567,18 @@ mod tests {
         .unwrap();
         assert!(raw.contains("Message-ID: <d1@example.org>"));
         assert!(raw.contains("Half a thought"));
+    }
+
+    #[test]
+    fn emails_to_be_encrypted_are_never_saved_as_drafts() {
+        let account = guess_config("Me", "me@example.org");
+        let out = Outgoing {
+            subject: "Secret".into(),
+            text: "For your eyes only".into(),
+            encrypt: true,
+            ..Default::default()
+        };
+        assert!(build_draft(&account, &out, "d2@example.org").is_err());
     }
 
     #[test]

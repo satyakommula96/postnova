@@ -3,7 +3,9 @@
 //! The document's loader: `data:` URLs always, remote images only when
 //! allowed. Remote style sheets and fonts are never requested: they are
 //! taken out of the email before parsing (see `without_remote_styles`),
-//! and a download that turns out not to be an image is refused.
+//! and a download that turns out not to be an image is refused. Images
+//! come only from the public internet, never this computer or the local
+//! network (see `mail_core::http::public_client`).
 
 use super::*;
 
@@ -31,7 +33,7 @@ impl NetProvider for Loader {
                 if self.allow_remote
                     && self.started.fetch_add(1, Ordering::SeqCst) < MAX_REMOTE =>
             {
-                let Some(client) = mail_core::http::client() else {
+                let Some(client) = image_client() else {
                     handler.error(url.to_string(), "no HTTPS client".into());
                     return;
                 };
@@ -53,10 +55,33 @@ impl NetProvider for Loader {
     }
 }
 
+/// The client for remote images: public servers only. The renderer's
+/// tests serve their images from this computer.
+#[cfg(not(test))]
+fn image_client() -> Option<reqwest::Client> {
+    mail_core::http::public_client()
+}
+#[cfg(test)]
+fn image_client() -> Option<reqwest::Client> {
+    mail_core::http::client()
+}
+
+#[cfg(not(test))]
+fn may_fetch(url: &str) -> bool {
+    mail_core::http::is_public_url_str(url)
+}
+#[cfg(test)]
+fn may_fetch(_url: &str) -> bool {
+    true
+}
+
 /// Downloads a remote image, within [`MAX_REMOTE_BYTES`]. Anything that
 /// is not an image (a style sheet or font that got past
 /// `without_remote_styles`) is refused before its body is read.
 pub(crate) async fn fetch_limited(client: &reqwest::Client, url: &str) -> Result<Bytes, String> {
+    if !may_fetch(url) {
+        return Err("not a public address".into());
+    }
     let mut response = client.get(url).send().await.map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(response.status().to_string());
