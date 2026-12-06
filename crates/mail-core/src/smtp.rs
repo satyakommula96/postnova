@@ -362,11 +362,10 @@ mod tests {
     use super::*;
     use crate::config::guess_config;
 
-    /// A server that takes the whole message, then hangs up instead of
-    /// answering: the message may have been delivered, so it must not be
-    /// sent again by itself.
-    #[tokio::test]
-    async fn a_send_cut_off_after_the_data_is_not_retried() {
+    /// A fake SMTP server on a free port for one connection: it takes the
+    /// whole message, then answers `final_reply`, or hangs up without an
+    /// answer when there is none.
+    async fn fake_server(final_reply: Option<&'static str>) -> u16 {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -379,7 +378,11 @@ mod tests {
             while let Ok(Some(line)) = lines.next_line().await {
                 if in_data {
                     if line == "." {
-                        return; // the message is in; hang up without a reply
+                        in_data = false;
+                        match final_reply {
+                            Some(reply) => write.write_all(reply.as_bytes()).await.unwrap(),
+                            None => return, // hang up without a reply
+                        }
                     }
                     continue;
                 }
@@ -391,12 +394,19 @@ mod tests {
                 } else if upper.starts_with("DATA") {
                     in_data = true;
                     b"354 go on\r\n"
+                } else if upper.starts_with("QUIT") {
+                    let _ = write.write_all(b"221 bye\r\n").await;
+                    return;
                 } else {
                     b"250 ok\r\n"
                 };
                 write.write_all(reply).await.unwrap();
             }
         });
+        port
+    }
+
+    fn fake_account(port: u16) -> (AccountConfig, Message, crate::imap::Credential) {
         let mut account = guess_config("Me", "me@example.org");
         account.smtp = crate::config::ServerConfig {
             host: "127.0.0.1".into(),
@@ -413,7 +423,44 @@ mod tests {
             ..Default::default()
         };
         let message = build(&account, &out).unwrap();
-        let credential = crate::imap::Credential::Password("secret".into());
+        (
+            account,
+            message,
+            crate::imap::Credential::Password("secret".into()),
+        )
+    }
+
+    /// Each way a send can end is told apart: whether it may be sent again
+    /// by itself, and whether it may have gone out despite the failure.
+    #[tokio::test]
+    async fn send_outcomes_are_told_apart() {
+        // Accepted.
+        let (account, message, credential) =
+            fake_account(fake_server(Some("250 queued\r\n")).await);
+        send(&account, &credential, &message).await.unwrap();
+
+        // Refused for now (mailbox busy): certainly not delivered, try later.
+        let (account, message, credential) =
+            fake_account(fake_server(Some("451 try again later\r\n")).await);
+        let err = send(&account, &credential, &message).await.unwrap_err();
+        assert!(err.is_retryable(), "{err}");
+        assert!(!err.may_have_been_sent(), "{err}");
+
+        // Refused for good (no such mailbox): neither tried again nor
+        // thought to have gone out.
+        let (account, message, credential) =
+            fake_account(fake_server(Some("550 no such user\r\n")).await);
+        let err = send(&account, &credential, &message).await.unwrap_err();
+        assert!(!err.is_retryable(), "{err}");
+        assert!(!err.may_have_been_sent(), "{err}");
+    }
+
+    /// A server that takes the whole message, then hangs up instead of
+    /// answering: the message may have been delivered, so it must not be
+    /// sent again by itself.
+    #[tokio::test]
+    async fn a_send_cut_off_after_the_data_is_not_retried() {
+        let (mut account, message, credential) = fake_account(fake_server(None).await);
         let err = send(&account, &credential, &message).await.unwrap_err();
         assert!(!err.is_retryable(), "{err}");
         assert!(err.may_have_been_sent(), "{err}");
