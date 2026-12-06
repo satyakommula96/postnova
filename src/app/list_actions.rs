@@ -4,7 +4,87 @@
 
 use super::*;
 
+/// When `until` falls, seen from `now` (local time): in three hours,
+/// tomorrow at 8:00, or next Monday at 8:00.
+pub(super) fn snooze_time(
+    until: SnoozeUntil,
+    now: chrono::DateTime<chrono::Local>,
+) -> chrono::DateTime<chrono::Utc> {
+    use chrono::{Datelike, Duration, NaiveTime};
+    let morning = |days: i64| {
+        (now.date_naive() + Duration::days(days))
+            .and_time(NaiveTime::from_hms_opt(8, 0, 0).unwrap_or_default())
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap_or(now + Duration::days(days))
+            .with_timezone(&chrono::Utc)
+    };
+    match until {
+        SnoozeUntil::LaterToday => (now + Duration::hours(3)).with_timezone(&chrono::Utc),
+        SnoozeUntil::Tomorrow => morning(1),
+        SnoozeUntil::NextWeek => {
+            let days = 7 - i64::from(now.weekday().num_days_from_monday());
+            morning(days)
+        }
+    }
+}
+
 impl App {
+    /// Snoozes a conversation (by its newest message): it leaves the list
+    /// until `until`, then comes back on top with a notification.
+    pub(super) fn on_snooze(&mut self, id: MessageId, until: SnoozeUntil) -> Task<Message> {
+        let Ok(service) = &self.service else {
+            return Task::none();
+        };
+        let at = snooze_time(until, chrono::Local::now());
+        let text = match service.snooze(id, at) {
+            Ok(()) => {
+                if self.selected == Some(id) {
+                    self.selected = None;
+                    self.clear_reader();
+                }
+                self.reload_messages();
+                fl!(
+                    "snoozed-until",
+                    when = at
+                        .with_timezone(&chrono::Local)
+                        .format("%a %-d %b, %H:%M")
+                        .to_string()
+                )
+            }
+            Err(e) => fl!("snooze-failed", error = e.to_string()),
+        };
+        self.toasts
+            .push(widget::toaster::Toast::new(text))
+            .map(cosmic::Action::App)
+    }
+
+    /// Brings back snoozed messages that are due, with a notification.
+    pub(super) fn on_snooze_tick(&mut self) -> Task<Message> {
+        let Ok(service) = &self.service else {
+            return Task::none();
+        };
+        let back = service.take_returned().unwrap_or_default();
+        if back.is_empty() {
+            return Task::none();
+        }
+        tracing::info!(count = back.len(), "snoozed mail is back");
+        self.reload();
+        if !self.settings.notifications {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for account in &self.accounts {
+            let mine: Vec<MessageSummary> = back
+                .iter()
+                .filter(|m| m.account_id == account.id)
+                .cloned()
+                .collect();
+            tasks.extend(crate::notifications::new_mail(account, &mine));
+        }
+        Task::batch(tasks)
+    }
+
     /// Blocks a sender: their mail in the inboxes goes to Junk now, and
     /// from now on as it arrives.
     pub(super) fn on_block_sender(&mut self, pattern: String) -> Task<Message> {
@@ -178,5 +258,38 @@ impl App {
         }
         // Undoable: one click must not lose every unread mark.
         self.defer(ids, PendingKind::MarkRead, heads.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SnoozeUntil, snooze_time};
+    use chrono::{Datelike, Local, TimeZone, Timelike, Weekday};
+
+    #[test]
+    fn snooze_times() {
+        // A Wednesday afternoon.
+        let now = Local.with_ymd_and_hms(2026, 12, 2, 15, 30, 0).unwrap();
+        let local = |until| snooze_time(until, now).with_timezone(&Local);
+        assert_eq!(
+            local(SnoozeUntil::LaterToday),
+            now + chrono::Duration::hours(3)
+        );
+        let tomorrow = local(SnoozeUntil::Tomorrow);
+        assert_eq!(
+            (tomorrow.day(), tomorrow.hour(), tomorrow.minute()),
+            (3, 8, 0)
+        );
+        let next_week = local(SnoozeUntil::NextWeek);
+        assert_eq!(next_week.weekday(), Weekday::Mon);
+        assert_eq!((next_week.day(), next_week.hour()), (7, 8));
+        // On a Monday, next week is a week away, not today.
+        let monday = Local.with_ymd_and_hms(2026, 12, 7, 7, 0, 0).unwrap();
+        assert_eq!(
+            snooze_time(SnoozeUntil::NextWeek, monday)
+                .with_timezone(&Local)
+                .day(),
+            14
+        );
     }
 }

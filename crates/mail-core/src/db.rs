@@ -130,7 +130,19 @@ CREATE TABLE blocked_senders (
     pattern TEXT PRIMARY KEY
 );
 "#,
+    r#"
+-- Snoozed messages: hidden until `until`, then back at the top of the
+-- list (sorted at `until`); `notified` once the return was announced.
+CREATE TABLE snoozed (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    until      INTEGER NOT NULL,
+    notified   INTEGER NOT NULL DEFAULT 0
+);
+"#,
 ];
+
+/// The current time in SQL, as an integer (the dates' type).
+const NOW: &str = "CAST(strftime('%s', 'now') AS INTEGER)";
 
 /// A message in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -776,7 +788,14 @@ impl Db {
                     h.any_unread
              FROM heads h JOIN messages m ON m.id = h.id JOIN folders f ON f.id = m.folder_id
              WHERE h.rn = 1
-             ORDER BY m.date DESC LIMIT ?2"
+               -- A conversation is hidden while its newest message is
+               -- snoozed (a new reply brings it back early).
+               AND h.id NOT IN (SELECT message_id FROM snoozed WHERE until > {NOW})
+             -- A message back from snoozing sorts as if it arrived then.
+             ORDER BY COALESCE(
+                 (SELECT s.until FROM snoozed s WHERE s.message_id = m.id AND s.until <= {NOW}),
+                 m.date
+             ) DESC LIMIT ?2"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![arg, limit as i64], summary_from_row)?;
@@ -1098,6 +1117,77 @@ impl Db {
             ],
         )?;
         Ok(())
+    }
+
+    /// Hides a message until `until` (see the `snoozed` table).
+    pub fn snooze(&self, id: MessageId, until: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO snoozed (message_id, until, notified) VALUES (?1, ?2, 0)
+             ON CONFLICT(message_id) DO UPDATE SET until = ?2, notified = 0",
+            params![id, until.timestamp()],
+        )?;
+        Ok(())
+    }
+
+    pub fn unsnooze(&self, id: MessageId) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM snoozed WHERE message_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Messages snoozed and not yet back, soonest back first.
+    pub fn snoozed(&self, limit: usize) -> Result<Vec<MessageSummary>> {
+        let mut list = self.query_messages(
+            &format!(
+                "WHERE m.id IN (SELECT message_id FROM snoozed WHERE until > {NOW}) AND ?1 = ?1"
+            ),
+            0,
+            limit,
+        )?;
+        let until = |m: &MessageSummary| self.snoozed_until(m.id).ok().flatten();
+        list.sort_by_key(|m| until(m));
+        Ok(list)
+    }
+
+    /// When a snoozed message comes back, if it is snoozed.
+    pub fn snoozed_until(&self, id: MessageId) -> Result<Option<DateTime<Utc>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT until FROM snoozed WHERE message_id = ?1",
+                params![id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .and_then(|s| DateTime::from_timestamp(s, 0)))
+    }
+
+    pub fn snoozed_count(&self) -> Result<u32> {
+        Ok(self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM snoozed WHERE until > {NOW}"),
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Snoozed messages that are back and not yet announced; they are
+    /// marked announced.
+    pub fn take_returned(&self) -> Result<Vec<MessageSummary>> {
+        let back = self.query_messages(
+            &format!(
+                "WHERE m.id IN (SELECT message_id FROM snoozed WHERE until <= {NOW} AND notified = 0)
+                   AND ?1 = ?1"
+            ),
+            0,
+            usize::MAX >> 1,
+        )?;
+        for m in &back {
+            self.conn.execute(
+                "UPDATE snoozed SET notified = 1 WHERE message_id = ?1",
+                params![m.id],
+            )?;
+        }
+        Ok(back)
     }
 
     /// Blocks a sender: `pattern` is an address or `@domain`.
@@ -1847,6 +1937,52 @@ mod tests {
             db.autocrypt_key("ada@example.org").unwrap().as_deref(),
             Some(&b"newer"[..])
         );
+    }
+
+    #[test]
+    fn snoozed_conversations_hide_and_come_back_on_top() {
+        let (mut db, _, inbox) = setup();
+        db.insert_messages(inbox, &[msg(1, 1, false), msg(2, 48, false)])
+            .unwrap();
+        let id = |uid: u32| {
+            db.messages(inbox, 10)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.subject == format!("Message {uid}"))
+                .unwrap()
+                .id
+        };
+        let (newer, older) = (id(1), id(2));
+        let subjects = |db: &Db| -> Vec<String> {
+            db.threads(inbox, 10)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.subject)
+                .collect()
+        };
+        assert_eq!(subjects(&db), ["Message 1", "Message 2"]);
+
+        // Snoozed: hidden, listed under Snoozed, nothing back yet.
+        db.snooze(older, Utc::now() + chrono::Duration::hours(3))
+            .unwrap();
+        assert_eq!(subjects(&db), ["Message 1"]);
+        assert_eq!(db.snoozed_count().unwrap(), 1);
+        assert_eq!(db.snoozed(10).unwrap()[0].id, older);
+        assert!(db.take_returned().unwrap().is_empty());
+
+        // Back: on top (it "arrived" when it came back), announced once.
+        db.snooze(older, Utc::now() - chrono::Duration::minutes(1))
+            .unwrap();
+        assert_eq!(subjects(&db), ["Message 2", "Message 1"]);
+        assert_eq!(db.snoozed_count().unwrap(), 0);
+        let back = db.take_returned().unwrap();
+        assert_eq!(back.iter().map(|m| m.id).collect::<Vec<_>>(), [older]);
+        assert!(db.take_returned().unwrap().is_empty());
+
+        // Unsnoozed: back where its date puts it.
+        db.unsnooze(older).unwrap();
+        assert_eq!(subjects(&db), ["Message 1", "Message 2"]);
+        let _ = newer;
     }
 
     #[test]

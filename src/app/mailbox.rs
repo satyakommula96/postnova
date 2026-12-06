@@ -302,6 +302,7 @@ impl App {
             .filter_map(|f| Some((f.id, f.role?)))
             .collect();
         self.starred = service.starred_count().unwrap_or(0);
+        self.snoozed = service.snoozed_count().unwrap_or(0);
         self.move_targets = self
             .folders
             .iter()
@@ -318,7 +319,7 @@ impl App {
         let valid = match self.active {
             Mailbox::Folder(id) => self.folders.values().flatten().any(|f| f.id == id),
             Mailbox::Combined(_) => self.accounts.len() > 1,
-            Mailbox::Starred => true,
+            Mailbox::Starred | Mailbox::Snoozed => true,
         };
         if !valid {
             self.active = match self.accounts.first().and_then(|a| self.inbox_of(a.id)) {
@@ -473,6 +474,7 @@ fn read_list(
         (None, Some(Mailbox::Folder(id))) => service.threads(id, LIST_LIMIT),
         (None, Some(Mailbox::Combined(role))) => service.role_threads(role, LIST_LIMIT),
         (None, Some(Mailbox::Starred)) => service.starred_threads(LIST_LIMIT),
+        (None, Some(Mailbox::Snoozed)) => service.snoozed(LIST_LIMIT),
         (None, None) => service.unified_threads(LIST_LIMIT),
     };
     result

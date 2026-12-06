@@ -237,6 +237,42 @@ impl MailService {
     }
 
     /// An attachment's (file name, MIME type, bytes), from the cached message.
+    /// Hides a conversation's newest message until `until`, on this
+    /// computer only (the server and other mail apps are not told).
+    pub fn snooze(&self, id: MessageId, until: chrono::DateTime<chrono::Utc>) -> Result<()> {
+        let account = self.account_of(id)?;
+        self.db.lock().unwrap().snooze(id, until)?;
+        self.emit(Event::MailboxChanged(account));
+        Ok(())
+    }
+
+    pub fn unsnooze(&self, id: MessageId) -> Result<()> {
+        let account = self.account_of(id)?;
+        self.db.lock().unwrap().unsnooze(id)?;
+        self.emit(Event::MailboxChanged(account));
+        Ok(())
+    }
+
+    /// Messages snoozed and not yet back, soonest first.
+    pub fn snoozed(&self, limit: usize) -> Result<Vec<MessageSummary>> {
+        self.db.lock().unwrap().snoozed(limit)
+    }
+
+    pub fn snoozed_count(&self) -> Result<u32> {
+        self.db.lock().unwrap().snoozed_count()
+    }
+
+    /// Snoozed messages that have come back since last asked.
+    pub fn take_returned(&self) -> Result<Vec<MessageSummary>> {
+        self.db.lock().unwrap().take_returned()
+    }
+
+    fn account_of(&self, id: MessageId) -> Result<AccountId> {
+        let db = self.db.lock().unwrap();
+        let folder = db.message(id)?.folder_id;
+        Ok(db.folder(folder)?.account_id)
+    }
+
     /// Blocks a sender (`pattern`: an address or `@domain`): their mail
     /// in the inboxes goes to Junk now, and new mail from them as it
     /// arrives. Returns how many messages were moved.

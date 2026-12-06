@@ -260,6 +260,17 @@ pub enum Secure {
     Failed(String),
 }
 
+/// When a snoozed conversation comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnoozeUntil {
+    /// In three hours.
+    LaterToday,
+    /// Tomorrow at 8:00.
+    Tomorrow,
+    /// Next Monday at 8:00.
+    NextWeek,
+}
+
 /// What the composer starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeKind {
@@ -294,6 +305,11 @@ pub enum Message {
     Surface(cosmic::surface::Action<Message>),
     /// Copy an email address to the clipboard.
     CopyAddress(String),
+    /// Hide a conversation until a later time.
+    Snooze(MessageId, SnoozeUntil),
+    Unsnooze(MessageId),
+    /// Once a minute: bring back snoozed messages that are due.
+    SnoozeTick,
     /// Send this sender's mail to Junk, now and from now on.
     BlockSender(String),
     UnblockSender(String),
@@ -508,6 +524,8 @@ pub struct App {
     core: Core,
     service: Result<MailService, String>,
     accounts: Vec<Account>,
+    /// Conversations snoozed and not yet back (for the sidebar).
+    snoozed: u32,
     /// Blocked senders (addresses and `@domain`s), for the settings.
     blocked: Vec<String>,
     messages: Vec<MessageSummary>,

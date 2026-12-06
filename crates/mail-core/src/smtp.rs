@@ -485,9 +485,9 @@ mod tests {
         assert!(err.may_have_been_sent(), "{err}");
 
         // Nobody listening: certainly not sent, so it is retried later.
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        account.smtp.port = closed.local_addr().unwrap().port();
-        drop(closed);
+        // Port 1 is privileged, so no other test can be listening there
+        // (a freed random port could be taken by one running alongside).
+        account.smtp.port = 1;
         let err = send(&account, &credential, &message).await.unwrap_err();
         assert!(err.is_retryable(), "{err}");
         assert!(!err.may_have_been_sent(), "{err}");

@@ -29,6 +29,8 @@ pub struct ListStyle<'a> {
     pub logos: Option<&'a Logos>,
     /// The window the list is in, for right-click menus.
     pub window: Option<cosmic::iced::window::Id>,
+    /// The Snoozed view: menus offer Unsnooze instead of Snooze.
+    pub snoozed_view: bool,
 }
 
 /// Downloaded sender logos, by organisation domain.
@@ -58,6 +60,7 @@ pub fn view<'a>(
         folder_label,
         logos,
         window,
+        snoozed_view,
     } = style;
     let spacing = cosmic::theme::spacing();
 
@@ -102,7 +105,7 @@ pub fn view<'a>(
         // Middle-click opens the message in a new tab; right-click shows
         // what can be done with it.
         let item = cosmic::iced::widget::mouse_area(item).on_middle_press(Message::OpenInTab(m.id));
-        widget::context_menu(item, Some(row_menu(m)))
+        widget::context_menu(item, Some(row_menu(m, snoozed_view)))
             .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
             .on_surface_action(Message::Surface)
             .into()
@@ -118,8 +121,9 @@ pub fn view<'a>(
 }
 
 /// The right-click menu of a message in the list.
-fn row_menu(m: &MessageSummary) -> Vec<widget::menu::Tree<Message>> {
+fn row_menu(m: &MessageSummary, snoozed_view: bool) -> Vec<widget::menu::Tree<Message>> {
     use crate::app::ComposeKind;
+    use crate::app::SnoozeUntil;
     use mail_core::compose::ReplyKind;
     use mail_core::service::Destination;
     let item = |label: String, message: Message| {
@@ -176,6 +180,27 @@ fn row_menu(m: &MessageSummary) -> Vec<widget::menu::Tree<Message>> {
             },
             Message::SetFlagged(m.id, !m.flagged),
         ),
+        divider(),
+    ]);
+    if snoozed_view {
+        items.push(item(fl!("unsnooze"), Message::Unsnooze(m.id)));
+    } else {
+        items.extend([
+            item(
+                fl!("snooze-later-today"),
+                Message::Snooze(m.id, SnoozeUntil::LaterToday),
+            ),
+            item(
+                fl!("snooze-tomorrow"),
+                Message::Snooze(m.id, SnoozeUntil::Tomorrow),
+            ),
+            item(
+                fl!("snooze-next-week"),
+                Message::Snooze(m.id, SnoozeUntil::NextWeek),
+            ),
+        ]);
+    }
+    items.extend([
         divider(),
         item(fl!("archive"), Message::Move(m.id, Destination::Archive)),
         item(fl!("junk"), Message::Move(m.id, Destination::Junk)),
