@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Adding, editing and removing accounts and folders.
+
+use super::*;
+
+impl App {
+    pub(super) fn on_account_updated(&mut self, result: Result<Account, String>) -> Task<Message> {
+        match result {
+            Ok(account) => {
+                tracing::info!(account = account.id, "account settings saved");
+                self.form = None;
+                self.reload();
+                return self
+                    .toasts
+                    .push(widget::toaster::Toast::new(fl!("account-saved")))
+                    .map(cosmic::Action::App);
+            }
+            Err(e) => {
+                tracing::warn!("saving account failed: {e}");
+                if let Some(form) = &mut self.form {
+                    form.busy = false;
+                    form.error = Some(e);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_form(&mut self, msg: add_account::Msg) -> Task<Message> {
+        let Some(form) = &mut self.form else {
+            return Task::none();
+        };
+        let email_changed = matches!(msg, add_account::Msg::Email(_));
+        form.update(msg);
+        if email_changed && form.wants_lookup() {
+            let generation = form.lookup_gen;
+            return cosmic::task::future(async move {
+                tokio::time::sleep(LOOKUP_DEBOUNCE).await;
+                Message::StartLookup(generation)
+            });
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_start_lookup(&mut self, generation: u64) -> Task<Message> {
+        let Some(form) = &mut self.form else {
+            return Task::none();
+        };
+        if form.lookup_gen != generation || !form.wants_lookup() {
+            return Task::none();
+        }
+        form.lookup = add_account::Lookup::Searching;
+        let (name, email) = (form.name.clone(), form.email.trim().to_owned());
+        cosmic::task::future(async move {
+            Message::Discovered(
+                generation,
+                mail_core::autoconfig::discover(&name, &email).await,
+            )
+        })
+    }
+
+    pub(super) fn on_submit_account(&mut self) -> Task<Message> {
+        let (Some(form), Ok(service)) = (&mut self.form, self.service.clone()) else {
+            return Task::none();
+        };
+        match form.config() {
+            Err(e) => form.error = Some(e),
+            Ok(config) if form.editing.is_some() => {
+                form.busy = true;
+                let (id, password, color) = (
+                    form.editing.unwrap_or_default(),
+                    form.new_password(),
+                    form.color,
+                );
+                return cosmic::task::future(async move {
+                    Message::AccountUpdated(
+                        service
+                            .update_account(id, config, password, color)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+            }
+            Ok(config) if config.auth.is_oauth() => {
+                form.busy = true;
+                return cosmic::task::future(async move {
+                    let open = |url: &str| {
+                        if let Err(e) = open::that_detached(url) {
+                            tracing::warn!("could not open the browser: {e}");
+                        }
+                    };
+                    Message::AccountAdded(
+                        service
+                            .add_oauth_account(config, open)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+            }
+            Ok(config) => {
+                form.busy = true;
+                let password = form.password.clone();
+                return cosmic::task::future(async move {
+                    Message::AccountAdded(
+                        service
+                            .add_account(config, password)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_account_added(&mut self, result: Result<Account, String>) -> Task<Message> {
+        match result {
+            Ok(account) => {
+                self.form = None;
+                self.reload();
+                let Ok(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                return cosmic::task::future(async move {
+                    Message::Done(
+                        service
+                            .sync_account(account.id)
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+            }
+            Err(e) => {
+                tracing::warn!("adding account failed: {e}");
+                if let Some(form) = &mut self.form {
+                    form.busy = false;
+                    form.error = Some(e);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_delete_folder(&mut self, id: mail_core::models::FolderId) -> Task<Message> {
+        self.confirm_delete_folder = None;
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        let Some(folder) = self.folders.values().flatten().find(|f| f.id == id) else {
+            return Task::none();
+        };
+        let name = sidebar::folder_label(folder);
+        let account = folder.account_id;
+        // Leave the folder before it goes away.
+        if self.active == Mailbox::Folder(id) {
+            let inbox = self.folders.get(&account).and_then(|folders| {
+                folders
+                    .iter()
+                    .find(|f| f.role == Some(FolderRole::Inbox))
+                    .map(|f| f.id)
+            });
+            self.active = inbox.map_or(Mailbox::Combined(FolderRole::Inbox), Mailbox::Folder);
+            self.selected = None;
+            self.clear_reader();
+            self.reload_messages();
+        }
+        let toast = self
+            .toasts
+            .push(widget::toaster::Toast::new(fl!(
+                "folder-deleting",
+                name = name.as_str()
+            )))
+            .map(cosmic::Action::App);
+        let delete = cosmic::task::future(async move {
+            let result = service.delete_folder(id).await.map_err(|e| e.to_string());
+            Message::FolderDeleted(name, result)
+        });
+        Task::batch([toast, delete])
+    }
+
+    pub(super) fn on_folder_deleted(
+        &mut self,
+        name: String,
+        result: Result<(), String>,
+    ) -> Task<Message> {
+        match result {
+            Ok(()) => {
+                self.reload();
+                return self
+                    .toasts
+                    .push(widget::toaster::Toast::new(fl!(
+                        "folder-deleted",
+                        name = name
+                    )))
+                    .map(cosmic::Action::App);
+            }
+            Err(e) => {
+                tracing::warn!(folder = name, "could not delete folder: {e}");
+                self.notice = Some(fl!("folder-delete-failed", name = name, error = e));
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_remove_account(&mut self, id: AccountId) -> Task<Message> {
+        self.confirm_remove = None;
+        if let Ok(service) = &self.service {
+            if let Err(e) = service.remove_account(id) {
+                tracing::warn!(account = id, "could not remove account: {e}");
+                self.notice = Some(e.to_string());
+            } else {
+                tracing::info!(account = id, "account removed");
+            }
+        }
+        self.selected = None;
+        self.clear_reader();
+        self.reload();
+        Task::none()
+    }
+}

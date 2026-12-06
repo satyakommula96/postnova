@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Where each message goes: small changes are made here, larger ones by the `on_*` handlers in the topical modules.
+
+use super::*;
+
+impl App {
+    /// One sync of the account ended, however it went.
+    pub(super) fn sync_ended(&mut self, id: AccountId) {
+        if let Some(count) = self.syncing.get_mut(&id) {
+            *count -= 1;
+            if *count == 0 {
+                self.syncing.remove(&id);
+            }
+        }
+    }
+
+    pub(super) fn update_inner(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Core(event) => return self.on_core(event),
+            Message::Refresh => return self.sync_all(),
+            Message::Compose(kind) => {
+                // A message being written is kept as a draft.
+                let save = self.save_replaced_composer();
+                self.open_composer(kind);
+                return save;
+            }
+            Message::Composer(composer::Msg::Discard) => return self.on_discard(),
+            Message::Composer(composer::Msg::SaveDraft) => return self.save_draft(true),
+            Message::Composer(composer::Msg::ImportKey) | Message::ImportKey => {
+                return cosmic::task::future(async move {
+                    Message::ImportKeyData(pick_key_file().await)
+                });
+            }
+            Message::ImportKeyAttachment(id, index) => {
+                let Ok(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                let file = service
+                    .attachment(id, index)
+                    .map(|(name, _, data)| (name, data))
+                    .map_err(|e| e.to_string());
+                return cosmic::Application::update(self, Message::ImportKeyData(Some(file)));
+            }
+            Message::ImportKeyData(file) => return self.on_import_key_data(file),
+            Message::KeyImported(result) => return self.on_key_imported(result),
+            Message::Composer(composer::Msg::Attach) => {
+                return cosmic::task::future(
+                    async move { Message::FilesAttached(pick_files().await) },
+                );
+            }
+            Message::FilesAttached(result) => match (result, &mut self.composer) {
+                (Ok(files), Some(composer)) => {
+                    tracing::debug!(count = files.len(), "files attached");
+                    composer.add_attachments(files);
+                }
+                (Err(e), Some(composer)) => composer.error = Some(e),
+                _ => {}
+            },
+            Message::AutoSave(generation) => {
+                if generation == self.compose_gen
+                    && self
+                        .composer
+                        .as_ref()
+                        .is_some_and(|c| c.dirty && !c.saving && !c.sending && !c.is_blank())
+                {
+                    return self.save_draft(false);
+                }
+            }
+            Message::DraftSaved(id, result, manual) => {
+                return self.on_draft_saved(id, result, manual);
+            }
+            Message::EditDraft(summary, result) => return self.on_edit_draft(summary, result),
+            Message::Composer(composer::Msg::Send) => return self.on_send(),
+            Message::SendNow(generation) => return self.send_outgoing(generation),
+            Message::Composer(composer::Msg::PopOut) => {
+                self.composer_docked = false;
+                self.composer_popped = true;
+            }
+            Message::Composer(composer::Msg::SendAt(at)) => return self.on_send_at(at),
+            Message::OpenOutbox => {
+                self.reload_outbox();
+                self.form = None;
+                self.settings_open = false;
+                self.outbox_open = true;
+                self.core.window.show_context = true;
+            }
+            Message::OutboxSendNow(id) => {
+                if let Ok(service) = &self.service
+                    && let Err(e) = service.send_queued_now(id)
+                {
+                    self.notice = Some(e.to_string());
+                }
+            }
+            Message::OutboxCancel(id) => {
+                if let Ok(service) = &self.service
+                    && let Err(e) = service.unqueue(id)
+                {
+                    self.notice = Some(e.to_string());
+                }
+                self.reload_outbox();
+            }
+            Message::OutboxEdit(id) => return self.on_outbox_edit(id),
+            Message::UndoSend(generation) => return self.on_undo_send(generation),
+            Message::Tour(step) => return self.on_tour(step),
+            Message::TourShot(step) => {
+                let Some(id) = self.core.main_window_id() else {
+                    return cosmic::iced::exit();
+                };
+
+                return cosmic::iced::window::screenshot(id)
+                    .map(move |shot| cosmic::Action::App(Message::TourSaved(step, shot)));
+            }
+            Message::TourSaved(step, shot) => {
+                if let Some((_, file)) = crate::screenshots::TOUR.get(step) {
+                    match crate::screenshots::save(&shot, file) {
+                        Ok(path) => tracing::info!(path = %path.display(), "screenshot saved"),
+                        Err(e) => tracing::warn!("screenshot not saved: {e}"),
+                    }
+                }
+                return cosmic::Application::update(self, Message::Tour(step + 1));
+            }
+            Message::KeysChecked(check, note) => {
+                if self.key_check_pending.as_ref() == Some(&check) {
+                    self.key_check_pending = None;
+                }
+                // Only the answer for the message as it still stands.
+                if let Some(composer) = &mut self.composer
+                    && key_check(&self.accounts, composer).as_ref() == Some(&check)
+                {
+                    composer.key_note = Some(note);
+                }
+            }
+            Message::Composer(msg) => return self.on_composer(msg),
+            Message::Sent(generation, result) => return self.on_sent(generation, result),
+            Message::CloseToast(id) => self.toasts.remove(id),
+            Message::SearchServer => return self.on_search_server(),
+            Message::ServerSearchDone(result) => return self.on_server_search_done(result),
+            Message::SelectMailbox(mailbox) => {
+                self.active = mailbox;
+                self.search.clear();
+                self.selected = None;
+                self.composer = None;
+                self.clear_reader();
+                if self.core.is_condensed() {
+                    self.show_sidebar = false;
+                }
+                return self.load_messages();
+            }
+            Message::ListLoaded(generation, list) => self.list_loaded(generation, list),
+            Message::ToggleAccount(id) => {
+                if !self.collapsed.remove(&id) {
+                    self.collapsed.insert(id);
+                }
+            }
+            Message::ToggleAccountMenu(id) => {
+                self.account_menu = if self.account_menu == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+            }
+            Message::FolderFilter(text) => self.folder_filter = text,
+            Message::ToggleSidebar => {
+                self.show_sidebar = !self.show_sidebar;
+                return self.settle_width_later();
+            }
+            Message::LoadImages(id) => {
+                tracing::info!(message = id, "remote images allowed for this message");
+                self.remote_allowed.insert(id);
+            }
+            Message::OpenAttachment(id, index) => return self.on_open_attachment(id, index),
+            Message::SaveAttachment(id, index) => return self.on_save_attachment(id, index),
+            Message::PreviewLoaded(id, index, bytes) => {
+                self.previews
+                    .insert((id, index), widget::image::Handle::from_bytes(bytes));
+            }
+            Message::AskUnsubscribe(id) => self.confirm_unsubscribe = Some(id),
+            Message::Unsubscribe(id) => {
+                self.confirm_unsubscribe = None;
+                let Ok(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                return cosmic::task::future(async move {
+                    Message::Unsubscribed(service.unsubscribe(id).await.map_err(|e| e.to_string()))
+                });
+            }
+            Message::Unsubscribed(result) => return self.on_unsubscribed(result),
+            Message::ToggleSelectText(id) => {
+                if self.select_text.remove(&id).is_none() {
+                    self.show_selectable(id);
+                }
+            }
+            Message::SelectTextAction(id, action) => {
+                // Read-only: selection, movement and copy, never edits.
+                if !action.is_edit()
+                    && let Some(editor) = self.select_text.get_mut(&id)
+                {
+                    editor.perform(action);
+                }
+            }
+            Message::CopyText(id) => {
+                if let Some(text) = self.message_text(id) {
+                    let toast = self
+                        .toasts
+                        .push(widget::toaster::Toast::new(fl!("text-copied")))
+                        .map(cosmic::Action::App);
+                    return Task::batch([cosmic::iced::clipboard::write(text), toast]);
+                }
+            }
+            Message::ToggleQuoted(id) => {
+                if !self.show_quoted.remove(&id) {
+                    self.show_quoted.insert(id);
+                }
+                // Rendered again with or without the quoted part.
+                self.pages.remove(&id);
+            }
+            Message::ToggleActualSize(id) => {
+                if !self.fit_width.remove(&id) {
+                    self.fit_width.insert(id);
+                }
+            }
+            Message::ToggleSimpleView(id) => {
+                if !self.simple_view.remove(&id) {
+                    self.simple_view.insert(id);
+                }
+            }
+            Message::PageHover(id, point) => return self.on_page_hover(id, point),
+            Message::HoverLink(id, on_link) => {
+                self.link_probe.0 = false;
+                self.on_link = (on_link && self.hover.is_some_and(|(h, _)| h == id)).then_some(id);
+                if std::mem::take(&mut self.link_probe.1) {
+                    return self.probe_link();
+                }
+            }
+            Message::PageSelected(id, generation, result) => {
+                return self.on_page_selected(id, generation, result);
+            }
+            Message::CopySelection => {
+                let Some(text) = self.page_select.as_ref().and_then(|s| s.text.clone()) else {
+                    return Task::none();
+                };
+                let toast = self
+                    .toasts
+                    .push(widget::toaster::Toast::new(fl!("text-copied")))
+                    .map(cosmic::Action::App);
+                return Task::batch([cosmic::iced::clipboard::write(text), toast]);
+            }
+            Message::PageClick(id) => {
+                self.press = self
+                    .hover
+                    .filter(|(hovered, _)| *hovered == id)
+                    .or(Some((id, cosmic::iced::Point::ORIGIN)));
+            }
+            Message::PageLeave(id) => return self.on_page_leave(id),
+            Message::SelectText(id) => self.show_selectable(id),
+            Message::PageRightClick(id)
+                if self
+                    .page_select
+                    .as_ref()
+                    .is_some_and(|s| s.id == id && s.text.is_some()) =>
+            {
+                return cosmic::Application::update(self, Message::CopySelection);
+            }
+            Message::PageRightClick(id) => return self.on_page_right_click(id),
+            Message::LinkToCopy(id, link) => return self.on_link_to_copy(id, link),
+            Message::SubjectHover(point) => return self.on_subject_hover(point),
+            Message::SubjectPress(subject) => {
+                self.subject_press = Some((subject, self.subject_hover));
+            }
+            Message::SubjectLeave => self.subject_press = None,
+            Message::SelectSubject(subject) => {
+                let content = cosmic::iced::widget::text_editor::Content::with_text(&subject);
+                self.subject_select = Some((subject, content));
+            }
+            Message::SubjectDone => self.subject_select = None,
+            Message::SubjectAction(action) => {
+                // Read-only: selection, movement and copy, never edits.
+                if !action.is_edit()
+                    && let Some((_, content)) = &mut self.subject_select
+                {
+                    content.perform(action);
+                }
+            }
+            Message::PageRelease(id) => return self.on_page_release(id),
+            Message::PageRendered(id, options, result) => {
+                return self.on_page_rendered(id, options, result);
+            }
+            Message::PageStrips(id, generation, result) => {
+                return self.on_page_strips(id, generation, result);
+            }
+            Message::WindowResized(id, width) => {
+                // The composer's window does not shape the main layout.
+                if self.core.main_window_id() != Some(id) {
+                    if self.composer_window == Some(id) {
+                        tracing::debug!(width, "composer window shown");
+                    }
+                    return Task::none();
+                }
+                self.window_width = width;
+                return self.settle_width_later();
+            }
+            Message::SetComposerWindow(on) => {
+                self.settings.composer_window = on;
+                self.settings.save();
+                // Applies to the next message; an open one stays put.
+                self.composer_docked = true;
+            }
+            Message::SettleWidth(generation) => {
+                if generation == self.width_gen && self.resizing.is_none() {
+                    self.settling = false;
+                    self.render_width = self.reader_width();
+                }
+            }
+            Message::ToggleRecipients(id) => {
+                if !self.recipients_open.remove(&id) {
+                    self.recipients_open.insert(id);
+                }
+            }
+            Message::StartResize(which) => self.resizing = Some(which),
+            Message::PointerMoved(x) => return self.on_pointer_moved(x),
+            Message::EndResize => {
+                if self.resizing.take().is_some() {
+                    self.settings.save();
+                    return self.settle_width_later();
+                }
+            }
+            Message::CopyCode(code) => {
+                let toast = self
+                    .toasts
+                    .push(widget::toaster::Toast::new(fl!("code-copied")))
+                    .map(cosmic::Action::App);
+                return Task::batch([cosmic::iced::clipboard::write(code), toast]);
+            }
+            Message::ToggleFilters => self.show_filters = !self.show_filters,
+            Message::TrustImages(who, domain) => return self.on_trust_images(who, domain),
+            Message::ForgetTrustedImages => {
+                self.settings.trusted_image_senders.clear();
+                self.settings.trusted_image_domains.clear();
+                self.settings.save();
+            }
+            Message::SetFilter(filter) => {
+                self.list_filter = filter;
+                self.reload_messages();
+            }
+            Message::SetChatView(on) => return self.on_set_chat_view(on),
+            Message::SetCompactList(on) => {
+                self.settings.compact_list = on;
+                self.settings.save();
+            }
+            Message::OpenInTab(id) => return self.on_open_in_tab(id),
+            Message::CloseTab(id) => return self.close_tab(id),
+            Message::SetSenderLogos(on) => {
+                self.settings.sender_logos = on;
+                self.settings.save();
+            }
+            Message::LogoLoaded(domain, pixels) => {
+                if let Some(pixels) = pixels {
+                    let size = crate::logos::SIZE;
+                    self.logos
+                        .insert(domain, widget::image::Handle::from_rgba(size, size, pixels));
+                }
+            }
+            Message::SetEmailTheme(i) => {
+                self.settings.email_theme = crate::settings::EmailTheme::ALL[i.min(2)];
+                self.settings.save();
+            }
+            Message::Shortcut(shortcut) => return self.run_shortcut(shortcut),
+            Message::CloseReader => {
+                if let Some(id) = self.selected
+                    && self.tabs.len() > 1
+                {
+                    return self.close_tab(id);
+                }
+                self.tabs.clear();
+                self.tabs_shown = false;
+                self.selected = None;
+                self.clear_reader();
+            }
+            Message::Step(delta) => return self.on_step(delta),
+            Message::Search(query) => {
+                self.search = query;
+                self.search_gen += 1;
+                let generation = self.search_gen;
+                return cosmic::task::future(async move {
+                    tokio::time::sleep(SEARCH_DEBOUNCE).await;
+                    Message::RunSearch(generation)
+                });
+            }
+            Message::RunSearch(generation) => {
+                if generation == self.search_gen {
+                    self.selected = None;
+                    self.clear_reader();
+                    self.reload_messages();
+                }
+            }
+            Message::SignatureAccount(i) => {
+                self.signature_account = i;
+                self.load_signature_editor();
+            }
+            Message::SignatureEdit(action) => self.signature_editor.perform(action),
+            Message::SaveSignature => return self.on_save_signature(),
+            Message::Quit => return self.quit(),
+            Message::QuickReplyEdit(text) => self.quick_reply = text,
+            Message::RetrySync(generation) => {
+                if generation == self.retry_gen && !self.offline.is_empty() {
+                    return self.sync_all();
+                }
+            }
+            Message::RetryNow => return self.on_retry_now(),
+            Message::QuickReplySend => return self.on_quick_reply_send(),
+            Message::SetFullHistory(on) => {
+                self.settings.full_history = on;
+                self.settings.save();
+                if let Ok(service) = &self.service {
+                    service.set_full_history(on);
+                }
+                if on {
+                    return self.sync_all();
+                }
+                self.backfill = None;
+            }
+            Message::ToggleMessageTheme(id) => {
+                // First press: the other way from the setting; second: back.
+                if self.dark_override.remove(&id).is_none() {
+                    let dark = self.settings.email_theme.dark(cosmic::theme::is_dark());
+                    self.dark_override.insert(id, !dark);
+                }
+            }
+            Message::SettingsTab(tab) => self.settings_tab = tab,
+            Message::ToggleNotifyFolders => self.notify_folders_open = !self.notify_folders_open,
+            Message::OpenHelp => {
+                let task = cosmic::Application::update(self, Message::OpenSettings);
+                self.settings_tab = settings_page::SettingsTab::Shortcuts;
+                return task;
+            }
+            Message::OpenSettings => return self.on_open_settings(),
+            Message::CloseRequested(id) => return cosmic::iced::window::close(id),
+            Message::WindowClosed(id) => return self.on_window_closed(id),
+            Message::Resumed => {
+                // Connections from before the suspend are likely gone.
+                if let Ok(service) = self.service.clone() {
+                    service.restart_syncs();
+                    let rewatch = cosmic::task::future(async move {
+                        service.rewatch_all();
+                        Message::Done(Ok(()))
+                    });
+                    return Task::batch([rewatch, self.sync_all()]);
+                }
+            }
+            Message::RespondInvite(id, status) => return self.on_respond_invite(id, status),
+            Message::InviteAnswered(id, status, result) => {
+                return self.on_invite_answered(id, status, result);
+            }
+            Message::Unlocked(id, result) => return self.on_unlocked(id, result),
+            Message::Surface(action) => {
+                return cosmic::task::message(cosmic::Action::Surface(action));
+            }
+            Message::CopyAddress(address) => {
+                let toast = self
+                    .toasts
+                    .push(widget::toaster::Toast::new(fl!("address-copied")))
+                    .map(cosmic::Action::App);
+                return Task::batch([cosmic::iced::clipboard::write(address), toast]);
+            }
+            Message::ComposeTo(address) => {
+                return self.compose_mailto(&format!("mailto:{address}"));
+            }
+            Message::SetNotifyFolder(folder, on) => {
+                self.settings.notify_folders.retain(|f| *f != folder);
+                if on {
+                    self.settings.notify_folders.push(folder);
+                }
+                self.settings.save();
+            }
+            Message::SetRunInBackground(on) => return self.on_set_run_in_background(on),
+            Message::SetStartAtLogin(on) => {
+                if let Err(e) = crate::background::set_start_at_login(on) {
+                    tracing::warn!("could not change the autostart entry: {e}");
+                    self.notice = Some(e.to_string());
+                }
+                if crate::background::in_flatpak() {
+                    return cosmic::task::future(async move {
+                        Message::Done(crate::background::request_portal_autostart(on).await)
+                    });
+                }
+            }
+            Message::SetNotifications(on) => {
+                self.settings.notifications = on;
+                self.settings.save();
+            }
+            Message::SetNotificationSound(on) => {
+                self.settings.notification_sound = on;
+                self.settings.save();
+                if on {
+                    crate::sound::play_new_mail();
+                }
+            }
+            Message::Done(result) => {
+                if let Err(e) = result {
+                    tracing::warn!("action failed: {e}");
+                    // Put back anything optimistically removed from the list.
+                    self.reload();
+                    self.notice = Some(e);
+                }
+            }
+            Message::Open(id) => return self.on_open(id),
+            Message::ToggleExpand(id) => {
+                if !self.expanded.remove(&id) {
+                    self.expanded.insert(id);
+                    return self.load_body(id);
+                }
+            }
+            Message::BodiesLoaded(bodies) => {
+                for body in bodies {
+                    if self.conversation.iter().any(|m| m.id == body.id)
+                        && !self.bodies.contains_key(&body.id)
+                    {
+                        self.bodies.insert(body.id, BodyState::loaded(body));
+                    }
+                }
+            }
+            Message::BodyLoaded(id, result) => return self.on_body_loaded(id, result),
+            Message::SetUnread(id, unread) => return self.set_unread(id, unread),
+            Message::SetFlagged(id, flagged) => return self.on_set_flagged(id, flagged),
+            Message::OpenAddAccount => {
+                self.form = Some(Form::default());
+            }
+            Message::EditAccount(id) => {
+                if let Some(account) = self.accounts.iter().find(|a| a.id == id) {
+                    self.form = Some(Form::for_account(account));
+                    self.account_menu = None;
+                }
+            }
+            Message::AccountUpdated(result) => return self.on_account_updated(result),
+            Message::CloseDrawer => {
+                // Settings (a dialog) shows again once the account form
+                // closes.
+                self.form = None;
+                self.outbox_open = false;
+                self.core.window.show_context = false;
+            }
+            Message::Form(msg) => return self.on_form(msg),
+            Message::StartLookup(generation) => return self.on_start_lookup(generation),
+            Message::Discovered(generation, found) => {
+                if let Some(form) = &mut self.form
+                    && form.lookup_gen == generation
+                {
+                    form.apply(found);
+                }
+            }
+            Message::SubmitAccount => return self.on_submit_account(),
+            Message::AccountAdded(result) => return self.on_account_added(result),
+            Message::DismissNotice => self.notice = None,
+            Message::Move(id, dest) => {
+                let ids = self.thread_ids(id);
+                let next = self.remove_and_advance(id);
+                let undo = self.defer(ids, PendingKind::Move(dest), 1);
+                return Task::batch([next, undo]);
+            }
+            Message::Delete(id) => {
+                let ids = self.thread_ids(id);
+                let next = self.remove_and_advance(id);
+                let undo = self.defer(ids, PendingKind::Delete, 1);
+                return Task::batch([next, undo]);
+            }
+            Message::Undo(generation) => {
+                if self.pending.iter().any(|p| p.generation == generation) {
+                    self.pending.retain(|p| p.generation != generation);
+                    tracing::debug!("action undone");
+                    self.reload_messages();
+                }
+            }
+            Message::CommitPending(generation) => return self.on_commit_pending(generation),
+            Message::ListClick(id) => return self.on_list_click(id),
+            Message::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+            Message::ClearPicked => {
+                self.picked.clear();
+                self.selecting = false;
+            }
+            Message::ToggleSelecting => {
+                self.selecting = !self.selecting;
+                if !self.selecting {
+                    self.picked.clear();
+                }
+            }
+            Message::PickAll => self.picked = self.messages.iter().map(|m| m.id).collect(),
+            Message::BulkMove(dest) => return self.on_bulk_move(dest),
+            Message::BulkRead(unread) => return self.on_bulk_read(unread),
+            Message::MarkAllRead => return self.on_mark_all_read(),
+            Message::ToggleMoveMenu => self.move_menu = !self.move_menu,
+            Message::ShowAllMessages => self.show_all_messages = true,
+            Message::CloseMoveMenu => self.move_menu = false,
+            Message::MoveTo(id, folder) => {
+                self.move_menu = false;
+                return cosmic::Application::update(
+                    self,
+                    Message::Move(id, Destination::Folder(folder)),
+                );
+            }
+            Message::SyncAccount(id) => {
+                let Ok(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                return cosmic::task::future(async move {
+                    let _ = service.sync_account(id).await;
+                    Message::Done(Ok(()))
+                });
+            }
+            Message::OpenLink(url) => return self.on_open_link(url),
+            Message::AskRemoveAccount(id) => self.confirm_remove = Some(id),
+            Message::AskDeleteFolder(id) => self.confirm_delete_folder = Some(id),
+            Message::DeleteFolder(id) => return self.on_delete_folder(id),
+            Message::FolderDeleted(name, result) => return self.on_folder_deleted(name, result),
+            Message::CloseSettings => self.settings_open = false,
+            Message::CloseAccountForm => self.form = None,
+            Message::CancelDialog => {
+                self.confirm_delete_folder = None;
+                self.confirm_remove = None;
+                self.confirm_unsubscribe = None;
+            }
+            Message::RemoveAccount(id) => return self.on_remove_account(id),
+            Message::NotificationReply(account, folder, id) => {
+                return self.on_notification_reply(account, folder, id);
+            }
+            Message::NotificationClicked(account, folder, message) => {
+                return self.on_notification_clicked(account, folder, message);
+            }
+        }
+        Task::none()
+    }
+
+    pub(super) fn active_mailbox(&self) -> Option<Mailbox> {
+        Some(self.active)
+    }
+}
