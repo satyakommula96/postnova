@@ -168,6 +168,15 @@ trusted-senders = { $count ->
 }
 forget-all = Forget all
 block-sender = Block sender
+print = Print…
+save-as-pdf = Save as PDF…
+save-as-eml = Save as .eml…
+pdf-making = Making the PDF…
+export-failed = Could not export the message: { $error }
+print-from = From
+print-to = To
+print-cc = Cc
+print-date = Date
 snoozed = Snoozed
 unsnooze = Unsnooze
 snooze-later-today = Snooze for 3 hours

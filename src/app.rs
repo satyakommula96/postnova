@@ -260,6 +260,15 @@ pub enum Secure {
     Failed(String),
 }
 
+/// What a message's PDF is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfFor {
+    /// Saved where the user chooses.
+    Save,
+    /// Opened in the document viewer, to print from there.
+    Print,
+}
+
 /// When a snoozed conversation comes back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnoozeUntil {
@@ -305,6 +314,10 @@ pub enum Message {
     Surface(cosmic::surface::Action<Message>),
     /// Copy an email address to the clipboard.
     CopyAddress(String),
+    /// Save the message as an .eml file, exactly as received.
+    SaveEml(MessageId),
+    /// Make a PDF of the message: to save, or to print.
+    MakePdf(MessageId, PdfFor),
     /// Hide a conversation until a later time.
     Snooze(MessageId, SnoozeUntil),
     Unsnooze(MessageId),

@@ -10,6 +10,7 @@ mod migrate;
 mod notifications;
 mod pages;
 mod previews;
+mod print;
 mod resume;
 mod screenshots;
 mod settings;

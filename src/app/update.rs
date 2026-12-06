@@ -55,6 +55,8 @@ impl App {
                     Message::FilesAttached(read_files(paths).await)
                 });
             }
+            Message::SaveEml(id) => return self.on_save_eml(id),
+            Message::MakePdf(id, purpose) => return self.on_make_pdf(id, purpose),
             Message::Snooze(id, until) => return self.on_snooze(id, until),
             Message::Unsnooze(id) => {
                 if let Ok(service) = &self.service
