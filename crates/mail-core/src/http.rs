@@ -97,7 +97,25 @@ pub fn is_public(ip: IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
-            let first = v6.segments()[0];
+            let seg = v6.segments();
+            let v4_in = |hi: u16, lo: u16| {
+                IpAddr::V4(std::net::Ipv4Addr::new(
+                    (hi >> 8) as u8,
+                    hi as u8,
+                    (lo >> 8) as u8,
+                    lo as u8,
+                ))
+            };
+            // An IPv4 address carried inside: the old compatible form
+            // (::a.b.c.d) and 6to4 (2002:aabb:ccdd::/48) count as the
+            // address they carry.
+            if seg[..6] == [0; 6] && !v6.is_loopback() && !v6.is_unspecified() {
+                return is_public(v4_in(seg[6], seg[7]));
+            }
+            if seg[0] == 0x2002 && !is_public(v4_in(seg[1], seg[2])) {
+                return false;
+            }
+            let first = seg[0];
             !(v6.is_unspecified()
                 || v6.is_loopback()
                 || v6.is_multicast()
@@ -107,6 +125,22 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || first == 0x0064 && v6.segments()[1] == 0xff9b)
         }
     }
+}
+
+/// The body of `response`, read in chunks and given up on as soon as it
+/// passes `max` bytes, whether or not the server said how long it is.
+pub async fn body_within(mut response: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    if response.content_length().is_some_and(|n| n > max as u64) {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > max {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }
 
 /// Resolves names with the system resolver, keeping only public
@@ -151,10 +185,19 @@ mod tests {
             "fe80::1",
             "::ffff:192.168.1.1",
             "::ffff:127.0.0.1",
+            "::192.168.1.1",
+            "::127.0.0.1",
+            "2002:c0a8:0101::1",
+            "2002:7f00:0001::",
         ] {
             assert!(!is_public(private.parse().unwrap()), "{private}");
         }
-        for public in ["93.184.216.34", "8.8.8.8", "2606:2800:220:1::1"] {
+        for public in [
+            "93.184.216.34",
+            "8.8.8.8",
+            "2606:2800:220:1::1",
+            "2002:0808:0808::1",
+        ] {
             assert!(is_public(public.parse().unwrap()), "{public}");
         }
     }
@@ -172,6 +215,48 @@ mod tests {
         assert!(!is_public_url(&url("http://printer.localhost/")));
         assert!(!is_public_url(&url("file:///etc/passwd")));
         assert!(is_public_url(&url("https://example.com/logo.png")));
+    }
+
+    /// A body without a declared length is still cut off at the limit.
+    #[tokio::test]
+    async fn bodies_past_the_limit_are_given_up() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0u8; 1024];
+                    let n = stream.read(&mut request).await.unwrap_or(0);
+                    let size = if request[..n].starts_with(b"GET /big") {
+                        64 * 1024
+                    } else {
+                        10
+                    };
+                    // Chunked: no Content-Length to go by.
+                    let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+                    for _ in 0..size / 1024 + 1 {
+                        reply.extend_from_slice(b"400\r\n");
+                        reply.extend(std::iter::repeat_n(b'x', 1024));
+                        reply.extend_from_slice(b"\r\n");
+                        if size < 1024 {
+                            break;
+                        }
+                    }
+                    reply.extend_from_slice(b"0\r\n\r\n");
+                    let _ = stream.write_all(&reply).await;
+                });
+            }
+        });
+        let Some(client) = client() else {
+            return;
+        };
+        let get = |path: &str| client.get(format!("http://127.0.0.1:{port}{path}")).send();
+        let small = get("/small").await.unwrap();
+        assert_eq!(body_within(small, 4096).await.map(|b| b.len()), Some(1024));
+        let big = get("/big").await.unwrap();
+        assert!(big.content_length().is_none());
+        assert_eq!(body_within(big, 4096).await, None);
     }
 
     /// A name that resolves to this computer cannot be fetched, nor can a

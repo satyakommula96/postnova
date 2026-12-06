@@ -159,19 +159,12 @@ pub async fn load(domain: String) -> Option<Pixels> {
         let Ok(response) = client.get(&url).send().await else {
             continue;
         };
-        if !response.status().is_success()
-            || response
-                .content_length()
-                .is_some_and(|n| n as usize > MAX_BYTES)
-        {
+        if !response.status().is_success() {
             continue;
         }
-        let Ok(bytes) = response.bytes().await else {
+        let Some(bytes) = mail_core::http::body_within(response, MAX_BYTES).await else {
             continue;
         };
-        if bytes.len() > MAX_BYTES {
-            continue;
-        }
         if let Some(img) = normalize(&bytes) {
             tracing::debug!(domain, "logo downloaded");
             remember(&domain, Some(&img));
