@@ -86,10 +86,9 @@ impl App {
             };
             for (i, a) in body.attachments.iter().enumerate() {
                 let key = (id, i);
-                if a.mime_type.starts_with("image/")
-                    && a.size <= MAX_PREVIEW_BYTES
-                    && self.previews_requested.insert(key)
-                {
+                let previewed = a.mime_type.starts_with("image/")
+                    || crate::previews::is_text(&a.mime_type, &a.name);
+                if previewed && a.size <= MAX_PREVIEW_BYTES && self.previews_requested.insert(key) {
                     wanted.push(key);
                 }
             }
@@ -97,8 +96,19 @@ impl App {
         Task::batch(wanted.into_iter().map(|(id, i)| {
             let service = service.clone();
             cosmic::task::future(async move {
+                use crate::previews::{self, Preview};
                 match service.attachment(id, i) {
-                    Ok((_, _, bytes)) => Message::PreviewLoaded(id, i, bytes),
+                    Ok((name, mime, bytes)) if previews::is_text(&mime, &name) => {
+                        match previews::text(&bytes) {
+                            Some(text) => Message::PreviewLoaded(id, i, Preview::Text(text)),
+                            None => Message::Done(Ok(())),
+                        }
+                    }
+                    Ok((_, _, bytes)) => Message::PreviewLoaded(
+                        id,
+                        i,
+                        Preview::Image(widget::image::Handle::from_bytes(bytes)),
+                    ),
                     Err(e) => Message::Done(Err(e.to_string())),
                 }
             })

@@ -43,7 +43,7 @@ pub struct Html<'a> {
     /// The subject being selected, and its read-only editor.
     pub subject_select: Option<&'a (String, cosmic::iced::widget::text_editor::Content)>,
     /// Thumbnails of image attachments, by (message, attachment index).
-    pub previews: &'a HashMap<(MessageId, usize), widget::image::Handle>,
+    pub previews: &'a HashMap<(MessageId, usize), crate::previews::Preview>,
     /// Sender logos, when turned on.
     pub logos: Option<&'a super::message_list::Logos>,
     /// The "Move to" folder list is open.
@@ -1024,26 +1024,86 @@ fn chat_text(text: &str) -> String {
     lines.join("\n").trim().to_owned()
 }
 
-/// An attachment: thumbnail for images, name, size, Open and Save.
+/// Where an attachment is written to be opened or dragged out: a folder
+/// per message keeps names from clashing.
+pub fn attachment_path(id: MessageId, name: &str) -> std::path::PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("postnova")
+        .join("attachments")
+        .join(id.to_string())
+        .join(mail_core::parse::safe_file_name(name))
+}
+
+/// A file dragged out of the reader, offered as a `text/uri-list`.
+#[derive(Debug, Clone)]
+pub struct FileDrag(String);
+
+impl FileDrag {
+    pub fn new(path: &std::path::Path) -> Self {
+        // Each byte that is not plainly safe in a URI is %-escaped.
+        let mut uri = String::from("file://");
+        for b in path.to_string_lossy().bytes() {
+            if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+                uri.push(b as char);
+            } else {
+                uri.push_str(&format!("%{b:02X}"));
+            }
+        }
+        uri.push_str("\r\n");
+        Self(uri)
+    }
+}
+
+impl cosmic::iced::clipboard::mime::AsMimeTypes for FileDrag {
+    fn available(&self) -> std::borrow::Cow<'static, [String]> {
+        std::borrow::Cow::Owned(vec!["text/uri-list".to_owned()])
+    }
+
+    fn as_bytes(&self, mime_type: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+        (mime_type == "text/uri-list").then(|| std::borrow::Cow::Owned(self.0.clone().into_bytes()))
+    }
+}
+
+/// An attachment: thumbnail for images, name, size, Open and Save. It can
+/// be dragged out to a folder or another app.
 fn attachment_card<'a>(
     id: MessageId,
     index: usize,
     a: &'a mail_core::models::Attachment,
-    preview: Option<&'a widget::image::Handle>,
+    preview: Option<&'a crate::previews::Preview>,
 ) -> Element<'a, Message> {
+    use crate::previews::{self, Preview};
     let spacing = cosmic::theme::spacing();
     let mut column = widget::column::with_capacity(3)
         .spacing(spacing.space_xxs)
         .width(Length::Fixed(220.0));
-    if let Some(handle) = preview {
-        column = column.push(
-            widget::container(
-                widget::image(handle.clone()).content_fit(cosmic::iced::ContentFit::Cover),
-            )
-            .height(Length::Fixed(120.0))
-            .width(Length::Fill)
-            .clip(true),
-        );
+    match preview {
+        Some(Preview::Image(handle)) => {
+            column = column.push(
+                widget::container(
+                    widget::image(handle.clone()).content_fit(cosmic::iced::ContentFit::Cover),
+                )
+                .height(Length::Fixed(120.0))
+                .width(Length::Fill)
+                .clip(true),
+            );
+        }
+        Some(Preview::Text(text)) => {
+            column = column.push(
+                widget::container(
+                    widget::text::caption(text.as_str())
+                        .font(cosmic::font::mono())
+                        .wrapping(cosmic::iced::widget::text::Wrapping::None),
+                )
+                .padding(spacing.space_xxs)
+                .height(Length::Fixed(120.0))
+                .width(Length::Fill)
+                .clip(true)
+                .class(cosmic::theme::Container::Secondary),
+            );
+        }
+        None => {}
     }
     column = column
         .push(
@@ -1070,15 +1130,38 @@ fn attachment_card<'a>(
                         .on_press(Message::SaveAttachment(id, index)),
                 )
                 .push_maybe(
+                    (preview.is_none()
+                        && previews::is_pdf(&a.mime_type, &a.name)
+                        && a.size <= previews::MAX_PDF_BYTES
+                        && previews::pdf_available())
+                    .then(|| {
+                        widget::button::text(fl!("preview"))
+                            .on_press(Message::PreviewPdf(id, index))
+                    }),
+                )
+                .push_maybe(
                     mail_core::crypto::is_key_attachment(&a.name, &a.mime_type).then(|| {
                         widget::button::text(fl!("import-key-attachment"))
                             .on_press(Message::ImportKeyAttachment(id, index))
                     }),
                 ),
         );
-    widget::container(column)
+    let card = widget::container(column)
         .padding(spacing.space_xs)
-        .class(cosmic::theme::Container::Card)
+        .class(cosmic::theme::Container::Card);
+    let path = attachment_path(id, &a.name);
+    let drag = FileDrag::new(&path);
+    widget::dnd_source::<Message, FileDrag>(card)
+        .drag_content(move || drag.clone())
+        .drag_icon(|offset| {
+            (
+                icon::from_name("mail-attachment-symbolic").size(32).into(),
+                cosmic::iced::advanced::widget::tree::State::None,
+                offset,
+            )
+        })
+        // The file is written as the drag starts, before it can be dropped.
+        .on_start(Some(Message::DragAttachment(id, index, path)))
         .into()
 }
 
@@ -1379,5 +1462,32 @@ mod tests {
     fn chat_text_drops_link_annotations_and_gaps() {
         let raw = "Let us know!\n\n\n\n<https://www.example.com/?utm=1>\n\nHi Ada,\nSee <https://x.example/a> here.";
         assert_eq!(chat_text(raw), "Let us know!\n\nHi Ada,\nSee  here.");
+    }
+}
+
+#[cfg(test)]
+mod file_drag {
+    use super::FileDrag;
+    use cosmic::iced::clipboard::mime::AsMimeTypes;
+
+    #[test]
+    fn dragged_files_are_offered_as_uris() {
+        let drag = FileDrag::new(std::path::Path::new(
+            "/home/me/.cache/postnova/7/Q3 report#1.pdf",
+        ));
+        assert_eq!(drag.available().as_ref(), ["text/uri-list"]);
+        let bytes = drag.as_bytes("text/uri-list").unwrap();
+        assert_eq!(
+            std::str::from_utf8(&bytes).unwrap(),
+            "file:///home/me/.cache/postnova/7/Q3%20report%231.pdf\r\n"
+        );
+        assert!(drag.as_bytes("text/plain").is_none());
+        // What a drop on the composer reads back.
+        assert_eq!(
+            crate::app::dropped_paths_for_tests(std::str::from_utf8(&bytes).unwrap()),
+            [std::path::PathBuf::from(
+                "/home/me/.cache/postnova/7/Q3 report#1.pdf"
+            )]
+        );
     }
 }

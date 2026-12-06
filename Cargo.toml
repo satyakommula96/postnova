@@ -29,7 +29,8 @@ mail-core = { path = "crates/mail-core" }
 mail-render = { path = "crates/mail-render" }
 chrono.workspace = true
 serde.workspace = true
-tokio.workspace = true
+# Processes: PDF previews through Poppler's pdftoppm.
+tokio = { workspace = true, features = ["process", "io-util"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }

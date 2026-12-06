@@ -12,13 +12,7 @@ impl App {
         cosmic::task::future(async move {
             let result = async {
                 let (name, _, data) = service.attachment(id, index).map_err(|e| e.to_string())?;
-                // A folder per message keeps names from clashing.
-                let path = dirs::cache_dir()
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join("postnova")
-                    .join("attachments")
-                    .join(id.to_string())
-                    .join(&name);
+                let path = crate::pages::reader::attachment_path(id, &name);
                 let written = path.clone();
                 tokio::task::spawn_blocking(move || write_private(&written, &data))
                     .await
@@ -58,6 +52,51 @@ impl App {
             }
             .await;
             Message::Done(result.map_err(|e| fl!("browser-open-failed", error = e)))
+        })
+    }
+
+    /// Writes a dragged attachment where the drag points, at once: the
+    /// app it is dropped on reads it right after the drop.
+    pub(super) fn on_drag_attachment(
+        &mut self,
+        id: MessageId,
+        index: usize,
+        path: &std::path::Path,
+    ) {
+        let Ok(service) = &self.service else {
+            return;
+        };
+        let written = service
+            .attachment(id, index)
+            .map_err(|e| e.to_string())
+            .and_then(|(_, _, data)| write_private(path, &data).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            tracing::warn!("could not write the dragged attachment: {e}");
+        }
+    }
+
+    /// Renders a PDF attachment's first page, as asked.
+    pub(super) fn on_preview_pdf(&mut self, id: MessageId, index: usize) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        if !self.previews_requested.insert((id, index)) {
+            return Task::none();
+        }
+        cosmic::task::future(async move {
+            let result = async {
+                let (_, _, pdf) = service.attachment(id, index).map_err(|e| e.to_string())?;
+                crate::previews::pdf_page(pdf).await
+            }
+            .await;
+            match result {
+                Ok(png) => Message::PreviewLoaded(
+                    id,
+                    index,
+                    crate::previews::Preview::Image(widget::image::Handle::from_bytes(png)),
+                ),
+                Err(e) => Message::Done(Err(fl!("pdf-preview-failed", error = e))),
+            }
         })
     }
 

@@ -424,7 +424,11 @@ pub enum Message {
     ImportKeyData(Option<Result<(String, Vec<u8>), String>>),
     KeyImported(Result<mail_core::crypto::Imported, String>),
     SaveAttachment(MessageId, usize),
-    PreviewLoaded(MessageId, usize, Vec<u8>),
+    /// An attachment is being dragged out: write it to the path offered.
+    DragAttachment(MessageId, usize, std::path::PathBuf),
+    PreviewLoaded(MessageId, usize, crate::previews::Preview),
+    /// Preview a PDF attachment's first page (asked for: see `previews`).
+    PreviewPdf(MessageId, usize),
     PageHover(MessageId, cosmic::iced::Point),
     /// Left button down on a message body.
     PageClick(MessageId),
@@ -546,7 +550,7 @@ pub struct App {
     /// in a conversation, shown in a lone reply).
     show_quoted: HashSet<MessageId>,
     /// Thumbnails of image attachments, and which have been requested.
-    previews: HashMap<(MessageId, usize), widget::image::Handle>,
+    previews: HashMap<(MessageId, usize), crate::previews::Preview>,
     /// Messages shown as selectable text.
     select_text: HashMap<MessageId, cosmic::iced::widget::text_editor::Content>,
     previews_requested: HashSet<(MessageId, usize)>,
@@ -704,4 +708,10 @@ mod tests {
             Some(Shortcut::Next)
         );
     }
+}
+
+/// [`sending::dropped_paths`], for tests elsewhere in the app.
+#[cfg(test)]
+pub(crate) fn dropped_paths_for_tests(list: &str) -> Vec<std::path::PathBuf> {
+    dropped_paths(list)
 }

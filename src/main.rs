@@ -9,6 +9,7 @@ mod logos;
 mod migrate;
 mod notifications;
 mod pages;
+mod previews;
 mod resume;
 mod screenshots;
 mod settings;
