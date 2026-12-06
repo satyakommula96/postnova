@@ -400,11 +400,37 @@ pub(super) async fn pick_files() -> Result<Vec<mail_core::models::OutgoingAttach
         Err(file_chooser::Error::Cancelled) => return Ok(vec![]),
         Err(e) => return Err(fl!("file-picker-failed", error = e.to_string())),
     };
+    let paths = response
+        .urls()
+        .iter()
+        .filter_map(|url| url.to_file_path().ok())
+        .collect();
+    read_files(paths).await
+}
+
+/// The local files in a dropped `text/uri-list` (one URI a line, `#`
+/// lines are comments). Anything but a `file:` URI is left out.
+pub(super) fn dropped_paths(list: &str) -> Vec<std::path::PathBuf> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|uri| {
+            let rest = uri.strip_prefix("file://")?;
+            // `file:///path` or `file://localhost/path`.
+            let path = rest.strip_prefix("localhost").unwrap_or(rest);
+            path.starts_with('/')
+                .then(|| std::path::PathBuf::from(percent_decode(path)))
+        })
+        .collect()
+}
+
+/// Reads files to attach; one that cannot be read (or is a folder) is
+/// reported by name.
+pub(super) async fn read_files(
+    paths: Vec<std::path::PathBuf>,
+) -> Result<Vec<mail_core::models::OutgoingAttachment>, String> {
     let mut files = Vec::new();
-    for url in response.urls() {
-        let Ok(path) = url.to_file_path() else {
-            continue;
-        };
+    for path in paths {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -484,4 +510,22 @@ pub(super) fn key_check(
     let id = composer.account_id()?;
     let me = &accounts.iter().find(|a| a.id == id)?.config.email;
     composer.key_check(me)
+}
+
+#[cfg(test)]
+mod dropped {
+    use super::dropped_paths;
+    use std::path::PathBuf;
+
+    #[test]
+    fn dropped_uri_lists_become_paths() {
+        let list = "# from the file manager\r\nfile:///home/me/Report%20Q3.pdf\r\nfile://localhost/tmp/a.txt\r\nhttps://example.org/x.png\r\nfile://otherhost/share/b\r\n";
+        assert_eq!(
+            dropped_paths(list),
+            [
+                PathBuf::from("/home/me/Report Q3.pdf"),
+                PathBuf::from("/tmp/a.txt")
+            ]
+        );
+    }
 }

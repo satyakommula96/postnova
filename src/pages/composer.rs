@@ -34,6 +34,8 @@ pub enum Msg {
     Ignore,
     /// Open the file picker (handled by the app).
     Attach,
+    /// Files dragged onto the composer, as a `text/uri-list`.
+    FilesDropped(Vec<u8>),
     /// Take the n-th address suggestion.
     Suggestion(usize),
     /// Enter in an address field takes the top suggestion.
@@ -832,7 +834,7 @@ impl Composer {
             Msg::ToggleSendLater => self.send_later = !self.send_later,
             Msg::SendLaterText(text) => self.send_later_text = text,
             // Handled by the app.
-            Msg::SendAt(_) | Msg::PopOut => {}
+            Msg::SendAt(_) | Msg::PopOut | Msg::FilesDropped(_) => {}
             Msg::ToggleSecurity => self.show_security = !self.show_security,
             Msg::Sign(on) => self.sign = on,
             Msg::Encrypt(on) => self.encrypt = on,
@@ -1460,15 +1462,18 @@ impl Composer {
         }
         card = card.push(divider()).push(footer);
 
-        widget::container(
+        let content = widget::container(
             widget::container(card.height(Length::Fill))
                 .class(cosmic::theme::Container::Card)
                 .height(Length::Fill)
                 .width(Length::Fill),
         )
         .padding(spacing.space_m)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+        // Files dropped anywhere on the composer are attached.
+        widget::dnd_destination(content, vec!["text/uri-list".into()])
+            .on_finish(|_mime, data, _action, _x, _y| Msg::FilesDropped(data))
+            .into()
     }
 }
 

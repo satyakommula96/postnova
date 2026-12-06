@@ -79,7 +79,7 @@ pub fn view<'a>(
         let account = show_account
             .then(|| accounts.iter().find(|a| a.id == m.account_id))
             .flatten()
-            .map(Account::title);
+            .map(|a| (a.title(), a.color));
         let highlighted = selected == Some(m.id) || picked.contains(&m.id);
         let check = selecting.then(|| picked.contains(&m.id));
         let labels: Vec<&str> = m
@@ -193,7 +193,7 @@ fn star<'a>(m: &MessageSummary) -> Element<'a, Message> {
 fn card<'a>(
     m: &'a MessageSummary,
     selected: bool,
-    account: Option<&'a str>,
+    account: Option<(&'a str, [u8; 3])>,
     width: f32,
     face: Element<'a, Message>,
     labels: Vec<&str>,
@@ -258,8 +258,8 @@ fn card<'a>(
             .wrapping(cosmic::iced::widget::text::Wrapping::None)
             .width(Length::Fill),
     );
-    if let Some(name) = account {
-        bottom = bottom.push(widget::text::caption(name));
+    if let Some((name, color)) = account {
+        bottom = bottom.push(account_tag(name, color));
     }
 
     let text = widget::column::with_capacity(3)
@@ -287,7 +287,7 @@ fn card<'a>(
 fn compact_row<'a>(
     m: &'a MessageSummary,
     selected: bool,
-    account: Option<&'a str>,
+    account: Option<(&'a str, [u8; 3])>,
     face: Element<'a, Message>,
     labels: Vec<&str>,
 ) -> Element<'a, Message> {
@@ -340,8 +340,8 @@ fn compact_row<'a>(
     if m.flagged {
         row = row.push(star(m));
     }
-    if let Some(name) = account {
-        row = row.push(widget::text::caption(name));
+    if let Some((name, color)) = account {
+        row = row.push(account_tag(name, color));
     }
     row = row.push(
         widget::container(widget::text::caption(short_date(m.date)))
@@ -453,6 +453,28 @@ fn card_style(selected: bool, card: bool, unread: bool) -> cosmic::theme::Button
         hovered: Box::new(move |_, t| style(true, t)),
         pressed: Box::new(move |_, t| style(true, t)),
     }
+}
+
+/// Which account a message came to, in the combined folders: a dot in the
+/// account's colour and its name.
+fn account_tag<'a>(name: &'a str, [r, g, b]: [u8; 3]) -> Element<'a, Message> {
+    let color = Color::from_rgb8(r, g, b);
+    let dot = widget::container(widget::Space::new().width(8).height(8)).class(
+        cosmic::theme::Container::custom(move |_| cosmic::iced::widget::container::Style {
+            background: Some(color.into()),
+            border: cosmic::iced::Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    );
+    widget::row::with_capacity(2)
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .push(dot)
+        .push(widget::text::caption(name).wrapping(cosmic::iced::widget::text::Wrapping::None))
+        .into()
 }
 
 /// A Gmail label as a small tinted pill, coloured by its name.

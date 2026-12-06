@@ -49,6 +49,13 @@ impl App {
                     async move { Message::FilesAttached(pick_files().await) },
                 );
             }
+            Message::Composer(composer::Msg::FilesDropped(list)) => {
+                let paths = dropped_paths(&String::from_utf8_lossy(&list));
+                return cosmic::task::future(async move {
+                    Message::FilesAttached(read_files(paths).await)
+                });
+            }
+            Message::DragAttachment(id, index, path) => self.on_drag_attachment(id, index, &path),
             Message::FilesAttached(result) => match (result, &mut self.composer) {
                 (Ok(files), Some(composer)) => {
                     tracing::debug!(count = files.len(), "files attached");
@@ -171,10 +178,10 @@ impl App {
             }
             Message::OpenAttachment(id, index) => return self.on_open_attachment(id, index),
             Message::SaveAttachment(id, index) => return self.on_save_attachment(id, index),
-            Message::PreviewLoaded(id, index, bytes) => {
-                self.previews
-                    .insert((id, index), widget::image::Handle::from_bytes(bytes));
+            Message::PreviewLoaded(id, index, preview) => {
+                self.previews.insert((id, index), preview);
             }
+            Message::PreviewPdf(id, index) => return self.on_preview_pdf(id, index),
             Message::AskUnsubscribe(id) => self.confirm_unsubscribe = Some(id),
             Message::Unsubscribe(id) => {
                 self.confirm_unsubscribe = None;
