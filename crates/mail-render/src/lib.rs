@@ -35,8 +35,8 @@ mod worker;
 
 use boxes::*;
 use dark::*;
-use html::color_emoji;
 pub use html::inline_cid_images;
+use html::{color_emoji, word_break_opportunities};
 use net::*;
 use page::*;
 use selection::*;
@@ -76,7 +76,11 @@ pub const CANCELLED: &str = "cancelled";
 pub const EVICTED: &str = "the page is no longer kept";
 
 /// Light background and safe defaults under the email's own styles.
-const BASE_STYLE: &str = "html{background:#ffffff;color:#1f1f1f;font-family:sans-serif}body{margin:16px;overflow-wrap:break-word}";
+/// Quotes are indented on the left only, and quoted messages
+/// (`<blockquote type="cite">`) marked with a bar, as mail clients show
+/// them: a browser's 40px on both sides, once per reply, leaves a long
+/// thread little room in a narrow pane.
+const BASE_STYLE: &str = "html{background:#ffffff;color:#1f1f1f;font-family:sans-serif}body{margin:16px;overflow-wrap:break-word}blockquote{margin:1em 0 1em 16px}blockquote[type=cite]{margin:0 0 0 4px;padding-left:10px;border-left:2px solid #c8c8c8}";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {

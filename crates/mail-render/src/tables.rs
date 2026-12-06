@@ -610,8 +610,10 @@ pub(crate) const BREAK: char = '\u{200B}';
 /// `text` with places to break after the `_`, `.` and `/` of its words
 /// of at least `min` characters (`release_functional_gke`, a path, a
 /// dotted name), as a browser lets URLs and code wrap; `None` when none
-/// were added. Not inside numbers, and after a run (`__`) only once.
-pub(crate) fn with_break_points(text: &str, min: usize) -> Option<String> {
+/// were added. Not inside numbers, and after a run (`__`) only once. With
+/// `camel`, also between the parts of camelCase names
+/// (`DPRegression·Operator`, `DP·Regression`).
+pub(crate) fn with_break_points(text: &str, min: usize, camel: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len() + 16);
     let mut changed = false;
     for word in text.split_inclusive(char::is_whitespace) {
@@ -629,7 +631,16 @@ pub(crate) fn with_break_points(text: &str, min: usize) -> Option<String> {
             // Not inside a number (`6.6155E9`, `19.548`).
             let in_number =
                 c == '.' && next.is_ascii_digit() && j > 0 && chars[j - 1].is_ascii_digit();
-            if matches!(c, '_' | '/' | '.') && next != c && !in_number {
+            // A lower-case letter then a capital, or the last capital of
+            // a run before lower-case letters.
+            let camel_case = camel
+                && next.is_uppercase()
+                && (c.is_lowercase()
+                    || (c.is_uppercase()
+                        && j > 0
+                        && chars[j - 1].is_uppercase()
+                        && chars.get(j + 2).is_some_and(|n| n.is_lowercase())));
+            if (matches!(c, '_' | '/' | '.') && next != c && !in_number) || camel_case {
                 out.push(BREAK);
                 changed = true;
             }
@@ -665,17 +676,19 @@ fn shown_text_nodes(
 }
 
 /// Gives the text nodes under `id` places to break in their words of at
-/// least `min` characters. Returns how many changed.
+/// least `min` characters (see [`with_break_points`]). Returns how many
+/// changed.
 fn add_break_points(
     doc: &mut BaseDocument,
     id: blitz_traits::node_id::NodeId,
     min: usize,
+    camel: bool,
 ) -> usize {
     let changes: Vec<_> = shown_text_nodes(doc, id)
         .into_iter()
         .filter_map(|t| {
             let text = &doc.get_node(t)?.text_data()?.content;
-            Some((t, with_break_points(text, min)?))
+            Some((t, with_break_points(text, min, camel)?))
         })
         .collect();
     let mut mutator = doc.mutate();
@@ -726,7 +739,7 @@ pub(crate) fn break_long_words_in_cells(doc: &mut BaseDocument) -> usize {
         .collect();
     let mut changed = 0;
     for id in cells {
-        add_break_points(doc, id, LONG_WORD + 1);
+        add_break_points(doc, id, LONG_WORD + 1, false);
         changed += 1;
         let Some(node) = doc.get_node(id) else {
             continue;
@@ -756,12 +769,13 @@ pub(crate) fn break_long_words_in_cells(doc: &mut BaseDocument) -> usize {
 /// fit (see [`break_identifiers_in_overflowing_tables`]).
 const IDENTIFIER: usize = 12;
 
-/// Tables still wider than their box once columns and padding gave way:
-/// the `_`, `.` and `/` of their cells' longer words (identifiers, paths,
-/// dotted names) become places to break, so those wrap there rather than
-/// run past the card, and cells with a word that still cannot break (a
-/// commit hash) let it break anywhere. Returns how many text nodes and
-/// cells changed.
+/// Tables still wider than their box once columns and padding gave way,
+/// and cells whose words run past their edge: the `_`, `.` and `/` of
+/// their cells' longer words (identifiers, paths, dotted names) and the
+/// parts of camelCase names become places to break, so those wrap there
+/// rather than run past the card, and cells with a word that still cannot
+/// break (a commit hash) let it break anywhere. Returns how many text
+/// nodes and cells changed.
 pub(crate) fn break_identifiers_in_overflowing_tables(doc: &mut BaseDocument) -> usize {
     use blitz_traits::node_id::NodeId;
     let tables: Vec<NodeId> = doc
@@ -776,17 +790,23 @@ pub(crate) fn break_identifiers_in_overflowing_tables(doc: &mut BaseDocument) ->
     let mut cells: Vec<NodeId> = Vec::new();
     for table in tables {
         let (own, over) = table_cells(doc, table);
-        if over > 1.0 {
-            cells.extend(
-                own.into_iter()
-                    .map(|(_, cell)| cell)
-                    .filter(|&cell| !holds_table(doc, cell)),
-            );
-        }
+        // All cells of a table wider than its box; otherwise those whose
+        // words run past their own edge.
+        let spills = |cell: NodeId| {
+            let width = doc
+                .get_node(cell)
+                .map_or(0.0, |n| n.final_layout().size.width);
+            cell_content_widths(doc, cell).is_some_and(|(least, _)| least > width + 1.0)
+        };
+        cells.extend(
+            own.into_iter()
+                .map(|(_, cell)| cell)
+                .filter(|&cell| !holds_table(doc, cell) && (over > 1.0 || spills(cell))),
+        );
     }
     let mut changed = 0;
     for cell in cells {
-        changed += add_break_points(doc, cell, IDENTIFIER);
+        changed += add_break_points(doc, cell, IDENTIFIER, true);
         // What still cannot break (a commit hash) may break anywhere.
         let Some(node) = doc.get_node(cell) else {
             continue;
@@ -1168,8 +1188,9 @@ fn cell_content_widths(
 /// the columns in proportion to how much more they could use. Blitz's
 /// grid gives the narrow columns all they want first, so the others are
 /// left a letter or two wide ("Trigger-ed", an address one syllable a
-/// line). Only tables of plain rows (no spans, no tables in their cells)
-/// whose content fits at its narrowest. Returns how many cells changed.
+/// line). Only tables without tables in their cells whose content fits
+/// at its narrowest; rows with spanning cells are left to follow the
+/// others. Returns how many cells changed.
 pub(crate) fn share_column_widths(doc: &mut BaseDocument) -> usize {
     use blitz_dom::CopyStyleGetters;
     use blitz_traits::node_id::NodeId;
@@ -1208,30 +1229,33 @@ pub(crate) fn share_column_widths(doc: &mut BaseDocument) -> usize {
         for (_, list) in &mut rows {
             list.sort_by(|a, b| x(*a).total_cmp(&x(*b)));
         }
-        let columns = rows[0].1.len();
+        let spans = |cell: NodeId| {
+            doc.get_node(cell)
+                .and_then(|n| n.element_data())
+                .is_some_and(|el| {
+                    [
+                        blitz_dom::local_name!("colspan"),
+                        blitz_dom::local_name!("rowspan"),
+                    ]
+                    .iter()
+                    .any(|a| el.attr(a.clone()).is_some_and(|v| v.trim() != "1"))
+                })
+        };
+        if rows
+            .iter()
+            .any(|(_, list)| list.iter().any(|&c| holds_table(doc, c)))
+        {
+            continue;
+        }
+        // The plain rows, one cell a column, set the widths; rows with
+        // spanning cells (a note across the table) follow them.
+        let columns = rows.iter().map(|(_, list)| list.len()).max().unwrap_or(0);
         if columns < 2 {
             continue;
         }
-        for (_, list) in &rows {
-            if list.len() != columns {
-                continue 'tables;
-            }
-            for &cell in list {
-                let spans = doc
-                    .get_node(cell)
-                    .and_then(|n| n.element_data())
-                    .is_some_and(|el| {
-                        [
-                            blitz_dom::local_name!("colspan"),
-                            blitz_dom::local_name!("rowspan"),
-                        ]
-                        .iter()
-                        .any(|a| el.attr(a.clone()).is_some_and(|v| v.trim() != "1"))
-                    });
-                if spans || holds_table(doc, cell) {
-                    continue 'tables;
-                }
-            }
+        rows.retain(|(_, list)| list.len() == columns && !list.iter().any(|&c| spans(c)));
+        if rows.is_empty() {
+            continue 'tables;
         }
         // The room the columns share: the first row's span, less the
         // gaps between its cells.

@@ -146,7 +146,7 @@ pub(crate) fn start(
     // starts with an XHTML doctype or `<html xmlns=...>` for XML, and most
     // such email templates are not well-formed XML (an unclosed `<br>`
     // swallows the rest of its block). Anything before them stops that.
-    let source = format!("<!---->{}", color_emoji(html));
+    let source = format!("<!---->{}", color_emoji(&word_break_opportunities(html)));
     let mut doc = HtmlDocument::from_html(&source, config).into_inner();
 
     // Each layout pass costs as much as the first on long emails, so fixes
@@ -227,7 +227,7 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
     }
 
     // Identifiers and paths in tables that still do not fit wrap at their
-    // `_`, `.` and `/`.
+    // `_`, `.` and `/`, and camelCase names between their parts.
     if break_identifiers_in_overflowing_tables(doc) > 0 {
         doc.resolve(0.0);
         // That may leave little enough over for the padding to give.

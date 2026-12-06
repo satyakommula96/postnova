@@ -121,6 +121,37 @@ pub(crate) fn color_emoji(html: &str) -> String {
     out
 }
 
+/// `html` with each `<wbr>` (a place a long word may break) made a
+/// zero-width space, which Blitz breaks at: it ignores the element, so
+/// words split with it (a long error, a path) could not wrap. Copied text
+/// drops the spaces again (see `select`).
+pub(crate) fn word_break_opportunities(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find("<wbr") {
+        let start = at + found;
+        // `<wbr>`, `<wbr/>` or `<wbr />`, not `<wbrx>`.
+        let rest = &lower[start + 4..];
+        let end = rest
+            .find('>')
+            .filter(|&e| rest[..e].trim().trim_end_matches('/').trim().is_empty());
+        out.push_str(&html[at..start]);
+        match end {
+            Some(e) => {
+                out.push(crate::tables::BREAK);
+                at = start + 4 + e + 1;
+            }
+            None => {
+                out.push_str(&html[start..start + 4]);
+                at = start + 4;
+            }
+        }
+    }
+    out.push_str(&html[at..]);
+    out
+}
+
 /// Replaces `cid:` references with `data:` URLs for the message's inline
 /// images, so they show without any network access.
 pub fn inline_cid_images(html: &str, images: &[(String, String, Vec<u8>)]) -> String {

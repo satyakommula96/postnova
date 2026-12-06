@@ -696,28 +696,37 @@ async fn text_cut_short_by_its_box_ends_in_an_ellipsis() {
 fn identifiers_get_places_to_break_after_their_punctuation() {
     let b = tables::BREAK;
     assert_eq!(
-        tables::with_break_points("see release_functional_gke", 12).as_deref(),
+        tables::with_break_points("see release_functional_gke", 12, false).as_deref(),
         Some(format!("see release_{b}functional_{b}gke").as_str())
     );
     assert_eq!(
-        tables::with_break_points("manual__2026", 12).as_deref(),
+        tables::with_break_points("manual__2026", 12, false).as_deref(),
         Some(format!("manual__{b}2026").as_str()),
         "once after a run"
     );
     assert_eq!(
-        tables::with_break_points("59.279 a_b", 12),
+        tables::with_break_points("59.279 a_b", 12, false),
         None,
         "short words stay"
     );
     assert_eq!(
-        tables::with_break_points("-6.615580883130165E9", 12),
+        tables::with_break_points("-6.615580883130165E9", 12, false),
         None,
         "nor numbers"
     );
     assert_eq!(
-        tables::with_break_points("trailing_ dot.", 3),
+        tables::with_break_points("trailing_ dot.", 3, false),
         None,
         "not at a word's end"
+    );
+    assert_eq!(
+        tables::with_break_points("DPRegressionOperator", 12, true).as_deref(),
+        Some(format!("DP{b}Regression{b}Operator").as_str()),
+        "camelCase, when asked"
+    );
+    assert_eq!(
+        tables::with_break_points("DPRegressionOperator", 12, false),
+        None
     );
 }
 
@@ -877,4 +886,17 @@ async fn text_that_may_not_wrap_in_a_scroll_area_stays_on_one_line() {
     );
     let page = renderer.render_all(98, html, opts(false)).await.unwrap();
     assert!(page.width > 400, "shown whole: {}px", page.width);
+}
+
+#[test]
+fn wbr_elements_become_places_to_break() {
+    let b = tables::BREAK;
+    assert_eq!(
+        html::word_break_opportunities("Flushable<wbr>Hash<WBR/>Aggregate<wbr />Exec"),
+        format!("Flushable{b}Hash{b}Aggregate{b}Exec")
+    );
+    assert_eq!(
+        html::word_break_opportunities("<wbrx>kept</wbrx>"),
+        "<wbrx>kept</wbrx>"
+    );
 }
