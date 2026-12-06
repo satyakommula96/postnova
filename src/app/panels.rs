@@ -21,6 +21,7 @@ impl App {
                     .map(sidebar::folder_label)
                     .unwrap_or_default(),
                 Mailbox::Starred => fl!("starred"),
+                Mailbox::Snoozed => fl!("snoozed"),
             }
         };
         let unread = self.messages.iter().filter(|m| m.unread).count();

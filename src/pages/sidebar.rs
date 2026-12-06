@@ -21,6 +21,8 @@ pub enum Mailbox {
     Combined(FolderRole),
     /// Flagged messages across all accounts.
     Starred,
+    /// Snoozed conversations, waiting to come back.
+    Snoozed,
     Folder(FolderId),
 }
 
@@ -28,6 +30,7 @@ pub struct SidebarData<'a> {
     pub accounts: &'a [Account],
     pub folders: &'a HashMap<AccountId, Vec<Folder>>,
     pub starred: u32,
+    pub snoozed: u32,
     pub active: Mailbox,
     pub collapsed: &'a HashSet<AccountId>,
     pub filter: &'a str,
@@ -203,7 +206,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
 }
 
 fn starred_row<'a>(d: &SidebarData<'a>, indent: u16) -> Element<'a, Message> {
-    folder_row(
+    let starred = folder_row(
         "starred-symbolic",
         Some(Color::from_rgb8(0xe5, 0xa5, 0x0a)),
         fl!("starred"),
@@ -211,7 +214,23 @@ fn starred_row<'a>(d: &SidebarData<'a>, indent: u16) -> Element<'a, Message> {
         d.active == Mailbox::Starred,
         Mailbox::Starred,
         indent,
-    )
+    );
+    // Snoozed shows while anything is snoozed (or it is open).
+    if d.snoozed == 0 && d.active != Mailbox::Snoozed {
+        return starred;
+    }
+    widget::column::with_capacity(2)
+        .push(starred)
+        .push(folder_row(
+            "alarm-symbolic",
+            None,
+            fl!("snoozed"),
+            d.snoozed,
+            d.active == Mailbox::Snoozed,
+            Mailbox::Snoozed,
+            indent,
+        ))
+        .into()
 }
 
 fn section_title<'a>(title: String, action: Option<Element<'a, Message>>) -> Element<'a, Message> {

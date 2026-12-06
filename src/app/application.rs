@@ -29,6 +29,7 @@ impl cosmic::Application for App {
             service,
             accounts: Vec::new(),
             blocked: Vec::new(),
+            snoozed: 0,
             messages: Vec::new(),
             selected: None,
             conversation: Vec::new(),
@@ -309,6 +310,7 @@ impl cosmic::Application for App {
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             cosmic::iced::time::every(SYNC_INTERVAL).map(|_| Message::Refresh),
+            cosmic::iced::time::every(Duration::from_secs(60)).map(|_| Message::SnoozeTick),
             cosmic::iced::event::listen_with(|event, _, id| match event {
                 cosmic::iced::Event::Window(cosmic::iced::window::Event::Resized(size)) => {
                     Some(Message::WindowResized(id, size.width))

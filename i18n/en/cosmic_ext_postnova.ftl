@@ -168,6 +168,13 @@ trusted-senders = { $count ->
 }
 forget-all = Forget all
 block-sender = Block sender
+snoozed = Snoozed
+unsnooze = Unsnooze
+snooze-later-today = Snooze for 3 hours
+snooze-tomorrow = Snooze until tomorrow
+snooze-next-week = Snooze until next week
+snoozed-until = Snoozed until { $when }: it comes back to the top of the list then.
+snooze-failed = Could not snooze: { $error }
 blocked-senders = Blocked senders
 blocked-senders-none = Nobody is blocked. Block a sender from a message's menu: their mail then goes to Junk.
 unblock = Unblock

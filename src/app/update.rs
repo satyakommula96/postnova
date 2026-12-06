@@ -55,6 +55,15 @@ impl App {
                     Message::FilesAttached(read_files(paths).await)
                 });
             }
+            Message::Snooze(id, until) => return self.on_snooze(id, until),
+            Message::Unsnooze(id) => {
+                if let Ok(service) = &self.service
+                    && let Err(e) = service.unsnooze(id)
+                {
+                    tracing::warn!("could not unsnooze: {e}");
+                }
+            }
+            Message::SnoozeTick => return self.on_snooze_tick(),
             Message::BlockSender(pattern) => return self.on_block_sender(pattern),
             Message::UnblockSender(pattern) => {
                 if let Ok(service) = &self.service {
