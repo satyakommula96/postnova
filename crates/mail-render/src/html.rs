@@ -121,6 +121,109 @@ pub(crate) fn color_emoji(html: &str) -> String {
     out
 }
 
+/// `html` without what would fetch remote style sheets and fonts: its
+/// `<link>` elements, and the `@import` rules and `@font-face` rules with
+/// remote sources in its `<style>` elements. Remote content means remote
+/// images only: style sheets and fonts tell the sender the email was
+/// opened as surely as a tracking pixel, and Blitz holds back layout
+/// until they arrive. Fonts inlined as `data:` stay.
+pub(crate) fn without_remote_styles(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    while at < html.len() {
+        let link = lower[at..].find("<link").map(|i| at + i);
+        let style = lower[at..].find("<style").map(|i| at + i);
+        match (link, style) {
+            (Some(l), s) if s.is_none_or(|s| l < s) => {
+                // `<link ...>`, not `<linkfoo>`.
+                let after = lower.as_bytes().get(l + 5).copied();
+                let is_link =
+                    after.is_none_or(|b| b.is_ascii_whitespace() || b == b'>' || b == b'/');
+                out.push_str(&html[at..l]);
+                match lower[l..].find('>') {
+                    Some(end) if is_link => at = l + end + 1,
+                    _ => {
+                        out.push_str(&html[l..l + 5]);
+                        at = l + 5;
+                    }
+                }
+            }
+            (_, Some(s)) => {
+                let Some(open_end) = lower[s..].find('>').map(|i| s + i + 1) else {
+                    break;
+                };
+                let close = lower[open_end..]
+                    .find("</style")
+                    .map_or(html.len(), |i| open_end + i);
+                out.push_str(&html[at..open_end]);
+                out.push_str(&local_css(&html[open_end..close]));
+                at = close;
+            }
+            _ => break,
+        }
+    }
+    out.push_str(&html[at.min(html.len())..]);
+    out
+}
+
+/// Where the at-rule starting at `start` ends: past its `;`, not counting
+/// one in quotes or parentheses (a Google Fonts URL has several).
+fn rule_end(css: &str, start: usize) -> usize {
+    let mut quote = None;
+    let mut depth = 0usize;
+    for (i, c) in css[start..].char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, ';') if depth == 0 => return start + i + 1,
+            (None, '{' | '}') if depth == 0 => return start + i,
+            _ => {}
+        }
+    }
+    css.len()
+}
+
+/// `css` without `@import` rules and without `@font-face` rules that load
+/// from the network.
+fn local_css(css: &str) -> String {
+    let lower = css.to_ascii_lowercase();
+    let mut out = String::with_capacity(css.len());
+    let mut at = 0;
+    loop {
+        let import = lower[at..].find("@import").map(|i| at + i);
+        let face = lower[at..].find("@font-face").map(|i| at + i);
+        let Some(start) = [import, face].into_iter().flatten().min() else {
+            break;
+        };
+        out.push_str(&css[at..start]);
+        if Some(start) == import {
+            at = rule_end(css, start);
+        } else {
+            let end = lower[start..]
+                .find('}')
+                .map_or(css.len(), |i| start + i + 1);
+            let rule = &lower[start..end];
+            if rule.contains("http:")
+                || rule.contains("https:")
+                || rule.contains("url(//")
+                || rule.contains("url('//")
+                || rule.contains("url(\"//")
+            {
+                at = end;
+            } else {
+                out.push_str(&css[start..end]);
+                at = end;
+            }
+        }
+    }
+    out.push_str(&css[at..]);
+    out
+}
+
 /// `html` with each `<wbr>` (a place a long word may break) made a
 /// zero-width space, which Blitz breaks at: it ignores the element, so
 /// words split with it (a long error, a path) could not wrap. Copied text

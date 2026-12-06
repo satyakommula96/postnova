@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The document's loader: `data:` URLs always, remote images only when allowed.
+//! The document's loader: `data:` URLs always, remote images only when
+//! allowed. Remote style sheets and fonts are never requested: they are
+//! taken out of the email before parsing (see `without_remote_styles`),
+//! and a download that turns out not to be an image is refused.
 
 use super::*;
 
@@ -50,11 +53,27 @@ impl NetProvider for Loader {
     }
 }
 
+/// Downloads a remote image, within [`MAX_REMOTE_BYTES`]. Anything that
+/// is not an image (a style sheet or font that got past
+/// `without_remote_styles`) is refused before its body is read.
 pub(crate) async fn fetch_limited(client: &reqwest::Client, url: &str) -> Result<Bytes, String> {
     let mut response = client.get(url).send().await.map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(response.status().to_string());
     }
+    let declared = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_ascii_lowercase());
+    // A declared type that is not an image is refused at once; without
+    // one (or a vague one), the bytes must look like an image.
+    let sniff = match declared.as_deref() {
+        Some(t) if t.starts_with("image/") => false,
+        None => true,
+        Some(t) if t.starts_with("application/octet-stream") || t.starts_with("binary/") => true,
+        Some(t) => return Err(format!("not an image ({t})")),
+    };
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
         body.extend_from_slice(&chunk);
@@ -62,5 +81,30 @@ pub(crate) async fn fetch_limited(client: &reqwest::Client, url: &str) -> Result
             return Err("too large".into());
         }
     }
+    if sniff && !looks_like_an_image(&body) {
+        return Err("not an image".into());
+    }
     Ok(Bytes::from(body))
+}
+
+/// Whether `bytes` start like an image file Blitz can show: PNG, JPEG,
+/// GIF, WebP, BMP, ICO, AVIF or SVG.
+pub(crate) fn looks_like_an_image(bytes: &[u8]) -> bool {
+    let starts = |magic: &[u8]| bytes.starts_with(magic);
+    starts(b"\x89PNG\r\n\x1a\n")
+        || starts(b"\xff\xd8\xff")
+        || starts(b"GIF87a")
+        || starts(b"GIF89a")
+        || (starts(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+        || starts(b"BM")
+        || starts(b"\0\0\x01\0")
+        || bytes
+            .get(4..12)
+            .is_some_and(|b| b == b"ftypavif" || b == b"ftypavis")
+        || {
+            // SVG, perhaps after an XML declaration and comments.
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+            head.trim_start().starts_with("<svg")
+                || (head.contains("<svg") && head.trim_start().starts_with("<?xml"))
+        }
 }

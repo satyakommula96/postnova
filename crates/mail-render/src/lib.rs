@@ -6,8 +6,8 @@
 //! Networking is off unless asked for: the document's loader serves `data:`
 //! URLs (inline images) and refuses everything else, so remote images,
 //! style sheets and fonts — and the tracking pixels among them — are never
-//! requested. With `allow_remote`, `http(s)` images are fetched with limits
-//! on count, size and time.
+//! requested. With `allow_remote`, `http(s)` images, and only images, are
+//! fetched with limits on count, size and time.
 //!
 //! Blitz documents cannot move between threads, so one renderer thread owns
 //! them; [`Renderer`] talks to it over a channel.
@@ -36,7 +36,7 @@ mod worker;
 use boxes::*;
 use dark::*;
 pub use html::inline_cid_images;
-use html::{color_emoji, word_break_opportunities};
+use html::{color_emoji, without_remote_styles, word_break_opportunities};
 use net::*;
 use page::*;
 use selection::*;

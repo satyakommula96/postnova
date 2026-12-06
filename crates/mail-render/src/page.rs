@@ -146,7 +146,10 @@ pub(crate) fn start(
     // starts with an XHTML doctype or `<html xmlns=...>` for XML, and most
     // such email templates are not well-formed XML (an unclosed `<br>`
     // swallows the rest of its block). Anything before them stops that.
-    let source = format!("<!---->{}", color_emoji(&word_break_opportunities(html)));
+    let source = format!(
+        "<!---->{}",
+        color_emoji(&word_break_opportunities(&without_remote_styles(html)))
+    );
     let mut doc = HtmlDocument::from_html(&source, config).into_inner();
 
     // Each layout pass costs as much as the first on long emails, so fixes
