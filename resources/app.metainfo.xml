@@ -76,6 +76,28 @@
     <color type="primary" scheme_preference="dark">#3B2E8C</color>
   </branding>
   <releases>
+    <release version="0.3.0" date="2026-12-06">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Snooze a conversation until later today, tomorrow or next week; it comes back on top with a notification</li>
+          <li>Block a sender: their mail goes to Junk, now and as it arrives</li>
+          <li>Autocrypt and Web Key Directory: write encrypted to people without trading keys first</li>
+          <li>Print, save as PDF, or save the original message as an .eml file</li>
+          <li>Tracker blocking and clean links: tracking pixels never load, and tracking parameters are removed from links you open or copy</li>
+          <li>Open in browser shows the original email, as safely as the reader does</li>
+          <li>Drag attachments out to other apps and files into the composer; preview images, text and PDF attachments</li>
+          <li>Account colours in combined folders</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>Emails cannot reach addresses on your local network, and remote content means remote images only</li>
+          <li>Wide tables, long words and right-to-left text fit narrow panes; emails render about twice as fast</li>
+          <li>Select text in emails; links open on click and show a hand pointer</li>
+          <li>Stuck syncs stop and retry afresh; opened attachments are readable only by you</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-03">
       <description>
         <p>New and fixed:</p>
