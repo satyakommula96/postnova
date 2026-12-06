@@ -16,6 +16,8 @@ pub(crate) struct Loader {
     pub(crate) in_flight: Arc<AtomicUsize>,
     pub(crate) started: AtomicUsize,
     pub(crate) blocked: AtomicUsize,
+    /// The email's tracking pixels: never fetched.
+    pub(crate) trackers: crate::trackers::Trackers,
 }
 
 impl NetProvider for Loader {
@@ -29,6 +31,9 @@ impl NetProvider for Loader {
                 Some((bytes, _)) => handler.bytes(url.to_string(), Bytes::from(bytes)),
                 None => handler.error(url.to_string(), "bad data URL".into()),
             },
+            "http" | "https" if self.trackers.urls.contains(url.as_str()) => {
+                handler.error(url.to_string(), "tracking pixel".into());
+            }
             "http" | "https"
                 if self.allow_remote
                     && self.started.fetch_add(1, Ordering::SeqCst) < MAX_REMOTE =>

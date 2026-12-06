@@ -36,6 +36,8 @@ pub struct ReadyPage {
     /// A request for more strips is on its way.
     pub painting: bool,
     pub blocked: usize,
+    /// Sites whose tracking pixels were never loaded.
+    pub trackers: Vec<String>,
     pub truncated: bool,
     /// Scale the strips were painted at.
     scale: f32,
@@ -88,6 +90,7 @@ impl ReadyPage {
             more: page.more,
             painting: false,
             blocked: page.blocked,
+            trackers: page.trackers.clone(),
             truncated: page.truncated,
             scale,
         };
@@ -294,11 +297,36 @@ pub fn view<'a>(
                             .row_spacing(spacing.space_xxs)
                             .column_spacing(spacing.space_xs),
                     );
+                let banner = if page.trackers.is_empty() {
+                    banner
+                } else {
+                    banner.push(widget::text::caption(fl!(
+                        "trackers-blocked",
+                        sites = page.trackers.join(", ")
+                    )))
+                };
                 column = column.push(
                     widget::container(banner)
                         .padding(spacing.space_s)
                         .width(Length::Fill)
                         .class(cosmic::theme::Container::Secondary),
+                );
+            } else if !page.trackers.is_empty() {
+                // Images shown (or there were no others): say what still
+                // was not loaded, and why.
+                column = column.push(
+                    widget::container(
+                        widget::row::with_capacity(2)
+                            .spacing(spacing.space_xs)
+                            .align_y(Alignment::Center)
+                            .push(icon::from_name("security-high-symbolic").size(16))
+                            .push(widget::text::caption(fl!(
+                                "trackers-blocked",
+                                sites = page.trackers.join(", ")
+                            ))),
+                    )
+                    .padding([spacing.space_xxs, spacing.space_s])
+                    .width(Length::Fill),
                 );
             }
             let mut tools: Vec<Element<'a, Message>> = Vec::with_capacity(4);
@@ -488,6 +516,7 @@ mod tests {
             }],
             more: false,
             blocked: 0,
+            trackers: Vec::new(),
             truncated: false,
         })
     }
