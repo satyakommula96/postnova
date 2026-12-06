@@ -392,6 +392,8 @@ pub enum Message {
     CopyCode(String),
     LoadImages(MessageId),
     ToggleSimpleView(MessageId),
+    /// Show the message in the web browser, as safely as in the reader.
+    OpenInBrowser(MessageId),
     ToggleActualSize(MessageId),
     ToggleQuoted(MessageId),
     ToggleSelectText(MessageId),

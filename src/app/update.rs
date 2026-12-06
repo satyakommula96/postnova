@@ -220,6 +220,7 @@ impl App {
                     self.fit_width.insert(id);
                 }
             }
+            Message::OpenInBrowser(id) => return self.on_open_in_browser(id),
             Message::ToggleSimpleView(id) => {
                 if !self.simple_view.remove(&id) {
                     self.simple_view.insert(id);

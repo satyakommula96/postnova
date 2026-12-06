@@ -350,6 +350,11 @@ pub fn view<'a>(
                 fl!("simple-view"),
                 Message::ToggleSimpleView(id),
             ));
+            tools.push(tool(
+                "web-browser-symbolic",
+                fl!("open-in-browser"),
+                Message::OpenInBrowser(id),
+            ));
             tools.extend(extra_tools);
             column = column.push(toolbar(tools));
 

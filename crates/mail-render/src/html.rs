@@ -255,6 +255,43 @@ pub(crate) fn word_break_opportunities(html: &str) -> String {
     out
 }
 
+/// The email as a page of its own for a web browser, when the renderer
+/// cannot show it well. It gets no more than the reader allows: scripts,
+/// forms, frames, remote style sheets and fonts never run or load, nor do
+/// tracking pixels; remote images only with `allow_remote`. A content
+/// security policy enforces that in the browser, and what it would block
+/// anyway is taken out first.
+pub fn for_browser(html: &str, allow_remote: bool) -> String {
+    let images = if allow_remote {
+        "data: https: http:"
+    } else {
+        "data:"
+    };
+    let policy = format!(
+        "default-src 'none'; img-src {images}; style-src 'unsafe-inline'; \
+         font-src data:; media-src data:; form-action 'none'; base-uri 'none'; \
+         frame-src 'none'; frame-ancestors 'none'"
+    );
+    let head = format!(
+        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{policy}\">\
+         <meta name=\"referrer\" content=\"no-referrer\">"
+    );
+    let body = without_remote_styles(&crate::trackers::without(
+        html,
+        &crate::trackers::find(html),
+    ));
+    // The policy must come before anything that could load: right after a
+    // doctype (which must stay first, or the page lays out in quirks mode).
+    let trimmed = body.trim_start();
+    let doctype = trimmed
+        .get(..9)
+        .is_some_and(|s| s.eq_ignore_ascii_case("<!doctype"));
+    match trimmed.find('>').filter(|_| doctype) {
+        Some(end) => format!("{}{head}{}", &trimmed[..=end], &trimmed[end + 1..]),
+        None => format!("{head}{trimmed}"),
+    }
+}
+
 /// Replaces `cid:` references with `data:` URLs for the message's inline
 /// images, so they show without any network access.
 pub fn inline_cid_images(html: &str, images: &[(String, String, Vec<u8>)]) -> String {

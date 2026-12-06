@@ -36,8 +36,8 @@ mod worker;
 
 use boxes::*;
 use dark::*;
-pub use html::inline_cid_images;
 use html::{color_emoji, without_remote_styles, word_break_opportunities};
+pub use html::{for_browser, inline_cid_images};
 use net::*;
 use page::*;
 use selection::*;
