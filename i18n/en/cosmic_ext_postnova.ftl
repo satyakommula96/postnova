@@ -167,6 +167,16 @@ trusted-senders = { $count ->
    *[other] { $count } senders and domains load images automatically
 }
 forget-all = Forget all
+block-sender = Block sender
+blocked-senders = Blocked senders
+blocked-senders-none = Nobody is blocked. Block a sender from a message's menu: their mail then goes to Junk.
+unblock = Unblock
+sender-blocked = { $count ->
+    [0] Blocked { $who }: their new mail goes to Junk.
+    [one] Blocked { $who }: 1 message moved to Junk, and new mail goes there too.
+   *[other] Blocked { $who }: { $count } messages moved to Junk, and new mail goes there too.
+}
+block-failed = Could not block the sender: { $error }
 save-draft = Save draft
 saving = Saving…
 draft-saved = Draft saved

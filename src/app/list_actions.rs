@@ -5,6 +5,21 @@
 use super::*;
 
 impl App {
+    /// Blocks a sender: their mail in the inboxes goes to Junk now, and
+    /// from now on as it arrives.
+    pub(super) fn on_block_sender(&mut self, pattern: String) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        cosmic::task::future(async move {
+            let result = service
+                .block_sender(&pattern)
+                .await
+                .map_err(|e| e.to_string());
+            Message::SenderBlocked(pattern, result)
+        })
+    }
+
     pub(super) fn on_search_server(&mut self) -> Task<Message> {
         let (Ok(service), query) = (self.service.clone(), self.search.trim().to_owned()) else {
             return Task::none();

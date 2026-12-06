@@ -273,6 +273,7 @@ impl App {
     pub(super) fn reload(&mut self) {
         let Ok(service) = &self.service else { return };
         self.accounts = service.accounts().unwrap_or_default();
+        self.blocked = service.blocked_senders().unwrap_or_default();
         self.my_addresses = self
             .accounts
             .iter()
