@@ -227,7 +227,7 @@ impl Renderer {
     pub fn retain(&self, keys: impl IntoIterator<Item = u64>) {
         let keys: HashSet<u64> = keys.into_iter().collect();
         if let Ok(mut live) = self.live.lock() {
-            *live = Some(keys);
+            live.shown = Some(keys);
         }
     }
 
@@ -263,13 +263,27 @@ impl Renderer {
     }
 
     /// [`Self::render`] followed by [`Self::paint_more`] until the whole
-    /// page is painted.
+    /// page is painted. Runs to the end whatever [`Self::retain`] says,
+    /// so `key` should be one the reader does not use.
     pub async fn render_all(
         &self,
         key: u64,
         html: String,
         options: Options,
     ) -> Result<Page, String> {
+        /// Wanted until done, or dropped half way.
+        struct Whole<'a>(&'a Live, u64);
+        impl Drop for Whole<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut live) = self.0.lock() {
+                    live.whole.remove(&self.1);
+                }
+            }
+        }
+        if let Ok(mut live) = self.live.lock() {
+            live.whole.insert(key);
+        }
+        let _whole = Whole(&self.live, key);
         let mut page = self.render(key, html, options).await?;
         while page.more {
             let strips = self.paint_more(key, page.generation).await?;

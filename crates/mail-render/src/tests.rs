@@ -566,6 +566,23 @@ async fn many_long_pages_on_screen_all_finish() {
 }
 
 #[tokio::test]
+async fn a_page_rendered_whole_is_finished_off_screen() {
+    let renderer = Renderer::new();
+    renderer.retain([1]);
+    let html = r#"<body style="margin:0"><div style="height:9000px"></div></body>"#;
+    let page = renderer.render_all(99, html.into(), opts(false)).await;
+    assert!(page.as_ref().is_ok_and(|p| !p.more), "{page:?}");
+    // Only while it runs: afterwards the key is off screen again.
+    assert_eq!(
+        renderer
+            .render(99, html.into(), opts(false))
+            .await
+            .unwrap_err(),
+        CANCELLED
+    );
+}
+
+#[tokio::test]
 async fn messages_no_longer_shown_are_not_rendered() {
     let renderer = Renderer::new();
     renderer.retain([1]);
