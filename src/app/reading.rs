@@ -211,7 +211,7 @@ impl App {
                         let address = percent_decode(address);
                         (address, fl!("address-copied"))
                     }
-                    None => (link, fl!("link-copied")),
+                    None => (mail_core::links::clean(&link), fl!("link-copied")),
                 };
                 let toast = self
                     .toasts

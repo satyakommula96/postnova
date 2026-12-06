@@ -14,6 +14,7 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod imap;
+pub mod links;
 pub mod models;
 pub mod oauth;
 pub mod parse;
