@@ -125,6 +125,7 @@ pub(crate) fn start(
         in_flight: Arc::new(AtomicUsize::new(0)),
         started: AtomicUsize::new(0),
         blocked: AtomicUsize::new(0),
+        trackers: crate::trackers::find(html),
     });
     let config = DocumentConfig {
         viewport: Some(Viewport::new(
@@ -375,6 +376,7 @@ pub(crate) fn finish(started: Started) -> (BaseDocument, Painting, Page) {
         tiles,
         more: painting.more(),
         blocked: loader.blocked.load(Ordering::SeqCst),
+        trackers: loader.trackers.sites.clone(),
         truncated: canvas.truncated,
     };
     (doc, painting, page)

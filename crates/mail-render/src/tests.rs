@@ -614,7 +614,9 @@ async fn remote_images_are_blocked_by_default() {
         .render_all(1, html.into(), opts(false))
         .await
         .unwrap();
-    assert_eq!(page.blocked, 2);
+    // The pixel is a tracker: reported, not offered for loading.
+    assert_eq!(page.blocked, 1);
+    assert_eq!(page.trackers, ["tracker.invalid"]);
 }
 
 #[test]
@@ -933,4 +935,31 @@ fn only_image_bytes_count_as_images() {
     assert!(!net::looks_like_an_image(
         b"<html><body>tracker</body></html>"
     ));
+}
+
+/// With remote images allowed, a tracking pixel is still never requested,
+/// and the page says whose it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn tracking_pixels_stay_blocked_with_images_allowed() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    let html = format!(
+        "<p>Hello</p><img src=\"http://127.0.0.1:{port}/track/open?u=7&amp;c=1\" width=\"1\" height=\"1\">"
+    );
+    let page = Renderer::new()
+        .render(1, html, opts(true))
+        .await
+        .expect("renders");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "the pixel was requested");
+    assert_eq!(page.trackers, ["127.0.0.1"]);
+    assert_eq!(page.blocked, 0, "trackers are not offered for loading");
 }

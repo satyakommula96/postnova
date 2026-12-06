@@ -138,6 +138,7 @@ remote-blocked = { $count ->
     [one] 1 remote image was blocked to protect your privacy.
    *[other] { $count } remote images were blocked to protect your privacy.
 }
+trackers-blocked = Tracking pixels from { $sites } were blocked: they tell the sender when you open an email, and stay blocked even when images are loaded.
 load-images = Load images
 simple-view = Simple view
 original-view = Original view

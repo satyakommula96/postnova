@@ -31,6 +31,7 @@ mod net;
 mod page;
 mod selection;
 mod tables;
+mod trackers;
 mod worker;
 
 use boxes::*;
@@ -126,8 +127,11 @@ pub struct Page {
     pub tiles: Vec<Strip>,
     /// Strips below `tiles` still to be painted.
     pub more: bool,
-    /// Remote resources that were not loaded.
+    /// Remote images that were not loaded (tracking pixels aside).
     pub blocked: usize,
+    /// Sites whose tracking pixels were found and never loaded, even with
+    /// remote images allowed.
+    pub trackers: Vec<String>,
     /// The page was taller than the limit and was cut off.
     pub truncated: bool,
 }
@@ -141,6 +145,7 @@ impl std::fmt::Debug for Page {
             .field("tiles", &self.tiles.len())
             .field("more", &self.more)
             .field("blocked", &self.blocked)
+            .field("trackers", &self.trackers)
             .finish()
     }
 }

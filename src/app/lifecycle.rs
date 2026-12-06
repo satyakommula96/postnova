@@ -214,6 +214,8 @@ impl App {
             || lower.starts_with("mailto:")
         {
             tracing::debug!("opening link in browser");
+            // Without the parameters that only tell the sender who clicked.
+            let url = mail_core::links::clean(&url);
             if let Err(e) = open::that_detached(&url) {
                 tracing::warn!("could not open link: {e}");
             }
