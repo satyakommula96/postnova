@@ -1887,18 +1887,17 @@ impl App {
                     let result = async {
                         let (name, _, data) =
                             service.attachment(id, index).map_err(|e| e.to_string())?;
-                        // A private folder per message keeps names from clashing.
-                        let dir = dirs::cache_dir()
+                        // A folder per message keeps names from clashing.
+                        let path = dirs::cache_dir()
                             .unwrap_or_else(std::env::temp_dir)
                             .join("postnova")
                             .join("attachments")
-                            .join(id.to_string());
-                        tokio::fs::create_dir_all(&dir)
+                            .join(id.to_string())
+                            .join(&name);
+                        let written = path.clone();
+                        tokio::task::spawn_blocking(move || write_private(&written, &data))
                             .await
-                            .map_err(|e| e.to_string())?;
-                        let path = dir.join(&name);
-                        tokio::fs::write(&path, &data)
-                            .await
+                            .map_err(|e| e.to_string())?
                             .map_err(|e| e.to_string())?;
                         open::that_detached(&path).map_err(|e| e.to_string())
                     }
@@ -3917,5 +3916,55 @@ impl App {
                     .await,
             )
         })
+    }
+}
+
+/// Writes an opened attachment where only you can read it: its folders
+/// are made private (0700) and the file 0600, so other users cannot list
+/// or read your attachments, even when they land under `/tmp`.
+fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // Folders made before, with looser rights, are tightened too: the
+    // message's own and `attachments` above it.
+    for folder in [Some(dir), dir.parent()].into_iter().flatten() {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(data)
+}
+
+#[cfg(test)]
+mod private_files {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn opened_attachments_only_you_can_read() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("attachments");
+        // A folder left from before, readable by anyone.
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = root.join("42").join("report.pdf");
+        super::write_private(&path, b"%PDF").unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF");
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert_eq!(mode(&root), 0o700, "an older, looser folder is tightened");
+        // Opening it again overwrites it.
+        super::write_private(&path, b"%PDF-2").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-2");
     }
 }
