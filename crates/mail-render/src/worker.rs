@@ -30,9 +30,18 @@ pub(crate) enum Job {
     },
 }
 
-/// Keys whose jobs are still wanted; `None` until [`Renderer::retain`] is
-/// first called, meaning all of them.
-pub(crate) type Live = Arc<Mutex<Option<HashSet<u64>>>>;
+/// Keys whose jobs are still wanted.
+pub(crate) type Live = Arc<Mutex<Wanted>>;
+
+#[derive(Default)]
+pub(crate) struct Wanted {
+    /// Messages on screen; `None` until [`Renderer::retain`] is first
+    /// called, meaning all of them.
+    pub(crate) shown: Option<HashSet<u64>>,
+    /// Pages being rendered whole ([`Renderer::render_all`], to print),
+    /// wanted whether on screen or not.
+    pub(crate) whole: HashSet<u64>,
+}
 
 /// A rendered document, kept for link lookups and further painting.
 pub(crate) struct Kept {
@@ -94,7 +103,7 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
     let mut generations = 0u64;
     let is_live = |key: u64| {
         live.lock()
-            .map(|l| l.as_ref().is_none_or(|keys| keys.contains(&key)))
+            .map(|l| l.whole.contains(&key) || l.shown.as_ref().is_none_or(|k| k.contains(&key)))
             .unwrap_or(true)
     };
 
