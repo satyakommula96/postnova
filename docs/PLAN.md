@@ -10,7 +10,7 @@ Linux (COSMIC) first; Windows and macOS later. Written from scratch in Rust.
 | Protocols | `async-imap` (with IDLE), `lettre` (SMTP and message building), `mail-parser` |
 | Storage | `rusqlite` + FTS5; settings with `cosmic-config` |
 | Auth | OAuth 2.0 with a loopback redirect (Google, Microsoft, custom); Secret Service via `keyring` |
-| HTML mail | Blitz (`blitz-dom`, `blitz-html`, `blitz-paint`) → `vello_cpu` raster → iced images, painted in strips, first screen first; no WebView, no scripts, remote content blocked until allowed |
+| HTML mail | Blitz (`blitz-dom`, `blitz-html`, `blitz-paint`) → `vello_cpu` raster → iced images, painted in strips, first screen first; no WebView, no scripts, remote content blocked until allowed and then images only (never style sheets or fonts) |
 | Composer | Markdown in a text editor, sent as plain text plus HTML (`pulldown-cmark`) |
 | Calendar | Own iCalendar / iTIP code for invitations (time zones from the invitation's VTIMEZONE) |
 | Desktop | D-Bus via `zbus`: single instance, launcher badge, logind wake-up; XDG autostart |

@@ -844,10 +844,10 @@ async fn fixed_width_tables_nested_in_padded_cells_fit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fixes_hold_when_remote_content_is_allowed() {
-    // A remote style sheet holds back layout until it arrives (here it
-    // never does): the fixes are made once it is in, not on a blank page.
+    // The fixes are made on the layout with the downloads in (here a
+    // remote image that never arrives), not before.
     let renderer = Renderer::new();
-    let html = r#"<head><link rel="stylesheet" href="http://127.0.0.1:9/fonts.css"></head><body style="margin:0"><table width="640" style="width:640px" cellspacing="0" cellpadding="0"><tr><td style="padding:40px"><table width="640" style="width:640px" cellspacing="0" cellpadding="0"><tr><td>Footer text that must stay inside the card</td></tr></table></td></tr></table></body>"#;
+    let html = r#"<body style="margin:0"><img src="http://127.0.0.1:9/logo.png" width="20" height="20"><table width="640" style="width:640px" cellspacing="0" cellpadding="0"><tr><td style="padding:40px"><table width="640" style="width:640px" cellspacing="0" cellpadding="0"><tr><td>Footer text that must stay inside the card</td></tr></table></td></tr></table></body>"#;
     let options = Options {
         width: 700,
         ..opts(true)
@@ -899,4 +899,38 @@ fn wbr_elements_become_places_to_break() {
         html::word_break_opportunities("<wbrx>kept</wbrx>"),
         "<wbrx>kept</wbrx>"
     );
+}
+
+#[test]
+fn remote_style_sheets_and_fonts_are_taken_out() {
+    let html = r#"<head><LINK rel="stylesheet" href="https://fonts.example/css"><link rel=preload href="https://x.example/f.woff2"><style>@import url("https://fonts.example/a.css"); @font-face { font-family: A; src: url(https://fonts.example/a.woff2) } @font-face { font-family: B; src: url(data:font/woff2;base64,AAAA) } p { color: red }</style></head><body><p>Hi <linker>kept</linker></p></body>"#;
+    let out = html::without_remote_styles(html);
+    assert!(!out.to_ascii_lowercase().contains("<link "), "{out}");
+    assert!(!out.contains("@import"), "{out}");
+    assert!(!out.contains("a.woff2"), "remote fonts go: {out}");
+    assert!(out.contains("font-family: B"), "inlined fonts stay: {out}");
+    assert!(out.contains("p { color: red }"), "other rules stay: {out}");
+    assert!(out.contains("<linker>kept</linker>"), "only <link>: {out}");
+    let google = r#"<style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap'); body { margin: 0 }</style>"#;
+    assert_eq!(
+        html::without_remote_styles(google),
+        "<style> body { margin: 0 }</style>",
+        "semicolons in the URL"
+    );
+}
+
+#[test]
+fn only_image_bytes_count_as_images() {
+    assert!(net::looks_like_an_image(b"\x89PNG\r\n\x1a\n...."));
+    assert!(net::looks_like_an_image(b"\xff\xd8\xff\xe0...."));
+    assert!(net::looks_like_an_image(b"GIF89a...."));
+    assert!(net::looks_like_an_image(b"RIFF\0\0\0\0WEBPVP8 "));
+    assert!(net::looks_like_an_image(
+        b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+    ));
+    assert!(!net::looks_like_an_image(b"@font-face { font-family: A }"));
+    assert!(!net::looks_like_an_image(b"wOF2\0\x01\0\0"), "a font");
+    assert!(!net::looks_like_an_image(
+        b"<html><body>tracker</body></html>"
+    ));
 }
