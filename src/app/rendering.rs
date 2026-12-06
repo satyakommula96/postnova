@@ -116,6 +116,17 @@ impl App {
         })
     }
 
+    /// Whether the message's remote images may load: asked for, or its
+    /// sender is trusted.
+    pub(super) fn images_allowed(&self, id: MessageId) -> bool {
+        self.remote_allowed.contains(&id)
+            || self
+                .conversation
+                .iter()
+                .find(|m| m.id == id)
+                .is_some_and(|m| self.settings.trusts_images_from(&m.from.email))
+    }
+
     pub(super) fn render_missing(&mut self) -> Task<Message> {
         if self.core.main_window_id().is_none() {
             // Nothing is shown while running without a window.
@@ -157,12 +168,7 @@ impl App {
             };
             let Some(html) = &body.html else { continue };
             let options = mail_render::Options {
-                allow_remote: self.remote_allowed.contains(&id)
-                    || self
-                        .conversation
-                        .iter()
-                        .find(|m| m.id == id)
-                        .is_some_and(|m| self.settings.trusts_images_from(&m.from.email)),
+                allow_remote: self.images_allowed(id),
                 // Shown dark or light for this message only, when asked.
                 dark: self.dark_override.get(&id).copied().unwrap_or(base.dark),
                 ..base

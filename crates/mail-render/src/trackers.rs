@@ -94,6 +94,34 @@ pub(crate) fn find(html: &str) -> Trackers {
     found
 }
 
+/// `html` without the `<img>` tags of the tracking pixels in `found`.
+pub(crate) fn without(html: &str, found: &Trackers) -> String {
+    if found.urls.is_empty() {
+        return html.to_owned();
+    }
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<img") {
+        let start = at + i;
+        let Some(len) = tag_len(&html[start..]) else {
+            break;
+        };
+        let attrs = attributes(&html[start + 4..start + len]);
+        let src = attrs
+            .iter()
+            .find(|(n, _)| n == "src")
+            .and_then(|(_, v)| reqwest::Url::parse(decode_entities(v).trim()).ok());
+        out.push_str(&html[at..start]);
+        if !src.is_some_and(|u| found.urls.contains(u.as_str())) {
+            out.push_str(&html[start..start + len]);
+        }
+        at = start + len;
+    }
+    out.push_str(&html[at..]);
+    out
+}
+
 /// Length of the tag at the start of `s`, up to and including its `>`
 /// (one inside a quoted attribute value does not count).
 fn tag_len(s: &str) -> Option<usize> {
@@ -217,6 +245,15 @@ mod tests {
             !t.urls
                 .iter()
                 .any(|u| u.contains("hero") || u.contains("spacer"))
+        );
+    }
+
+    #[test]
+    fn tracking_pixels_can_be_taken_out() {
+        let html = r#"<p>a</p><img src="https://t.example.com/open.gif" width=1 height=1><img src="https://cdn.example.com/hero.jpg"><p>b</p>"#;
+        assert_eq!(
+            without(html, &find(html)),
+            r#"<p>a</p><img src="https://cdn.example.com/hero.jpg"><p>b</p>"#
         );
     }
 

@@ -739,10 +739,17 @@ fn body_view<'a>(
                 .on_press(Message::ToggleQuoted(id))
             });
             let rendered = match (&body.html, html.simple.contains(&id), html.pages.get(&id)) {
+                // An honest fallback: the simple view here, and the
+                // browser for the original.
                 (Some(_), false, Some(PageState::Failed(e))) => Some(
-                    widget::column::with_capacity(2)
+                    widget::column::with_capacity(3)
                         .spacing(spacing.space_s)
                         .push(widget::warning(fl!("render-failed", error = e.as_str())))
+                        .push(html_view::toolbar(vec![html_view::tool(
+                            "web-browser-symbolic",
+                            fl!("open-in-browser"),
+                            Message::OpenInBrowser(id),
+                        )]))
                         .push(super::document_view::view(blocks))
                         .into(),
                 ),
@@ -791,6 +798,11 @@ fn body_view<'a>(
                             "text-html-symbolic",
                             fl!("original-view"),
                             Message::ToggleSimpleView(id),
+                        ));
+                        tools.push(html_view::tool(
+                            "web-browser-symbolic",
+                            fl!("open-in-browser"),
+                            Message::OpenInBrowser(id),
                         ));
                     }
                     tools.extend(text_tools(id));

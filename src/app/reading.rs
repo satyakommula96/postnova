@@ -31,6 +31,36 @@ impl App {
         })
     }
 
+    /// Writes the message as a page only you can read and opens it in the
+    /// web browser, with no more allowed than in the reader.
+    pub(super) fn on_open_in_browser(&mut self, id: MessageId) -> Task<Message> {
+        let Some(BodyState::Loaded(body, ..)) = self.bodies.get(&id) else {
+            return Task::none();
+        };
+        let Some(html) = &body.html else {
+            return Task::none();
+        };
+        let html = mail_render::inline_cid_images(html, &body.inline_images);
+        let page = mail_render::for_browser(&html, self.images_allowed(id));
+        cosmic::task::future(async move {
+            let path = dirs::cache_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("postnova")
+                .join("pages")
+                .join(format!("message-{id}.html"));
+            let written = path.clone();
+            let result = async {
+                tokio::task::spawn_blocking(move || write_private(&written, page.as_bytes()))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                open::that_detached(&path).map_err(|e| e.to_string())
+            }
+            .await;
+            Message::Done(result.map_err(|e| fl!("browser-open-failed", error = e)))
+        })
+    }
+
     pub(super) fn on_save_attachment(&mut self, id: MessageId, index: usize) -> Task<Message> {
         let Ok(service) = self.service.clone() else {
             return Task::none();

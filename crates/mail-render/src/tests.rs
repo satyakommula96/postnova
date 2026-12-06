@@ -963,3 +963,24 @@ async fn tracking_pixels_stay_blocked_with_images_allowed() {
     assert_eq!(page.trackers, ["127.0.0.1"]);
     assert_eq!(page.blocked, 0, "trackers are not offered for loading");
 }
+
+#[test]
+fn pages_for_a_browser_load_nothing_unasked() {
+    let html = r#"<!DOCTYPE html><html><head><link rel="stylesheet" href="https://x.example/s.css"></head><body><img src="https://t.example.com/open.gif" width="1" height="1"><img src="https://cdn.example.com/hero.jpg"><script>alert(1)</script></body></html>"#;
+    let page = for_browser(html, false);
+    assert!(
+        page.starts_with(
+            "<!DOCTYPE html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\""
+        ),
+        "{page}"
+    );
+    assert!(page.contains("default-src 'none'; img-src data:;"));
+    assert!(!page.contains("open.gif"), "the tracking pixel is gone");
+    assert!(!page.contains("s.css"), "the remote style sheet is gone");
+    assert!(
+        page.contains("hero.jpg"),
+        "other images stay (the policy blocks them)"
+    );
+    assert!(for_browser(html, true).contains("img-src data: https: http:;"));
+    assert!(for_browser("<p>hi</p>", false).starts_with("<meta charset"));
+}
