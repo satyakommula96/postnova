@@ -237,6 +237,43 @@ impl MailService {
     }
 
     /// An attachment's (file name, MIME type, bytes), from the cached message.
+    /// Blocks a sender (`pattern`: an address or `@domain`): their mail
+    /// in the inboxes goes to Junk now, and new mail from them as it
+    /// arrives. Returns how many messages were moved.
+    pub async fn block_sender(&self, pattern: &str) -> Result<usize> {
+        let ids: Vec<MessageId> = {
+            let db = self.db.lock().unwrap();
+            db.block_sender(pattern)?;
+            let blocked = db.blocked_senders()?;
+            let mut ids = Vec::new();
+            for account in db.accounts()? {
+                if let Some(inbox) = db.folder_by_role(account.id, FolderRole::Inbox)? {
+                    ids.extend(
+                        db.messages(inbox.id, i64::MAX as usize)?
+                            .into_iter()
+                            .filter(|m| crate::models::is_blocked(&blocked, &m.from.email))
+                            .map(|m| m.id),
+                    );
+                }
+            }
+            ids
+        };
+        if !ids.is_empty() {
+            self.move_messages(&ids, Destination::Junk).await?;
+        }
+        Ok(ids.len())
+    }
+
+    /// Lets a blocked sender's mail into the inbox again (what went to
+    /// Junk stays there).
+    pub fn unblock_sender(&self, pattern: &str) -> Result<()> {
+        self.db.lock().unwrap().unblock_sender(pattern)
+    }
+
+    pub fn blocked_senders(&self) -> Result<Vec<String>> {
+        self.db.lock().unwrap().blocked_senders()
+    }
+
     /// Finds public keys for `emails` and imports them: first a key the
     /// address announced in mail it sent (Autocrypt), then its domain's
     /// Web Key Directory (asked once per run). Blocking (runs GnuPG):
@@ -1145,11 +1182,33 @@ impl MailService {
             Some(_) => return Ok(()),
         }
         if new > 0 && !first_sync {
-            let fresh: Vec<MessageSummary> = self
+            let mut fresh: Vec<MessageSummary> = self
                 .messages(folder.id, new)?
                 .into_iter()
                 .filter(|m| m.unread)
                 .collect();
+            // Blocked senders' new mail goes to Junk, without a notice.
+            if folder.role == Some(FolderRole::Inbox) {
+                let blocked = self.db.lock().unwrap().blocked_senders()?;
+                let (junk, kept): (Vec<_>, Vec<_>) = fresh
+                    .into_iter()
+                    .partition(|m| crate::models::is_blocked(&blocked, &m.from.email));
+                fresh = kept;
+                if !junk.is_empty() {
+                    let ids: Vec<MessageId> = junk.iter().map(|m| m.id).collect();
+                    tracing::info!(
+                        account,
+                        count = ids.len(),
+                        "mail from blocked senders to junk"
+                    );
+                    let service = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = service.move_messages(&ids, Destination::Junk).await {
+                            tracing::warn!("could not move blocked mail to junk: {e}");
+                        }
+                    });
+                }
+            }
             if !fresh.is_empty() {
                 tracing::info!(account, count = fresh.len(), "new mail");
                 self.emit(Event::NewMail(account, fresh));
@@ -1467,14 +1526,20 @@ impl MailService {
             None if dest == Destination::Archive && is_gmail(account) => {
                 return imap::delete_uids(session, &folder.path, uids).await;
             }
-            None if dest == Destination::Archive => {
-                imap::create_folder(session, "Archive").await?;
+            // Archive and Junk are made when the server has neither.
+            None if matches!(dest, Destination::Archive | Destination::Junk) => {
+                let name = if dest == Destination::Archive {
+                    "Archive"
+                } else {
+                    "Junk"
+                };
+                imap::create_folder(session, name).await?;
                 let remote = imap::list_folders(session).await?;
                 self.db
                     .lock()
                     .unwrap()
                     .replace_folders(account.id, &remote)?;
-                "Archive".to_owned()
+                name.to_owned()
             }
             None => return Err(Error::NotFound("destination folder")),
         };

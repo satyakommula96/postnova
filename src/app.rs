@@ -294,6 +294,10 @@ pub enum Message {
     Surface(cosmic::surface::Action<Message>),
     /// Copy an email address to the clipboard.
     CopyAddress(String),
+    /// Send this sender's mail to Junk, now and from now on.
+    BlockSender(String),
+    UnblockSender(String),
+    SenderBlocked(String, Result<usize, String>),
     /// Write a new message to this address.
     ComposeTo(String),
     /// A signed or encrypted message was checked / opened.
@@ -504,6 +508,8 @@ pub struct App {
     core: Core,
     service: Result<MailService, String>,
     accounts: Vec<Account>,
+    /// Blocked senders (addresses and `@domain`s), for the settings.
+    blocked: Vec<String>,
     messages: Vec<MessageSummary>,
     /// The conversation head selected in the list.
     selected: Option<MessageId>,

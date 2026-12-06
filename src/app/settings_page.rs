@@ -182,6 +182,20 @@ impl App {
         let spacing = cosmic::theme::spacing();
         let trusted =
             self.settings.trusted_image_senders.len() + self.settings.trusted_image_domains.len();
+        // Blocked senders, each with Unblock.
+        let mut blocked = widget::settings::section().title(fl!("blocked-senders"));
+        if self.blocked.is_empty() {
+            blocked = blocked.add(widget::settings::item_row(vec![
+                widget::text::caption(fl!("blocked-senders-none")).into(),
+            ]));
+        }
+        for pattern in &self.blocked {
+            blocked = blocked.add(widget::settings::item(
+                pattern.as_str(),
+                widget::button::standard(fl!("unblock"))
+                    .on_press(Message::UnblockSender(pattern.clone())),
+            ));
+        }
         widget::column::with_capacity(3)
             .spacing(spacing.space_m)
             .push(
@@ -221,6 +235,7 @@ impl App {
                             .on_press_maybe((trusted > 0).then_some(Message::ForgetTrustedImages)),
                     )),
             )
+            .push(blocked)
             .push(
                 widget::settings::section()
                     .title(fl!("encryption-keys"))

@@ -55,6 +55,28 @@ impl App {
                     Message::FilesAttached(read_files(paths).await)
                 });
             }
+            Message::BlockSender(pattern) => return self.on_block_sender(pattern),
+            Message::UnblockSender(pattern) => {
+                if let Ok(service) = &self.service {
+                    if let Err(e) = service.unblock_sender(&pattern) {
+                        tracing::warn!("could not unblock: {e}");
+                    }
+                    self.blocked = service.blocked_senders().unwrap_or_default();
+                }
+            }
+            Message::SenderBlocked(pattern, result) => {
+                if let Ok(service) = &self.service {
+                    self.blocked = service.blocked_senders().unwrap_or_default();
+                }
+                let text = match result {
+                    Ok(moved) => fl!("sender-blocked", who = pattern, count = moved),
+                    Err(e) => fl!("block-failed", error = e),
+                };
+                return self
+                    .toasts
+                    .push(widget::toaster::Toast::new(text))
+                    .map(cosmic::Action::App);
+            }
             Message::DragAttachment(id, index, path) => self.on_drag_attachment(id, index, &path),
             Message::FilesAttached(result) => match (result, &mut self.composer) {
                 (Ok(files), Some(composer)) => {

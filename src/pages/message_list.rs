@@ -152,6 +152,10 @@ fn row_menu(m: &MessageSummary) -> Vec<widget::menu::Tree<Message>> {
                 fl!("menu-write-to"),
                 Message::ComposeTo(m.from.email.clone()),
             ),
+            item(
+                fl!("block-sender"),
+                Message::BlockSender(m.from.email.clone()),
+            ),
         ]);
     }
     items.extend([

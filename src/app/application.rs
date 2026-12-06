@@ -28,6 +28,7 @@ impl cosmic::Application for App {
             core,
             service,
             accounts: Vec::new(),
+            blocked: Vec::new(),
             messages: Vec::new(),
             selected: None,
             conversation: Vec::new(),

@@ -819,3 +819,60 @@ async fn folders_can_be_deleted_but_not_system_ones() {
         "and on the server"
     );
 }
+
+/// A blocked sender's mail goes to Junk: what is in the inbox at once
+/// (Junk is made when the server has none), and new mail as it arrives,
+/// without a new-mail notice.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GreenMail server"]
+async fn blocked_senders_mail_goes_to_junk() {
+    use mail_core::events::Event;
+    mailbox("blocking");
+    let (s, a) = new_service().await;
+    let before = uniq("before blocking");
+    s.send(a, to_me(&before)).await.unwrap();
+    assert!(find_in_inbox(&s, a, &before).await.is_some());
+
+    // Blocking moves the sender's inbox mail (here: our own) to Junk.
+    let moved = s.block_sender(&me()).await.unwrap();
+    assert!(moved >= 1, "moved {moved}");
+    s.sync_account(a).await.unwrap();
+    let junk = s
+        .folders(a)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role == Some(FolderRole::Junk))
+        .expect("a Junk folder");
+    let in_junk = |subject: &str| {
+        s.messages(junk.id, 200)
+            .unwrap()
+            .iter()
+            .any(|m| m.subject == subject)
+    };
+    assert!(in_junk(&before));
+    assert!(find_in_inbox(&s, a, &before).await.is_none());
+
+    // New mail from them is moved as it arrives, and announces nothing.
+    let mut events = s.subscribe();
+    let after = uniq("after blocking");
+    s.send(a, to_me(&after)).await.unwrap();
+    let mut announced = false;
+    for _ in 0..20 {
+        s.sync_account(a).await.unwrap();
+        while let Ok(event) = events.try_recv() {
+            if let Event::NewMail(_, messages) = event {
+                announced |= messages.iter().any(|m| m.subject == after);
+            }
+        }
+        if in_junk(&after) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(in_junk(&after), "new mail reached Junk");
+    assert!(!announced, "no new-mail notice for a blocked sender");
+
+    // Unblocked, their mail stays in the inbox again.
+    s.unblock_sender(&me()).unwrap();
+    assert!(s.blocked_senders().unwrap().is_empty());
+}

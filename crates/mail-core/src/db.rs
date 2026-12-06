@@ -124,6 +124,12 @@ CREATE TABLE autocrypt (
     last_seen INTEGER NOT NULL
 );
 "#,
+    r#"
+-- Senders whose mail goes to Junk: an address, or "@domain".
+CREATE TABLE blocked_senders (
+    pattern TEXT PRIMARY KEY
+);
+"#,
 ];
 
 /// A message in the outbox.
@@ -1094,6 +1100,32 @@ impl Db {
         Ok(())
     }
 
+    /// Blocks a sender: `pattern` is an address or `@domain`.
+    pub fn block_sender(&self, pattern: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO blocked_senders (pattern) VALUES (?1)",
+            params![pattern.trim().to_ascii_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    pub fn unblock_sender(&self, pattern: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM blocked_senders WHERE pattern = ?1",
+            params![pattern.trim().to_ascii_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    /// Blocked addresses and `@domain`s, sorted.
+    pub fn blocked_senders(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT pattern FROM blocked_senders ORDER BY pattern")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The key last announced for `addr` with Autocrypt, if any.
     pub fn autocrypt_key(&self, addr: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
@@ -1815,6 +1847,25 @@ mod tests {
             db.autocrypt_key("ada@example.org").unwrap().as_deref(),
             Some(&b"newer"[..])
         );
+    }
+
+    #[test]
+    fn blocked_senders_by_address_or_domain() {
+        let db = Db::in_memory().unwrap();
+        db.block_sender("Spam@Shop.example").unwrap();
+        db.block_sender("@ads.example").unwrap();
+        db.block_sender("@ads.example").unwrap();
+        let blocked = db.blocked_senders().unwrap();
+        assert_eq!(blocked, ["@ads.example", "spam@shop.example"]);
+        assert!(crate::models::is_blocked(&blocked, "SPAM@shop.example"));
+        assert!(crate::models::is_blocked(&blocked, "x@ads.example"));
+        assert!(!crate::models::is_blocked(
+            &blocked,
+            "x@sub.ads.example.org"
+        ));
+        assert!(!crate::models::is_blocked(&blocked, "friend@shop.example"));
+        db.unblock_sender("@ADS.example").unwrap();
+        assert_eq!(db.blocked_senders().unwrap(), ["spam@shop.example"]);
     }
 
     #[test]

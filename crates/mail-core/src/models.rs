@@ -337,3 +337,16 @@ mod base64_bytes {
             .map_err(serde::de::Error::custom)
     }
 }
+
+/// Whether mail from `email` is blocked by `patterns` (addresses and
+/// `@domain`s, lowercase, as `Db::blocked_senders` gives them).
+pub fn is_blocked(patterns: &[String], email: &str) -> bool {
+    let email = email.trim().to_ascii_lowercase();
+    if email.is_empty() {
+        return false;
+    }
+    let domain = email.rsplit_once('@').map(|(_, d)| format!("@{d}"));
+    patterns
+        .iter()
+        .any(|p| *p == email || Some(p) == domain.as_ref())
+}
