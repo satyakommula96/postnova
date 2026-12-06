@@ -297,7 +297,9 @@ pub struct KeyCheck {
 
 impl KeyCheck {
     /// Asks GnuPG (blocking: run off the UI thread). Returns (problem, text).
-    pub fn run(&self) -> (bool, String) {
+    /// With `service`, missing OpenPGP keys of recipients are looked for
+    /// (Autocrypt, then Web Key Directories) before giving up.
+    pub fn run(&self, service: Option<&mail_core::MailService>) -> (bool, String) {
         use mail_core::crypto::{Gpg, Scheme};
         let gpg = Gpg::default();
         if !gpg.available(self.scheme) {
@@ -317,10 +319,25 @@ impl KeyCheck {
             {
                 return (true, fl!("keys-no-own-public", email = self.me.clone()));
             }
-            let missing = gpg.missing_keys(self.scheme, &self.recipients);
-            if !missing.is_empty() {
-                return (true, fl!("keys-missing", emails = missing.join(", ")));
+            let mut missing = gpg.missing_keys(self.scheme, &self.recipients);
+            let mut found = Vec::new();
+            if let (Some(service), Scheme::Pgp, false) = (service, self.scheme, missing.is_empty())
+            {
+                found = service.find_keys(&gpg, &missing);
+                missing = gpg.missing_keys(self.scheme, &self.recipients);
             }
+            let found = if found.is_empty() {
+                String::new()
+            } else {
+                fl!("keys-found", emails = found.join(", ")) + " "
+            };
+            if !missing.is_empty() {
+                return (
+                    true,
+                    found + &fl!("keys-missing", emails = missing.join(", ")),
+                );
+            }
+            return (false, found + &fl!("keys-ok"));
         }
         (false, fl!("keys-ok"))
     }

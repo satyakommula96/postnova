@@ -115,6 +115,15 @@ CREATE TABLE outbox (
     message    TEXT NOT NULL
 );
 "#,
+    r#"
+-- Keys senders announced with Autocrypt: the newest per address.
+CREATE TABLE autocrypt (
+    addr      TEXT PRIMARY KEY,
+    keydata   BLOB NOT NULL,
+    mutual    INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+"#,
 ];
 
 /// A message in the outbox.
@@ -1064,6 +1073,39 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Keeps the key `announced` in a message sent at `date`, unless a
+    /// newer message from the address announced one already.
+    pub fn remember_autocrypt(
+        &self,
+        announced: &crate::autocrypt::Announced,
+        date: DateTime<Utc>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO autocrypt (addr, keydata, mutual, last_seen) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(addr) DO UPDATE SET keydata = ?2, mutual = ?3, last_seen = ?4
+             WHERE ?4 >= last_seen",
+            params![
+                announced.addr,
+                announced.keydata,
+                announced.mutual,
+                date.timestamp()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The key last announced for `addr` with Autocrypt, if any.
+    pub fn autocrypt_key(&self, addr: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT keydata FROM autocrypt WHERE addr = ?1",
+                params![addr.trim().to_ascii_lowercase()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn store_body(&self, id: MessageId, raw: &[u8], preview: &str, text: &str) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO message_text (rowid, body) VALUES (?1, ?2)",
@@ -1749,6 +1791,30 @@ mod tests {
         assert!(now.send_at <= Utc::now() && now.next_try <= Utc::now());
         db.unqueue(id).unwrap();
         assert!(db.outbox().unwrap().is_empty());
+    }
+
+    #[test]
+    fn autocrypt_keeps_the_newest_key() {
+        let db = Db::in_memory().unwrap();
+        let at = |s: i64| DateTime::from_timestamp(s, 0).unwrap();
+        let key = |k: &[u8]| crate::autocrypt::Announced {
+            addr: "ada@example.org".into(),
+            mutual: false,
+            keydata: k.to_vec(),
+        };
+        assert_eq!(db.autocrypt_key("ada@example.org").unwrap(), None);
+        db.remember_autocrypt(&key(b"new"), at(200)).unwrap();
+        // An older message (synced later) does not bring back an old key.
+        db.remember_autocrypt(&key(b"old"), at(100)).unwrap();
+        assert_eq!(
+            db.autocrypt_key("Ada@Example.org").unwrap().as_deref(),
+            Some(&b"new"[..])
+        );
+        db.remember_autocrypt(&key(b"newer"), at(300)).unwrap();
+        assert_eq!(
+            db.autocrypt_key("ada@example.org").unwrap().as_deref(),
+            Some(&b"newer"[..])
+        );
     }
 
     #[test]

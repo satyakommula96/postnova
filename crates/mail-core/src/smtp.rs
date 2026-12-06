@@ -25,7 +25,19 @@ pub fn build_with(
     gpg: &crate::crypto::Gpg,
 ) -> Result<Message> {
     let body = protect(content(out), out, &account.email, gpg)?;
-    let builder = headers(account, out)?.message_id(Some(new_message_id(&account.email)));
+    let mut builder = headers(account, out)?.message_id(Some(new_message_id(&account.email)));
+    // With a key of their own, the sender announces it (Autocrypt), so
+    // replies can be encrypted without trading keys first.
+    if let Some(key) = gpg.own_public_key(&account.email) {
+        let value = crate::autocrypt::header_value(&account.email, &key);
+        builder = builder.raw_header(
+            lettre::message::header::HeaderValue::dangerous_new_pre_encoded(
+                lettre::message::header::HeaderName::new_from_ascii_str("Autocrypt"),
+                value.clone(),
+                value,
+            ),
+        );
+    }
     attach(builder, body)
 }
 

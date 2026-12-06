@@ -4,6 +4,7 @@
 //! cache, message bodies, flags and SMTP sending. Independent of the UI.
 
 pub mod autoconfig;
+pub mod autocrypt;
 pub mod calendar;
 pub mod compose;
 pub mod config;
