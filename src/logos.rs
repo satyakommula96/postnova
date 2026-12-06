@@ -144,7 +144,8 @@ pub async fn load(domain: String) -> Option<Pixels> {
     if let Some(hit) = cached(&domain) {
         return hit;
     }
-    let client = mail_core::http::client()?;
+    // The domain comes from an email's sender: only public servers.
+    let client = mail_core::http::public_client()?;
     let candidates = [
         format!("https://{domain}/apple-touch-icon.png"),
         format!("https://www.{domain}/apple-touch-icon.png"),
@@ -152,6 +153,9 @@ pub async fn load(domain: String) -> Option<Pixels> {
         format!("https://www.{domain}/favicon.ico"),
     ];
     for url in candidates {
+        if !mail_core::http::is_public_url_str(&url) {
+            continue;
+        }
         let Ok(response) = client.get(&url).send().await else {
             continue;
         };
