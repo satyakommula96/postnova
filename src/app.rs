@@ -230,8 +230,6 @@ const REPOSITORY: &str = "https://github.com/satyakommula96/postnova";
 /// template).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
-    NewMessage,
-    Refresh,
     Settings,
     Quit,
 }
@@ -241,8 +239,6 @@ impl cosmic::widget::menu::action::MenuAction for MenuAction {
 
     fn message(&self) -> Message {
         match self {
-            Self::NewMessage => Message::Compose(ComposeKind::New),
-            Self::Refresh => Message::Refresh,
             Self::Settings => Message::OpenSettings,
             Self::Quit => Message::Quit,
         }

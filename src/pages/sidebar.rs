@@ -67,7 +67,8 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
     .class(cosmic::theme::Button::Suggested)
     .padding([spacing.space_xs, spacing.space_s])
     .width(Length::Fill)
-    .on_press(Message::Compose(ComposeKind::New));
+    // Nothing to send from until an account is added.
+    .on_press_maybe((!d.accounts.is_empty()).then_some(Message::Compose(ComposeKind::New)));
     let mut find = widget::text_input::search_input(fl!("find-folder"), d.filter)
         .on_input(Message::FolderFilter);
     if !d.filter.is_empty() {

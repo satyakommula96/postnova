@@ -188,8 +188,8 @@ impl cosmic::Application for App {
         (app, Task::batch([title, sync, watch, mailto, tour]))
     }
 
-    /// The header menu: new message, refresh, settings, shortcuts, about,
-    /// quit.
+    /// The header menu: settings (with shortcuts and about) and quit. New
+    /// message and refresh have their own buttons and shortcuts.
     fn header_start(&self) -> Vec<Element<'_, Message>> {
         use cosmic::widget::menu;
         let key_binds = HashMap::new();
@@ -202,9 +202,6 @@ impl cosmic::Application for App {
             menu::items(
                 &key_binds,
                 vec![
-                    menu::Item::Button(fl!("new-message"), None, MenuAction::NewMessage),
-                    menu::Item::Button(fl!("refresh"), None, MenuAction::Refresh),
-                    menu::Item::Divider,
                     // Keyboard shortcuts and About are tabs in Settings.
                     menu::Item::Button(fl!("settings"), None, MenuAction::Settings),
                     menu::Item::Divider,
@@ -212,8 +209,7 @@ impl cosmic::Application for App {
                 ],
             ),
         )])
-        // Wide enough for every entry ("Check for new mail") untruncated.
-        .item_width(menu::ItemWidth::Uniform(240));
+        .item_width(menu::ItemWidth::Uniform(200));
         vec![bar.into()]
     }
 

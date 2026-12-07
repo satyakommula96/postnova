@@ -170,11 +170,23 @@ impl App {
     }
 
     /// Opens the composer for a `mailto:` link, showing the window.
+    /// Writing mail needs an account to send from: says so instead of
+    /// opening a composer that could not send.
+    pub(super) fn needs_account(&mut self) -> Task<Message> {
+        self.toasts
+            .push(widget::toaster::Toast::new(fl!("add-account-first")))
+            .map(cosmic::Action::App)
+    }
+
     pub(super) fn compose_mailto(&mut self, url: &str) -> Task<Message> {
         let Some(draft) = mail_core::compose::from_mailto(url) else {
             tracing::warn!("not a mailto link");
             return self.show_window();
         };
+        if self.accounts.is_empty() {
+            // Nothing to send from: the welcome screen, and why.
+            return Task::batch([self.show_window(), self.needs_account()]);
+        }
         tracing::info!("composing from a mailto link");
         // A message being written is kept: its draft is saved first.
         let save = self.save_replaced_composer();

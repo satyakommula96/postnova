@@ -19,6 +19,7 @@ impl App {
         match message {
             Message::Core(event) => return self.on_core(event),
             Message::Refresh => return self.sync_all(),
+            Message::Compose(_) if self.accounts.is_empty() => return self.needs_account(),
             Message::Compose(kind) => {
                 // A message being written is kept as a draft.
                 let save = self.save_replaced_composer();

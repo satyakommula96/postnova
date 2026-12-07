@@ -23,6 +23,7 @@ flag = Star
 unflag = Unstar
 refresh = Check for new mail
 add-account = Add account
+add-account-first = Add an email account first, to have an address to send from.
 welcome = Welcome to Postnova
 welcome-body = Private, fast email for your desktop. Add an account to get started.
 welcome-push = Mail as it arrives
