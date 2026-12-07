@@ -64,6 +64,8 @@ MAIL_TEST_DOMAIN=example.org MAIL_TEST_FULL_LOGIN=1 \
   cargo test -p mail-core --test greenmail -- --ignored
 ```
 
+Add `MAIL_TEST_JMAP_PORT=18080` to run them over JMAP instead of IMAP.
+
 Add `MAIL_TEST_SIEVE_PORT=34190` to test server-side filters (ManageSieve) too.
 
 ## Building

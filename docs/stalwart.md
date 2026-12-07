@@ -85,39 +85,51 @@ database is keyed by IMAP ids (`UNIQUE (folder_id, uid)`, `uid_validity`, `uid_n
   This is the riskiest stage, because it touches all of syncing. Land it in small PRs, one
   operation at a time.
 
-## Stage 2: JMAP mail, reading (large)
+## Stage 2: JMAP mail, reading and changing (large) ✅ backend
 
-RFC 8620 (core) and RFC 8621 (mail). Our own small client in `mail-core/src/jmap/`, on the
-`reqwest` client we already have: only the methods we use, serde types, batched requests with
-back-references.
+RFC 8620 (core) and RFC 8621 (mail). Our own small client in `mail-core/src/jmap.rs`, on the
+`reqwest` client we already have: only the methods we use, on `serde_json` values.
 
-- Discovery: `/.well-known/jmap` on the domain (and the `_jmap._tcp` SRV record), tried before
-  IMAP lookup. If found, the form offers JMAP and keeps IMAP as a fallback.
-- Session: account id, capabilities, `apiUrl`, `downloadUrl`, `eventSourceUrl`.
-- Database: the `remote_id` and `sync_state` columns planned in stage 1, filled by the JMAP
-  sync and migrated from existing IMAP rows.
-- Sync: `Mailbox/get` + `Mailbox/changes`, `Email/query` + `Email/get` for headers, then
-  `Email/changes` with the saved state; `cannotCalculateChanges` falls back to a full resync.
-- Bodies: `Email/get` with `blobId`, raw message download (the HTML renderer and the
-  PGP/S/MIME code already work on raw RFC 5322 bytes, so they need no changes).
-- **Labels, not folders:** a JMAP email can be in several mailboxes (`mailboxIds`). This maps
-  onto what we already show for Gmail: the message is stored once per mailbox it is in, and
-  the extra mailboxes appear as label chips.
-- Push: EventSource (`eventSourceUrl`) first, which is plain HTTP. One connection per account
-  replaces one IMAP IDLE connection per folder. WebSocket push (RFC 8887) later if needed.
-- Exit: a Stalwart account added over JMAP syncs, shows mail, and updates live.
+Done (`Connection::Jmap`; every integration test also runs over JMAP against Stalwart in CI):
 
-## Stage 3: JMAP mail, acting and sending (medium)
+- Session: `/.well-known/jmap` on the account's incoming server (host, port, TLS as for IMAP),
+  with Basic auth for passwords and Bearer for OAuth tokens.
+- Folders are mailboxes, named by their path of names ("Work/Clients"). A top-level "Archive"
+  or "Junk" without a role counts as that folder; the app's own Archive/Junk get the role.
+- Database: `messages.remote_id`, the server's email id. JMAP messages get UIDs made up
+  locally (newest highest), so the rest of the cache and the app work the same for both
+  protocols. The `sync_state` column was not needed.
+- Sync: `Email/query` (newest first) + `Email/get` of the header fields the cache keeps,
+  parsed by the same code as IMAP headers; ids gone from the server are dropped, keywords
+  become flags. Older mail and server search (`Email/query` with a filter built from the
+  search operators) work as over IMAP.
+- Bodies: `blobId` + the session's download URL.
+- Changes: keywords (`$seen`, `$flagged`, `$answered`), moves (`mailboxIds`), deletes,
+  folders (`Mailbox/set`), drafts and Sent copies (upload + `Email/import`).
+- Push: the EventSource stream; a new `Email` state wakes the inbox sync.
+- Adding an account: besides the usual lookup (not for the presets), a JMAP server is looked
+  for at the `_jmap._tcp` SRV record, then `/.well-known/jmap` on the incoming server and on
+  the domain. One that answers with a login challenge or a session is used; "Server settings"
+  has a Protocol choice to switch back to IMAP and SMTP, or to type a JMAP server by hand.
+- Test server: `STALWART_PUBLIC_URL` makes Stalwart's session point at an address the tests
+  reach.
 
-- `Email/set`: keywords (`$seen`, `$flagged`, `$answered`), `mailboxIds` changes (move,
-  archive, junk, trash), destroy.
-- Drafts: `Email/import` of the raw draft into the Drafts mailbox.
-- Sending: `Email/import` + `EmailSubmission/set` with `onSuccessUpdateEmail` (move to Sent,
-  drop `$draft`). No SMTP connection; one login covers everything. The offline outbox and
-  send later keep working, because they sit above the backend.
-- Server search: `Email/query` with a filter built from our search operators (`from:`,
-  `subject:`, `has:attachment`, `before:`…), which map almost one to one.
-- Exit: every action in the app works on a JMAP account. The Stalwart test suite covers them.
+Next:
+
+- **Cheaper syncs:** `Email/changes` with the saved state instead of listing each folder's ids,
+  and one sync for the account instead of one per folder.
+- **Labels:** a JMAP email can be in several mailboxes (`mailboxIds`); show the extra ones as
+  label chips, as for Gmail.
+
+## Stage 3: JMAP sending (small) ✅
+
+- Sending: upload, `Email/import` into Sent (marked read), then `EmailSubmission/set` with the
+  identity for the From address (or for its domain) and the envelope's recipients, Bcc
+  included, in one request. A submission the server refuses deletes the copy again. Without
+  a Sent folder the copy goes to the inbox and is deleted once submitted. No SMTP connection;
+  one login covers everything. The offline outbox and send later work as before: the outbox
+  tests also run with the JMAP server unreachable.
+- A JMAP account needs no SMTP settings.
 
 ## Stage 4: server-side filters with Sieve (medium) 🚧
 
@@ -170,8 +182,8 @@ Also on the roadmap ("a full calendar").
 
 - A `stalwart` Docker service next to GreenMail in CI. A setup script creates the domain and
   users and prints their passwords for the tests.
-- The same test bodies run against `ImapBackend` (GreenMail, Stalwart) and `JmapBackend`
-  (Stalwart), so the two backends cannot drift apart.
+- The same test bodies run over IMAP (GreenMail, Stalwart) and JMAP (Stalwart), so the two
+  backends cannot drift apart. ✅
 - JMAP fixtures (recorded JSON) for unit tests of parsing and change handling, without a server.
 
 ## Order and size
@@ -180,8 +192,8 @@ Also on the roadmap ("a full calendar").
 | --- | --- | --- | --- |
 | 0 Stalwart over IMAP ✅ | small | – | Stalwart users now; a second test server |
 | 1 Backend interface | large | – | Everyone (cleaner sync code); unblocks 2–3 |
-| 2 JMAP read | large | 1 | Stalwart, Fastmail, Cyrus users |
-| 3 JMAP act + send | medium | 2 | Same |
+| 2 JMAP read + act | large | 1 | Stalwart, Fastmail, Cyrus users |
+| 3 JMAP send | small | 2 | Same |
 | 4 Sieve | medium | – (JMAP Sieve needs 2) | Everyone on Sieve servers |
 | 5 CardDAV | medium | – | Most providers |
 | 6 CalDAV | large | – | Most providers |
@@ -192,11 +204,12 @@ much of Stalwart already works.
 
 ## Open questions
 
-- **OAuth:** Stalwart's documentation says mail applications can get a client id from its
-  registration endpoint without any credentials, following the OAuth profile for open public
-  clients (draft-ietf-mailmaint-oauth-public), and that its discovery document advertises it.
-  So Postnova could offer OAuth sign-in to any Stalwart server with no client ID in the build.
-  Not tried yet: the endpoint and the discovery document need checking against the test server.
+- **OAuth:** ✅ answered. Stalwart publishes its OAuth server's metadata (RFC 8414) with an open
+  registration endpoint (RFC 7591), PKCE and a mail scope. When adding an account, Postnova
+  looks for such a server on the JMAP server (or `https://<incoming host>`), signs in on the
+  server's own page by default, and registers itself at the first sign-in; the client ID it
+  gets is kept for refreshing. Tested end to end against Stalwart over JMAP (OAuth over IMAP
+  needs TLS, which the test server lacks).
 - **JMAP for Calendars / Contacts:** use them instead of CalDAV/CardDAV on JMAP accounts once
   they are stable, or stay with DAV for every server? DAV covers far more providers.
 - **POP3:** not planned; IMAP or JMAP is available wherever POP3 is.

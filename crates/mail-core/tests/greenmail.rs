@@ -19,6 +19,9 @@
 //!   cargo test -p mail-core --test greenmail -- --ignored
 //! ```
 //!
+//! With `MAIL_TEST_JMAP_PORT` set (Stalwart: 18080) the account reads mail
+//! over JMAP instead of IMAP, at that port without TLS.
+//!
 //! With `MAIL_TEST_SIEVE_PORT` set (Stalwart: 34190) server-side filters are
 //! tested too, over ManageSieve at that port without TLS.
 //!
@@ -28,7 +31,7 @@
 use std::sync::Arc;
 
 use mail_core::MailService;
-use mail_core::config::{AccountConfig, Security, ServerConfig};
+use mail_core::config::{AccountConfig, Protocol, Security, ServerConfig};
 use mail_core::db::Db;
 use mail_core::models::{
     AccountId, Address, FolderRole, MessageSummary, Outgoing, OutgoingAttachment,
@@ -74,8 +77,13 @@ fn config() -> AccountConfig {
     } else {
         MAILBOX.with(std::cell::Cell::get).into()
     };
+    let jmap = std::env::var("MAIL_TEST_JMAP_PORT").ok();
     AccountConfig {
-        protocol: Default::default(),
+        protocol: if jmap.is_some() {
+            Protocol::Jmap
+        } else {
+            Protocol::Imap
+        },
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
@@ -84,7 +92,10 @@ fn config() -> AccountConfig {
         username,
         imap: ServerConfig {
             host: host.clone(),
-            port: port("MAIL_TEST_IMAP_PORT", "3143"),
+            port: match &jmap {
+                Some(p) => p.parse().expect("MAIL_TEST_JMAP_PORT"),
+                None => port("MAIL_TEST_IMAP_PORT", "3143"),
+            },
             security: Security::None,
         },
         sieve: std::env::var("MAIL_TEST_SIEVE_PORT")
@@ -106,6 +117,10 @@ fn config() -> AccountConfig {
 #[ignore = "needs a GreenMail server"]
 async fn add_send_sync_read_flag() {
     mailbox("add");
+    // Adding the account would find the JMAP server: it answers like one.
+    if config().protocol == Protocol::Jmap {
+        assert!(mail_core::autoconfig::probe_jmap(&config().imap).await);
+    }
     let service = MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
 
     // A wrong password is rejected and nothing is saved.
@@ -421,20 +436,7 @@ async fn outbox_sends_scheduled_mail() {
 #[ignore = "needs a GreenMail server"]
 async fn sending_without_a_server_keeps_the_message() {
     mailbox("offline");
-    let service = MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
-    let account = service
-        .add_account(config(), "secret".into())
-        .await
-        .unwrap();
-    // Point SMTP at a port nobody listens on: "no network".
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut offline = config();
-    offline.smtp.port = closed.local_addr().unwrap().port();
-    drop(closed);
-    service
-        .update_account(account.id, offline, None, account.color)
-        .await
-        .unwrap();
+    let (service, account) = offline_service();
     let subject = unique("offline");
     let queued = service
         .send_or_queue(account.id, to_me(&subject))
@@ -595,6 +597,27 @@ fn uniq(l: &str) -> String {
         N.fetch_add(1, Ordering::Relaxed)
     )
 }
+/// A service with an account whose sending server is down ("no network"):
+/// the SMTP server, or the JMAP server, which sends for JMAP accounts. Saved
+/// straight into the cache, as adding it would check the login.
+fn offline_service() -> (MailService, mail_core::models::Account) {
+    use mail_core::secrets::SecretStore;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let mut offline = config();
+    if offline.protocol == Protocol::Jmap {
+        offline.imap.port = port;
+    } else {
+        offline.smtp.port = port;
+    }
+    let db = Db::in_memory().unwrap();
+    let account = db.insert_account(&offline).unwrap();
+    let secrets = MemoryStore::default();
+    secrets.set(account.id, "secret").unwrap();
+    (MailService::with_db(db, Arc::new(secrets)), account)
+}
+
 async fn new_service() -> (MailService, AccountId) {
     let s = MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
     let a = s.add_account(config(), "secret".into()).await.unwrap();
@@ -731,18 +754,8 @@ async fn changes_by_another_client_are_picked_up() {
 async fn outbox_message_goes_out_once_the_server_is_back() {
     mailbox("online");
     use mail_core::events::Event;
-    let (s, a) = new_service().await;
-    let account = s
-        .accounts()
-        .unwrap()
-        .into_iter()
-        .find(|x| x.id == a)
-        .unwrap();
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut off = config();
-    off.smtp.port = closed.local_addr().unwrap().port();
-    drop(closed);
-    s.update_account(a, off, None, account.color).await.unwrap();
+    let (s, account) = offline_service();
+    let a = account.id;
     let subject = uniq("queued while offline");
     assert!(
         s.send_or_queue(a, to_me_named(&subject, "later"))
@@ -826,14 +839,12 @@ async fn replies_join_the_conversation_and_bulk_read() {
 async fn folders_can_be_deleted_but_not_system_ones() {
     mailbox("folders");
     let cfg = config();
-    let credential = mail_core::imap::Credential::Password("secret".into());
-    let mut session = mail_core::imap::connect(&cfg.imap, &cfg.username, &credential)
+    let credential = mail_core::backend::Credential::Password("secret".into());
+    let mut session = mail_core::backend::Connection::connect(&cfg, &credential)
         .await
         .unwrap();
-    mail_core::imap::create_folder(&mut session, "Receipts")
-        .await
-        .unwrap();
-    let _ = session.logout().await;
+    session.create_folder("Receipts").await.unwrap();
+    session.logout().await;
 
     let (s, a) = new_service().await;
     s.sync_account(a).await.unwrap();
@@ -981,4 +992,80 @@ async fn blocked_senders_are_filtered_on_the_server() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert!(arrived, "unblocked mail reaches the inbox");
+}
+
+/// Browser sign-in with a JMAP server's own OAuth server, which lets the
+/// app register itself (Stalwart): found from the server, registered at
+/// the first sign-in, and the token reads and sends mail. Stalwart's own
+/// sign-in API stands in for the browser.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Stalwart server"]
+async fn sign_in_with_the_servers_own_oauth() {
+    let mut cfg = config();
+    if cfg.protocol != Protocol::Jmap {
+        return; // OAuth over IMAP needs TLS, which the test server lacks.
+    }
+    mailbox("oauth");
+    cfg = config();
+    let origin = mail_core::jmap::origin(&cfg.imap);
+    let provider = mail_core::oauth::discover(&origin)
+        .await
+        .expect("the server publishes a self-registering OAuth server");
+    assert!(provider.client_id.is_empty());
+    cfg.auth = mail_core::config::Auth::Custom(provider);
+
+    let (password_login, origin2) = (me(), origin.clone());
+    let browser = move |url: &str| {
+        // What the user does on the server's sign-in page.
+        let query = url.split_once('?').unwrap().1.to_owned();
+        tokio::spawn(async move {
+            let http = mail_core::http::client().unwrap();
+            let answer = http
+                .post(format!("{origin2}/api/auth"))
+                .header("Content-Type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "type": "authCode",
+                        "accountName": password_login,
+                        "accountSecret": "secret",
+                        "query": query,
+                        "consent": true,
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+            let back = answer["location"].as_str().expect("a redirect").to_owned();
+            // The browser follows the redirect to the app.
+            http.get(back).send().await.unwrap();
+        });
+    };
+    let secrets = Arc::new(MemoryStore::default());
+    let service = MailService::with_db(Db::in_memory().unwrap(), secrets.clone());
+    let account = service.add_oauth_account(cfg, browser).await.unwrap();
+    let mail_core::config::Auth::Custom(saved) = &account.config.auth else {
+        panic!("custom sign-in");
+    };
+    assert!(!saved.client_id.is_empty(), "the client ID is kept");
+    // The kept client ID refreshes the sign-in.
+    use mail_core::secrets::SecretStore;
+    let tokens = mail_core::oauth::Tokens::from_secret(&secrets.get(account.id).unwrap()).unwrap();
+    let fresh = mail_core::oauth::refresh(saved, &tokens).await.unwrap();
+    assert_ne!(fresh.access_token, tokens.access_token);
+
+    let subject = uniq("signed in with OAuth");
+    service
+        .send(account.id, to_me_named(&subject, "x"))
+        .await
+        .unwrap();
+    assert!(
+        find_in_inbox(&service, account.id, &subject)
+            .await
+            .is_some()
+    );
 }

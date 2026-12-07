@@ -355,7 +355,8 @@ pub enum Message {
     Form(add_account::Msg),
     /// Debounce finished for lookup generation `u64`.
     StartLookup(u64),
-    Discovered(u64, mail_core::autoconfig::Discovered),
+    /// Boxed: the settings found are large.
+    Discovered(u64, Box<mail_core::autoconfig::Discovered>),
     SubmitAccount,
     AccountAdded(Result<Account, String>),
     EditAccount(AccountId),

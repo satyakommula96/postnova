@@ -595,7 +595,7 @@ impl App {
                 if let Some(form) = &mut self.form
                     && form.lookup_gen == generation
                 {
-                    form.apply(found);
+                    form.apply(*found);
                 }
             }
             Message::SubmitAccount => return self.on_submit_account(),

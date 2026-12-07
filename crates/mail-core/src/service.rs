@@ -626,7 +626,9 @@ impl MailService {
             }
         }
         let credential = self.credential(account).await?;
-        Connection::connect(&account.config, &credential).await
+        let mut connection = Connection::connect(&account.config, &credential).await?;
+        connection.attach(self.db.clone(), account.id);
+        Ok(connection)
     }
 
     /// The password, or a fresh OAuth access token (refreshed and saved
@@ -650,11 +652,15 @@ impl MailService {
     /// gets the provider's sign-in page URL.
     pub async fn add_oauth_account(
         &self,
-        config: AccountConfig,
+        mut config: AccountConfig,
         open_browser: impl FnOnce(&str) + Send,
     ) -> Result<Account> {
-        let provider = config.auth.provider().map_err(Error::Auth)?;
-        let tokens = crate::oauth::sign_in(&provider, &config.email, open_browser).await?;
+        let mut provider = config.auth.provider().map_err(Error::Auth)?;
+        let tokens = crate::oauth::sign_in(&mut provider, &config.email, open_browser).await?;
+        // A client ID the server just gave is needed for refreshing.
+        if let crate::config::Auth::Custom(saved) = &mut config.auth {
+            saved.client_id = provider.client_id.clone();
+        }
         let credential = Credential::Token(tokens.access_token.clone());
         Connection::connect(&config, &credential)
             .await?
@@ -1921,7 +1927,22 @@ impl MailService {
             recipients = out.to.len() + out.cc.len() + out.bcc.len(),
             "sending message"
         );
-        smtp::send(&account.config, &credential, &message).await?;
+        let sent = self
+            .db
+            .lock()
+            .unwrap()
+            .folder_by_role(account.id, FolderRole::Sent)?;
+        if account.config.protocol == crate::config::Protocol::Jmap {
+            // One request sends it and files the copy in Sent.
+            let mut session = self.session(&account).await?;
+            let result = session
+                .send(&message, sent.as_ref().map(|f| f.path.as_str()))
+                .await;
+            self.release(account.id, session, &result);
+            result?;
+        } else {
+            smtp::send(&account.config, &credential, &message).await?;
+        }
         if let Some(original) = &out.in_reply_to {
             self.mark_answered(account.id, original).await;
         }
@@ -1931,15 +1952,13 @@ impl MailService {
             tracing::warn!("sent, but the draft was not removed: {e}");
         }
 
-        // Gmail files sent mail itself; elsewhere the client must.
-        if account.config.smtp.host.ends_with("gmail.com") {
+        // Gmail files sent mail itself, and so does sending over JMAP;
+        // elsewhere the client must.
+        if account.config.smtp.host.ends_with("gmail.com")
+            || account.config.protocol == crate::config::Protocol::Jmap
+        {
             return Ok(());
         }
-        let sent = self
-            .db
-            .lock()
-            .unwrap()
-            .folder_by_role(account.id, FolderRole::Sent)?;
         if let Some(sent) = sent {
             let result = async {
                 let mut session = self.session(&account).await?;

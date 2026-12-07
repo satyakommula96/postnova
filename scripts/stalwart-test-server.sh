@@ -20,7 +20,7 @@ smtp_port=${SMTP_PORT:-3025}
 http_port=${HTTP_PORT:-18080}
 sieve_port=${SIEVE_PORT:-34190}
 admin=admin:test-admin-password
-users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking sieve)
+users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking oauth sieve)
 
 # Settings live in Stalwart's data store; the config file only names it.
 etc=$(mktemp -d)

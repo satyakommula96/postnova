@@ -77,6 +77,13 @@ jobs:
           MAIL_TEST_FULL_LOGIN: "1"
           MAIL_TEST_SIEVE_PORT: "34190"
         run: cargo test -p mail-core --test greenmail --locked -- --ignored
+      - name: The same tests over JMAP
+        if: success() || failure()
+        env:
+          MAIL_TEST_DOMAIN: example.org
+          MAIL_TEST_FULL_LOGIN: "1"
+          MAIL_TEST_JMAP_PORT: "18080"
+        run: cargo test -p mail-core --test greenmail --locked -- --ignored
       - name: Stalwart's log
         if: failure()
         run: docker logs pn-stalwart

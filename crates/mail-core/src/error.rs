@@ -22,6 +22,8 @@ pub enum Error {
     Auth(String),
     #[error("timed out")]
     Timeout,
+    #[error("JMAP: {0}")]
+    Jmap(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
