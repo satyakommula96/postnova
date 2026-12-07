@@ -10,12 +10,11 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
-use crate::backend::{Connection, Flag};
+use crate::backend::{Change, Connection, Credential, Flag};
 use crate::config::AccountConfig;
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::events::Event;
-use crate::imap;
 
 /// How long deleting a folder may take; Gmail is slow with large labels.
 const DELETE_FOLDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -203,9 +202,7 @@ impl MailService {
             };
             let mut result = Ok(());
             for folder in &folders {
-                match imap::search_and_cache(session.imap(), &self.db, folder, query, PER_FOLDER)
-                    .await
-                {
+                match session.search(&self.db, folder, query, PER_FOLDER).await {
                     Ok(n) => added += n,
                     Err(e) => {
                         tracing::warn!(folder = folder.path, "server search failed: {e}");
@@ -390,9 +387,11 @@ impl MailService {
 
     /// Checks the IMAP login, then saves the account and its password.
     pub async fn add_account(&self, config: AccountConfig, password: String) -> Result<Account> {
-        let credential = imap::Credential::Password(password.clone());
-        let mut session = imap::connect(&config.imap, &config.username, &credential).await?;
-        let _ = session.logout().await;
+        let credential = Credential::Password(password.clone());
+        Connection::connect(&config, &credential)
+            .await?
+            .logout()
+            .await;
 
         let account = self.db.lock().unwrap().insert_account(&config)?;
         tracing::info!(
@@ -429,11 +428,13 @@ impl MailService {
             || password.is_some();
         if login_changed {
             let credential = match &password {
-                Some(p) => imap::Credential::Password(p.clone()),
+                Some(p) => Credential::Password(p.clone()),
                 None => self.credential(&current).await?,
             };
-            let mut session = imap::connect(&config.imap, &config.username, &credential).await?;
-            let _ = session.logout().await;
+            Connection::connect(&config, &credential)
+                .await?
+                .logout()
+                .await;
         }
         if let Some(p) = &password {
             self.secrets.set(id, p)?;
@@ -513,26 +514,24 @@ impl MailService {
             }
         }
         let credential = self.credential(account).await?;
-        imap::connect(&account.config.imap, &account.config.username, &credential)
-            .await
-            .map(Connection::Imap)
+        Connection::connect(&account.config, &credential).await
     }
 
     /// The password, or a fresh OAuth access token (refreshed and saved
     /// when close to expiry).
-    async fn credential(&self, account: &Account) -> Result<imap::Credential> {
+    async fn credential(&self, account: &Account) -> Result<Credential> {
         if !account.config.auth.is_oauth() {
-            return Ok(imap::Credential::Password(self.secrets.get(account.id)?));
+            return Ok(Credential::Password(self.secrets.get(account.id)?));
         }
         let _refreshing = self.refresh_lock.lock().await;
         let tokens = crate::oauth::Tokens::from_secret(&self.secrets.get(account.id)?)?;
         if !tokens.needs_refresh() {
-            return Ok(imap::Credential::Token(tokens.access_token));
+            return Ok(Credential::Token(tokens.access_token));
         }
         let provider = account.config.auth.provider().map_err(Error::Auth)?;
         let fresh = crate::oauth::refresh(&provider, &tokens).await?;
         self.secrets.set(account.id, &fresh.to_secret())?;
-        Ok(imap::Credential::Token(fresh.access_token))
+        Ok(Credential::Token(fresh.access_token))
     }
 
     /// Adds an account that signs in through the browser. `open_browser`
@@ -544,9 +543,11 @@ impl MailService {
     ) -> Result<Account> {
         let provider = config.auth.provider().map_err(Error::Auth)?;
         let tokens = crate::oauth::sign_in(&provider, &config.email, open_browser).await?;
-        let credential = imap::Credential::Token(tokens.access_token.clone());
-        let mut session = imap::connect(&config.imap, &config.username, &credential).await?;
-        let _ = session.logout().await;
+        let credential = Credential::Token(tokens.access_token.clone());
+        Connection::connect(&config, &credential)
+            .await?
+            .logout()
+            .await;
 
         let account = self.db.lock().unwrap().insert_account(&config)?;
         tracing::info!(
@@ -1064,18 +1065,13 @@ impl MailService {
             .await;
             return Err(Error::NotFound("inbox"));
         };
-        // A dedicated connection: an IDLE session cannot do other work. It
-        // is silent while waiting, so its commands are timed one by one.
+        // A dedicated connection: one waiting for changes cannot do other
+        // work. It is silent while waiting, so its commands are timed one by
+        // one.
         let credential = self.credential(&account).await?;
-        let mut session = imap::connect_with(
-            &account.config.imap,
-            &account.config.username,
-            &credential,
-            None,
-        )
-        .await?;
+        let mut session = Connection::connect_with(&account.config, &credential, None).await?;
 
-        if !within(COMMAND_TIMEOUT, imap::has_capability(&mut session, "IDLE")).await? {
+        if !within(COMMAND_TIMEOUT, session.supports_push()).await? {
             tracing::info!(
                 account = id,
                 every_s = POLL_INTERVAL.as_secs(),
@@ -1088,7 +1084,7 @@ impl MailService {
             }
         }
 
-        within(COMMAND_TIMEOUT, session.select(&inbox.path)).await?;
+        within(COMMAND_TIMEOUT, session.watch(&inbox.path)).await?;
         tracing::info!(account = id, "watching inbox with IDLE");
         // IDLE reports only changes from now on: catch up on mail that came
         // while this connection was being set up (at start, after a dropped
@@ -1097,29 +1093,19 @@ impl MailService {
             tracing::warn!(account = id, "inbox catch-up before IDLE failed: {e}");
         }
         loop {
-            let mut idle = session.idle();
-            within(COMMAND_TIMEOUT, idle.init()).await?;
-            let response = {
-                let (wait, _stop) = idle.wait_with_timeout(IDLE_REFRESH);
-                wait.await?
-            };
-            session = within(COMMAND_TIMEOUT, idle.done()).await?;
-            imap::drain(&mut session);
-            match response {
-                async_imap::extensions::idle::IdleResponse::NewData(_) => {
+            let change;
+            (session, change) = session
+                .wait_for_change(IDLE_REFRESH, COMMAND_TIMEOUT)
+                .await?;
+            match change {
+                Change::Changed => {
                     tracing::debug!(account = id, "IDLE: inbox changed");
                     tokio::time::sleep(IDLE_DEBOUNCE).await;
                     if let Err(e) = self.sync_inbox(id).await {
                         tracing::warn!(account = id, "inbox sync after IDLE failed: {e}");
                     }
                 }
-                async_imap::extensions::idle::IdleResponse::Timeout => {
-                    tracing::debug!(account = id, "IDLE refresh");
-                }
-                async_imap::extensions::idle::IdleResponse::ManualInterrupt => {
-                    // The stream ended: the server closed the connection.
-                    return Err(Error::Io(std::io::ErrorKind::ConnectionAborted.into()));
-                }
+                Change::Quiet => tracing::debug!(account = id, "IDLE refresh"),
             }
         }
     }
@@ -1495,15 +1481,11 @@ impl MailService {
         // can take minutes: a session of its own, with a long silence limit.
         let credential = self.credential(&account).await?;
         let deleted = async {
-            let mut session = imap::connect_with(
-                &account.config.imap,
-                &account.config.username,
-                &credential,
-                Some(DELETE_FOLDER_TIMEOUT),
-            )
-            .await?;
-            imap::delete_folder(&mut session, &folder.path).await?;
-            let _ = session.logout().await;
+            let mut session =
+                Connection::connect_with(&account.config, &credential, Some(DELETE_FOLDER_TIMEOUT))
+                    .await?;
+            session.delete_folder(&folder.path).await?;
+            session.logout().await;
             Ok::<_, Error>(())
         }
         .await;
@@ -1767,15 +1749,11 @@ impl MailService {
         let message = smtp::build_draft(&account.config, out, draft_id)?;
         let mut session = self.session(&account).await?;
         let result = async {
-            imap::delete_by_message_id(session.imap(), &drafts.path, draft_id).await?;
-            imap::append_flagged(
-                session.imap(),
-                &drafts.path,
-                "(\\Draft \\Seen)",
-                &message.formatted(),
-            )
-            .await?;
-            imap::sync_folder(session.imap(), &self.db, &drafts, false).await
+            session.delete_by_message_id(&drafts.path, draft_id).await?;
+            session
+                .save_draft(&drafts.path, &message.formatted())
+                .await?;
+            session.sync_folder(&self.db, &drafts, false).await
         }
         .await;
         self.release(account.id, session, &result);
@@ -1798,8 +1776,8 @@ impl MailService {
         };
         let mut session = self.session(&account).await?;
         let result = async {
-            imap::delete_by_message_id(session.imap(), &drafts.path, draft_id).await?;
-            imap::sync_folder(session.imap(), &self.db, &drafts, false).await
+            session.delete_by_message_id(&drafts.path, draft_id).await?;
+            session.sync_folder(&self.db, &drafts, false).await
         }
         .await;
         self.release(account.id, session, &result);
