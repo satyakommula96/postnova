@@ -377,6 +377,7 @@ impl App {
                 logos: self.settings.sender_logos.then_some(&self.logos),
                 window: self.core.main_window_id(),
                 snoozed_view: self.active == Mailbox::Snoozed,
+                folders: &self.folders,
             },
         ));
         // While searching: look on the server for mail not downloaded yet.
@@ -472,6 +473,7 @@ impl App {
                 collapsed: &self.collapsed,
                 filter: &self.folder_filter,
                 account_menu: self.account_menu,
+                folder_menu: self.folder_menu,
                 width: self.settings.sidebar_width,
                 queued: self.queued.len(),
             })

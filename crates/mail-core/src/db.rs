@@ -139,6 +139,11 @@ CREATE TABLE snoozed (
     notified   INTEGER NOT NULL DEFAULT 0
 );
 "#,
+    r#"
+-- A colour the user picked for a folder or label (0xRRGGBB), kept on this
+-- computer only: IMAP has nowhere to store it.
+ALTER TABLE folders ADD COLUMN color INTEGER;
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
@@ -455,7 +460,8 @@ impl Db {
     pub fn folders(&self, account_id: AccountId) -> Result<Vec<Folder>> {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, f.account_id, f.path, f.name, f.role,
-                    (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.unread)
+                    (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.unread),
+                    f.color
              FROM folders f WHERE f.account_id = ?1",
         )?;
         let mut folders: Vec<Folder> = stmt
@@ -473,13 +479,28 @@ impl Db {
         self.conn
             .query_row(
                 "SELECT f.id, f.account_id, f.path, f.name, f.role,
-                        (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.unread)
+                        (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.unread),
+                        f.color
                  FROM folders f WHERE f.id = ?1",
                 [id],
                 folder_from_row,
             )
             .optional()?
             .ok_or(Error::NotFound("folder"))
+    }
+
+    /// Sets or clears (`None`) the colour of a folder or label.
+    pub fn set_folder_color(&self, id: FolderId, color: Option<[u8; 3]>) -> Result<()> {
+        let value =
+            color.map(|[r, g, b]| (i64::from(r) << 16) | (i64::from(g) << 8) | i64::from(b));
+        let changed = self.conn.execute(
+            "UPDATE folders SET color = ?2 WHERE id = ?1",
+            params![id, value],
+        )?;
+        if changed == 0 {
+            return Err(Error::NotFound("folder"));
+        }
+        Ok(())
     }
 
     pub fn folder_by_role(
@@ -1263,6 +1284,10 @@ fn folder_from_row(r: &Row<'_>) -> rusqlite::Result<Folder> {
         name: r.get(3)?,
         role: role.as_deref().and_then(FolderRole::parse),
         unread: r.get(5)?,
+        color: r.get::<_, Option<i64>>(6)?.map(|c| {
+            let [_, _, _, _, _, r, g, b] = c.to_be_bytes();
+            [r, g, b]
+        }),
     })
 }
 
@@ -1513,6 +1538,24 @@ mod tests {
         let folders = db.folders(account.id).unwrap();
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].id, inbox, "existing folder keeps its id");
+    }
+
+    #[test]
+    fn folder_colour_is_kept_across_syncs() {
+        let (mut db, account, inbox) = setup();
+        assert_eq!(db.folder(inbox).unwrap().color, None);
+        db.set_folder_color(inbox, Some([0x12, 0xab, 0xef]))
+            .unwrap();
+        assert_eq!(db.folder(inbox).unwrap().color, Some([0x12, 0xab, 0xef]));
+        // The next folder sync updates names and roles, not colours.
+        db.replace_folders(
+            account.id,
+            &[("INBOX".into(), "Inbox".into(), Some(FolderRole::Inbox))],
+        )
+        .unwrap();
+        assert_eq!(db.folder(inbox).unwrap().color, Some([0x12, 0xab, 0xef]));
+        db.set_folder_color(inbox, None).unwrap();
+        assert_eq!(db.folder(inbox).unwrap().color, None);
     }
 
     #[test]

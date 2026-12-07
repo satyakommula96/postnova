@@ -35,6 +35,8 @@ pub struct SidebarData<'a> {
     pub collapsed: &'a HashSet<AccountId>,
     pub filter: &'a str,
     pub account_menu: Option<AccountId>,
+    /// The folder whose menu (colours, Delete) is open.
+    pub folder_menu: Option<FolderId>,
     /// Current sidebar width, to shorten long names to fit.
     pub width: f32,
     /// Messages waiting in the outbox.
@@ -146,21 +148,32 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
             }
             let row = folder_row(
                 role_icon(folder.role),
-                role_color(folder.role),
+                folder
+                    .color
+                    .map(|[r, g, b]| Color::from_rgb8(r, g, b))
+                    .or_else(|| role_color(folder.role)),
                 label,
                 folder.unread,
                 d.active == Mailbox::Folder(folder.id),
                 Mailbox::Folder(folder.id),
                 1,
             );
-            // Your own folders and labels can be deleted with a right click.
+            // Your own folders and labels have a menu on right click: a
+            // colour, or Delete.
             list = list.push(if folder.role.is_none() {
                 cosmic::iced::widget::mouse_area(row)
-                    .on_right_press(Message::AskDeleteFolder(folder.id))
+                    .on_right_press(Message::ToggleFolderMenu(folder.id))
                     .into()
             } else {
                 row
             });
+            if folder.role.is_none() && d.folder_menu == Some(folder.id) {
+                list = list.push(color_picker(folder)).push(menu_row(
+                    "user-trash-symbolic",
+                    fl!("delete-folder"),
+                    Message::AskDeleteFolder(folder.id),
+                ));
+            }
             // With one account there is no combined section; keep Starred handy.
             if single && folder.role == Some(FolderRole::Inbox) && matches(&fl!("starred")) {
                 list = list.push(starred_row(&d, 1));
@@ -459,6 +472,84 @@ fn role_color(role: Option<FolderRole>) -> Option<Color> {
         Some(FolderRole::Trash) => rgb(0xe0, 0x1b, 0x24),
         None => None,
     }
+}
+
+/// Colours offered for folders and labels.
+pub const FOLDER_COLORS: [[u8; 3]; 8] = [
+    [0xe0, 0x1b, 0x24],
+    [0xe6, 0x61, 0x00],
+    [0xd4, 0xa0, 0x0b],
+    [0x2e, 0xa0, 0x4c],
+    [0x00, 0x8f, 0x9b],
+    [0x35, 0x84, 0xe4],
+    [0x91, 0x41, 0xac],
+    [0xc0, 0x46, 0x8c],
+];
+
+/// A row of colour dots under a folder, and one to go back to no colour.
+fn color_picker<'a>(folder: &Folder) -> Element<'a, Message> {
+    let spacing = cosmic::theme::spacing();
+    let id = folder.id;
+    let current = folder.color;
+    let dot = |color: Option<[u8; 3]>| -> Element<'a, Message> {
+        let selected = current == color;
+        let inner = widget::container(widget::space::horizontal())
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0))
+            .class(cosmic::theme::Container::custom(move |theme| {
+                let cosmic = theme.cosmic();
+                let on: Color = cosmic.on_bg_color().into();
+                cosmic::iced::widget::container::Style {
+                    background: color.map(|[r, g, b]| Color::from_rgb8(r, g, b).into()),
+                    border: cosmic::iced::Border {
+                        radius: 8.0.into(),
+                        // "No colour" is an empty ring.
+                        width: if selected {
+                            2.5
+                        } else if color.is_none() {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        color: if color.is_none() && !selected {
+                            Color { a: 0.5, ..on }
+                        } else {
+                            on
+                        },
+                    },
+                    ..Default::default()
+                }
+            }));
+        let button = widget::button::custom(inner)
+            .padding(2)
+            .class(cosmic::theme::Button::Text)
+            .on_press(Message::SetFolderColor(id, color));
+        if color.is_none() {
+            widget::tooltip(
+                button,
+                widget::text::caption(fl!("no-color")),
+                widget::tooltip::Position::Bottom,
+            )
+            .into()
+        } else {
+            button.into()
+        }
+    };
+    let mut row = widget::row::with_capacity(FOLDER_COLORS.len() + 1)
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .push(dot(None));
+    for color in FOLDER_COLORS {
+        row = row.push(dot(Some(color)));
+    }
+    widget::container(row)
+        .padding([
+            spacing.space_xxxs,
+            spacing.space_xs,
+            spacing.space_xxxs,
+            spacing.space_l,
+        ])
+        .into()
 }
 
 /// A compact menu entry under an account.

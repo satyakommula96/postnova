@@ -53,6 +53,7 @@ impl cosmic::Application for App {
             collapsed: HashSet::new(),
             folder_filter: String::new(),
             account_menu: None,
+            folder_menu: None,
             selecting: false,
             show_sidebar: true,
             renderer: mail_render::Renderer::new(),

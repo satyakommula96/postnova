@@ -209,6 +209,23 @@ impl App {
         Task::none()
     }
 
+    pub(super) fn on_set_folder_color(
+        &mut self,
+        id: mail_core::models::FolderId,
+        color: Option<[u8; 3]>,
+    ) -> Task<Message> {
+        self.folder_menu = None;
+        let Ok(service) = &self.service else {
+            return Task::none();
+        };
+        if let Err(e) = service.set_folder_color(id, color) {
+            tracing::warn!(folder = id, "could not set folder colour: {e}");
+            self.notice = Some(e.to_string());
+        }
+        self.reload();
+        Task::none()
+    }
+
     pub(super) fn on_remove_account(&mut self, id: AccountId) -> Task<Message> {
         self.confirm_remove = None;
         if let Ok(service) = &self.service {

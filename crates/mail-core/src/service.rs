@@ -462,6 +462,16 @@ impl MailService {
         Ok(())
     }
 
+    /// Sets or clears (`None`) a folder's or label's colour.
+    pub fn set_folder_color(&self, id: FolderId, color: Option<[u8; 3]>) -> Result<()> {
+        let db = self.db.lock().unwrap();
+        db.set_folder_color(id, color)?;
+        let account = db.folder(id)?.account_id;
+        drop(db);
+        self.emit(Event::MailboxChanged(account));
+        Ok(())
+    }
+
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.unwatch(id);
         self.pool.lock().unwrap().remove(&id);
