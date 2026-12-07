@@ -1393,6 +1393,19 @@ fn invite_card<'a>(id: MessageId, invite: &'a Invite, ctx: Html<'a>) -> Element<
         }
         Method::Cancel => {
             details = details.push(widget::text::body(fl!("invite-cancelled")));
+            // `None` while removing, `Some` once done.
+            match ctx.invite_answers.get(&id) {
+                Some(Some(_)) => {}
+                answer => {
+                    details = details.push(
+                        widget::button::standard(fl!("invite-remove"))
+                            .leading_icon(icon::from_name("x-office-calendar-symbolic"))
+                            .on_press_maybe(
+                                answer.is_none().then_some(Message::RemoveCancelled(id)),
+                            ),
+                    );
+                }
+            }
         }
         Method::Reply => {
             if let Some(a) = invite.attendees.first() {

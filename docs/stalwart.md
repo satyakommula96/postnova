@@ -175,11 +175,17 @@ Done (`mail-core/src/caldav.rs`, on the WebDAV layer of stage 5):
   changed, and the toast says when it was.
 - Tested against Stalwart in CI: accepted, then declined.
 
+- A cancellation (METHOD:CANCEL) offers "Remove from calendar". Only a cancellation from the
+  meeting's own organizer (as the calendar has it) removes it, so a forged one cannot.
+- A read-only agenda (Agenda in the sidebar, for accounts that may have calendars): the coming
+  week, day by day, from every account. It asks the calendars each time it opens with a
+  `calendar-query` time range and lets the server expand recurring events (RFC 4791 9.6.5),
+  rather than keeping a copy in sync with `sync-collection` and expanding RRULEs here.
+  Cancelled occurrences are left out.
+
 Next:
 
-- A cancellation (METHOD:CANCEL) takes the meeting out of the calendar when opened.
-- Then a read-only agenda view (today / this week) in the app, synced with
-  `sync-collection`.
+- Keep the agenda's events on disk so it works offline, if that turns out to matter.
 - A full editable calendar is a product of its own; decide then whether it belongs in a mail
   client or in a separate COSMIC app that shares the same account and code.
 

@@ -1817,6 +1817,96 @@ impl MailService {
         }
     }
 
+    /// The account's calendars over CalDAV, signed in; `None` when its
+    /// provider has none Postnova can use.
+    async fn calendars(
+        &self,
+        account: &Account,
+    ) -> Result<Option<(crate::dav::Dav, Vec<url::Url>)>> {
+        let config = &account.config;
+        let Some(start) = crate::dav::account_start(config, crate::dav::Service::CalDav) else {
+            return Ok(None);
+        };
+        let start = start?;
+        let credential = self.credential(account).await?;
+        let dav = crate::dav::Dav::new(&config.username, &credential)?;
+        let calendars = crate::caldav::calendars(&dav, &start).await?;
+        Ok(Some((dav, calendars)))
+    }
+
+    /// The events between `from` and `to` in every account's calendars,
+    /// earliest first. Accounts whose calendars cannot be reached are
+    /// left out; `Err` only when none could be read.
+    pub async fn agenda(
+        &self,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<crate::caldav::AgendaItem>> {
+        let mut items = Vec::new();
+        let mut read = 0;
+        let mut last_error = None;
+        for account in self.accounts()? {
+            let found = async {
+                let Some((dav, calendars)) = self.calendars(&account).await? else {
+                    return Ok(None);
+                };
+                crate::caldav::events_between(&dav, account.id, &calendars, from, to)
+                    .await
+                    .map(Some)
+            };
+            match found.await {
+                Ok(Some(found)) => {
+                    read += 1;
+                    items.extend(found);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::info!(account = account.id, "no calendar: {e}");
+                    last_error = Some(e);
+                }
+            }
+        }
+        if read == 0
+            && let Some(e) = last_error
+        {
+            return Err(e);
+        }
+        items.sort_by_key(|i| (i.span().0, i.summary.clone()));
+        Ok(items)
+    }
+
+    /// Takes a cancelled meeting (the cancellation in message `id`) out of
+    /// the account's calendar. Only a cancellation from the meeting's own
+    /// organizer does. `true` when it was there and is gone.
+    pub async fn remove_cancelled_meeting(&self, id: MessageId) -> Result<bool> {
+        let body = self
+            .cached_body(id)?
+            .ok_or(Error::NotFound("downloaded message"))?;
+        let invite = body.invite.ok_or(Error::NotFound("invitation"))?;
+        if invite.method != crate::calendar::Method::Cancel {
+            return Err(Error::Message("this meeting was not cancelled".into()));
+        }
+        let (account, _, _) = self.locate(id)?;
+        let Some((dav, calendars)) = self.calendars(&account).await? else {
+            return Ok(false);
+        };
+        let Some(stored) = crate::caldav::find_event(&dav, &calendars, &invite.uid).await? else {
+            return Ok(false);
+        };
+        let organizer = |i: &crate::calendar::Invite| {
+            i.organizer.as_ref().map(|o| o.email.to_ascii_lowercase())
+        };
+        let theirs = crate::calendar::Invite::parse(&stored.data);
+        if theirs.as_ref().and_then(organizer) != organizer(&invite) {
+            return Err(Error::Message(
+                "the cancellation is not from the meeting's organizer".into(),
+            ));
+        }
+        crate::caldav::delete(&dav, &stored).await?;
+        tracing::info!("cancelled meeting taken out of the calendar");
+        Ok(true)
+    }
+
     /// Puts an answered meeting into the account's calendar (CalDAV), with
     /// the answer, or takes it out when declined. `true` when the calendar
     /// changed.
@@ -1827,14 +1917,9 @@ impl MailService {
         me: &[String],
         status: crate::calendar::PartStat,
     ) -> Result<bool> {
-        let config = &account.config;
-        let Some(start) = crate::dav::account_start(config, crate::dav::Service::CalDav) else {
+        let Some((dav, calendars)) = self.calendars(account).await? else {
             return Ok(false);
         };
-        let start = start?;
-        let credential = self.credential(account).await?;
-        let dav = crate::dav::Dav::new(&config.username, &credential)?;
-        let calendars = crate::caldav::calendars(&dav, &start).await?;
         if status == crate::calendar::PartStat::Declined {
             return crate::caldav::remove_event(&dav, &calendars, &invite.uid).await;
         }

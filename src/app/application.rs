@@ -143,7 +143,8 @@ impl cosmic::Application for App {
             composer_window: None,
             composer_docked: false,
             composer_popped: false,
-            outbox_open: false,
+            drawer: None,
+            agenda: None,
             ahead: None,
             notified: VecDeque::new(),
         };
@@ -481,14 +482,17 @@ impl cosmic::Application for App {
         if !self.core.window.show_context {
             return None;
         }
-        // Only the outbox: settings and the account form are dialogs.
-        if self.outbox_open {
-            return Some(
+        // Settings and the account form are dialogs.
+        match self.drawer? {
+            Drawer::Outbox => Some(
                 context_drawer::context_drawer(self.outbox_view(), Message::CloseDrawer)
                     .title(fl!("outbox")),
-            );
+            ),
+            Drawer::Agenda => Some(
+                context_drawer::context_drawer(self.agenda_view(), Message::CloseDrawer)
+                    .title(fl!("agenda")),
+            ),
         }
-        None
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -513,7 +517,7 @@ impl cosmic::Application for App {
         } else if self.move_menu {
             self.move_menu = false;
         } else if self.core.window.show_context {
-            self.outbox_open = false;
+            self.drawer = None;
             self.core.window.show_context = false;
         } else if self.composer.as_ref().is_some_and(Composer::is_blank) {
             self.composer = None;

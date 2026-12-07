@@ -476,6 +476,10 @@ impl App {
                 folder_menu: self.folder_menu,
                 width: self.settings.sidebar_width,
                 queued: self.queued.len(),
+                agenda: self.accounts.iter().any(|a| {
+                    mail_core::dav::account_start(&a.config, mail_core::dav::Service::CalDav)
+                        .is_some()
+                }),
             })
         };
 

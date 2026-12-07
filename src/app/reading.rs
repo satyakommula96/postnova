@@ -639,6 +639,48 @@ impl App {
         Task::none()
     }
 
+    pub(super) fn on_remove_cancelled(&mut self, id: MessageId) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        self.invite_answers.insert(id, None);
+        cosmic::task::future(async move {
+            let result = service
+                .remove_cancelled_meeting(id)
+                .await
+                .map_err(|e| e.to_string());
+            Message::CancelledRemoved(id, result)
+        })
+    }
+
+    pub(super) fn on_cancelled_removed(
+        &mut self,
+        id: MessageId,
+        result: Result<bool, String>,
+    ) -> Task<Message> {
+        match result {
+            Ok(removed) => {
+                self.invite_answers
+                    .insert(id, Some(mail_core::calendar::PartStat::Declined));
+                let text = if removed {
+                    fl!("invite-removed")
+                } else {
+                    fl!("invite-not-in-calendar")
+                };
+                return self
+                    .toasts
+                    .push(widget::toaster::Toast::new(text))
+                    .map(cosmic::Action::App);
+            }
+            Err(e) => {
+                tracing::warn!("removing a cancelled meeting failed: {e}");
+                self.invite_answers.remove(&id);
+                self.notice = Some(e);
+            }
+        }
+        Task::none()
+    }
+
     pub(super) fn on_unlocked(
         &mut self,
         id: MessageId,
