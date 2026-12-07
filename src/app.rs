@@ -374,6 +374,10 @@ pub enum Message {
     AskRemoveAccount(AccountId),
     /// Ask before deleting a folder (a label, on Gmail), then delete it.
     AskDeleteFolder(mail_core::models::FolderId),
+    /// Opens or closes the menu under one of the user's folders.
+    ToggleFolderMenu(mail_core::models::FolderId),
+    /// Sets or clears a folder's (or label's) colour.
+    SetFolderColor(mail_core::models::FolderId, Option<[u8; 3]>),
     DeleteFolder(mail_core::models::FolderId),
     FolderDeleted(String, Result<(), String>),
     RemoveAccount(AccountId),
@@ -571,6 +575,8 @@ pub struct App {
     collapsed: HashSet<AccountId>,
     folder_filter: String,
     account_menu: Option<AccountId>,
+    /// The folder whose menu (colours, Delete) is open in the sidebar.
+    folder_menu: Option<FolderId>,
     /// Selection mode in the message list (checkboxes; clicks pick).
     selecting: bool,
     show_sidebar: bool,

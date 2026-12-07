@@ -31,6 +31,9 @@ pub struct ListStyle<'a> {
     pub window: Option<cosmic::iced::window::Id>,
     /// The Snoozed view: menus offer Unsnooze instead of Snooze.
     pub snoozed_view: bool,
+    /// Every account's folders, for the colours picked for labels.
+    pub folders:
+        &'a std::collections::HashMap<mail_core::models::AccountId, Vec<mail_core::models::Folder>>,
 }
 
 /// Downloaded sender logos, by organisation domain.
@@ -61,6 +64,7 @@ pub fn view<'a>(
         logos,
         window,
         snoozed_view,
+        folders,
     } = style;
     let spacing = cosmic::theme::spacing();
 
@@ -85,12 +89,22 @@ pub fn view<'a>(
             .map(|a| (a.title(), a.color));
         let highlighted = selected == Some(m.id) || picked.contains(&m.id);
         let check = selecting.then(|| picked.contains(&m.id));
-        let labels: Vec<&str> = m
+        let labels: Vec<Label<'_>> = m
             .labels
             .iter()
             .map(String::as_str)
             .filter(|l| Some(*l) != folder_label)
             .take(MAX_LABELS)
+            .map(|name| {
+                // A colour the user picked for the label's folder.
+                let color = folders
+                    .get(&m.account_id)
+                    .into_iter()
+                    .flatten()
+                    .find(|f| f.path == name)
+                    .and_then(|f| f.color);
+                (name, color)
+            })
             .collect();
         let face = match check {
             Some(checked) => picker(m.id, checked, if compact { 24.0 } else { AVATAR }),
@@ -229,7 +243,7 @@ fn card<'a>(
     account: Option<(&'a str, [u8; 3])>,
     width: f32,
     face: Element<'a, Message>,
-    labels: Vec<&str>,
+    labels: Vec<Label<'_>>,
 ) -> Element<'a, Message> {
     // Text room beside the avatar, minus card and list padding.
     let room = (width - AVATAR - 64.0).max(80.0);
@@ -322,7 +336,7 @@ fn compact_row<'a>(
     selected: bool,
     account: Option<(&'a str, [u8; 3])>,
     face: Element<'a, Message>,
-    labels: Vec<&str>,
+    labels: Vec<Label<'_>>,
 ) -> Element<'a, Message> {
     let spacing = cosmic::theme::spacing();
     let strong = |t: String| {
@@ -510,12 +524,16 @@ fn account_tag<'a>(name: &'a str, [r, g, b]: [u8; 3]) -> Element<'a, Message> {
         .into()
 }
 
-/// A Gmail label as a small tinted pill, coloured by its name.
-fn label_chip<'a>(label: &str) -> Element<'a, Message> {
+/// A label's name and the colour picked for it, if any.
+type Label<'a> = (&'a str, Option<[u8; 3]>);
+
+/// A Gmail label as a small tinted pill, in the colour picked for it or
+/// one chosen from its name.
+fn label_chip<'a>((label, picked): Label<'_>) -> Element<'a, Message> {
     let hue = label
         .bytes()
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    let [r, g, b] = LABEL_COLORS[hue as usize % LABEL_COLORS.len()];
+    let [r, g, b] = picked.unwrap_or(LABEL_COLORS[hue as usize % LABEL_COLORS.len()]);
     let color = Color::from_rgb8(r, g, b);
     // Nested labels ("Clients/Acme") show their last part.
     let name = label.rsplit('/').next().unwrap_or(label);

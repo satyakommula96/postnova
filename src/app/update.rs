@@ -650,7 +650,14 @@ impl App {
             }
             Message::OpenLink(url) => return self.on_open_link(url),
             Message::AskRemoveAccount(id) => self.confirm_remove = Some(id),
-            Message::AskDeleteFolder(id) => self.confirm_delete_folder = Some(id),
+            Message::AskDeleteFolder(id) => {
+                self.folder_menu = None;
+                self.confirm_delete_folder = Some(id);
+            }
+            Message::ToggleFolderMenu(id) => {
+                self.folder_menu = (self.folder_menu != Some(id)).then_some(id);
+            }
+            Message::SetFolderColor(id, color) => return self.on_set_folder_color(id, color),
             Message::DeleteFolder(id) => return self.on_delete_folder(id),
             Message::FolderDeleted(name, result) => return self.on_folder_deleted(name, result),
             Message::CloseSettings => self.settings_open = false,

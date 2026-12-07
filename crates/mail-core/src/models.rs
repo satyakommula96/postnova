@@ -87,6 +87,9 @@ pub struct Folder {
     pub name: String,
     pub role: Option<FolderRole>,
     pub unread: u32,
+    /// A colour picked by the user; kept on this computer only.
+    #[serde(default)]
+    pub color: Option<[u8; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
