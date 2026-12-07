@@ -16,6 +16,161 @@ pub(super) fn bundled_icon(svg: &'static [u8]) -> widget::icon::Handle {
     handle
 }
 
+/// Shown until the first account is added: what Postnova is, what it does
+/// well, and the one button that matters.
+fn welcome_view<'a>() -> Element<'a, Message> {
+    let spacing = cosmic::theme::spacing();
+    let logo = widget::icon(widget::icon::from_svg_bytes(include_bytes!(
+        "../../resources/icons/hicolor/scalable/apps/io.github.satyakommula96.Postnova.svg"
+    )))
+    .size(128);
+    // The logo over a soft glow and a faint orbit in the accent colour.
+    let hero = cosmic::iced::widget::stack![
+        widget::icon(widget::icon::from_svg_bytes(welcome_backdrop()))
+            .width(Length::Fixed(BACKDROP_SIZE.0))
+            .height(Length::Fixed(BACKDROP_SIZE.1)),
+        widget::container(logo).center(Length::Fill),
+    ]
+    .width(Length::Fixed(BACKDROP_SIZE.0))
+    .height(Length::Fixed(BACKDROP_SIZE.1));
+
+    let feature = |icon: &'static str, title: String, body: String| {
+        widget::row::with_capacity(2)
+            .spacing(spacing.space_s)
+            .align_y(Alignment::Center)
+            .push(feature_icon(icon))
+            .push(
+                widget::column::with_capacity(2)
+                    .spacing(2)
+                    .width(Length::Fill)
+                    .push(widget::text::heading(title))
+                    .push(widget::text::caption(body)),
+            )
+    };
+    let features = widget::container(
+        widget::column::with_capacity(3)
+            .spacing(spacing.space_m)
+            .push(feature(
+                "mail-send-receive-symbolic",
+                fl!("welcome-push"),
+                fl!("welcome-push-body"),
+            ))
+            .push(feature(
+                "security-high-symbolic",
+                fl!("welcome-private"),
+                fl!("welcome-private-body"),
+            ))
+            .push(feature(
+                "mail-folder-inbox-symbolic",
+                fl!("welcome-together"),
+                fl!("welcome-together-body"),
+            )),
+    )
+    .padding(spacing.space_m)
+    .width(Length::Fill)
+    .class(cosmic::theme::Container::Card);
+
+    let add = widget::button::suggested(fl!("add-account"))
+        .leading_icon(widget::icon::from_name("list-add-symbolic"))
+        .on_press(Message::OpenAddAccount);
+
+    let content = widget::column::with_capacity(6)
+        .spacing(spacing.space_s)
+        .align_x(Alignment::Center)
+        .max_width(440.0)
+        .push(hero)
+        .push(widget::text::title1(fl!("welcome")))
+        .push(
+            widget::text::body(fl!("welcome-body"))
+                .align_x(cosmic::iced::alignment::Horizontal::Center),
+        )
+        .push(widget::space::vertical().height(Length::Fixed(f32::from(spacing.space_s))))
+        .push(features)
+        .push(widget::space::vertical().height(Length::Fixed(f32::from(spacing.space_s))))
+        .push(add)
+        .push(
+            widget::text::caption(fl!("welcome-providers"))
+                .align_x(cosmic::iced::alignment::Horizontal::Center),
+        );
+    // Centred when it fits; scrolls in a short window instead of cutting
+    // off the button.
+    widget::container(
+        widget::scrollable(
+            widget::container(content)
+                .center_x(Length::Fill)
+                .padding(spacing.space_l),
+        )
+        .width(Length::Fill),
+    )
+    .center_y(Length::Fill)
+    .into()
+}
+
+/// Width and height of the art behind the welcome screen's logo.
+const BACKDROP_SIZE: (f32, f32) = (360.0, 176.0);
+
+/// A glow, an orbit with a small planet and a few stars, in the theme's
+/// accent colour, echoing the logo. Drawn behind the logo, so it follows the
+/// accent colour and reads on light and dark themes.
+fn welcome_backdrop() -> Vec<u8> {
+    let accent = cosmic::theme::active().cosmic().accent_color();
+    let [r, g, b] = [accent.red, accent.green, accent.blue].map(|c| (c * 255.0).round() as u8);
+    let c = format!("#{r:02X}{g:02X}{b:02X}");
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="360" height="176" viewBox="0 12 360 176">
+  <defs>
+    <radialGradient id="glow" cx="180" cy="100" r="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="{c}" stop-opacity="0.6"/>
+      <stop offset="0.6" stop-color="{c}" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="{c}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="180" cy="100" r="96" fill="url(#glow)"/>
+  <g transform="rotate(-14 180 100)" fill="none" stroke="{c}" stroke-linecap="round">
+    <ellipse cx="180" cy="100" rx="160" ry="48" stroke-opacity="0.65" stroke-width="2.5"/>
+    <ellipse cx="180" cy="100" rx="128" ry="36" stroke-opacity="0.35" stroke-width="1.5" stroke-dasharray="2 7"/>
+  </g>
+  <circle cx="318" cy="76" r="7" fill="{c}"/>
+  <g fill="{c}">
+    <circle cx="54" cy="44" r="2" opacity="0.5"/>
+    <circle cx="300" cy="30" r="1.6" opacity="0.4"/>
+    <circle cx="40" cy="150" r="1.4" opacity="0.35"/>
+    <circle cx="276" cy="170" r="2" opacity="0.45"/>
+    <path d="M86 22 l2 5 5 2 -5 2 -2 5 -2 -5 -5 -2 5 -2z" opacity="0.55"/>
+    <path d="M330 142 l1.5 3.8 3.8 1.5 -3.8 1.5 -1.5 3.8 -1.5 -3.8 -3.8 -1.5 3.8 -1.5z" opacity="0.45"/>
+  </g>
+</svg>"##
+    )
+    .into_bytes()
+}
+
+/// A feature's icon in a circle tinted with the accent colour.
+fn feature_icon<'a>(name: &'static str) -> Element<'a, Message> {
+    let glyph = widget::icon::from_name(name)
+        .size(18)
+        .icon()
+        .class(cosmic::theme::Svg::Custom(std::rc::Rc::new(
+            |theme: &cosmic::Theme| cosmic::iced::widget::svg::Style {
+                color: Some(theme.cosmic().accent_color().into()),
+            },
+        )));
+    widget::container(glyph)
+        .center(Length::Fixed(36.0))
+        .class(cosmic::theme::Container::custom(|theme: &cosmic::Theme| {
+            let mut tint: cosmic::iced::Color = theme.cosmic().accent_color().into();
+            tint.a = 0.16;
+            cosmic::iced::widget::container::Style {
+                background: Some(tint.into()),
+                border: cosmic::iced::Border {
+                    radius: 18.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
 /// A floating pane: a rounded card on the window background.
 pub(super) fn pane<'a>(
     content: impl Into<Element<'a, Message>>,
@@ -86,15 +241,7 @@ impl App {
         }
 
         if self.accounts.is_empty() {
-            let welcome = widget::column::with_capacity(3)
-                .spacing(spacing.space_s)
-                .align_x(Alignment::Center)
-                .push(widget::text::title3(fl!("welcome")))
-                .push(widget::text::body(fl!("welcome-body")))
-                .push(
-                    widget::button::suggested(fl!("add-account")).on_press(Message::OpenAddAccount),
-                );
-            return widget::container(welcome).center(Length::Fill).into();
+            return welcome_view();
         }
 
         let show_account = !matches!(self.active, Mailbox::Folder(_)) && self.accounts.len() > 1;
