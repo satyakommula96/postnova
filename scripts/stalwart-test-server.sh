@@ -28,6 +28,7 @@ chmod -R a+rX "$etc"
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker run -d --name "$name" \
   -e STALWART_RECOVERY_ADMIN="$admin" \
+  -e STALWART_PUBLIC_URL="http://127.0.0.1:$http_port" \
   -v "$etc:/etc/stalwart" \
   -p "$imap_port:143" -p "$smtp_port:587" -p "$http_port:8080" \
   "$image" >/dev/null

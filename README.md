@@ -64,6 +64,8 @@ MAIL_TEST_DOMAIN=example.org MAIL_TEST_FULL_LOGIN=1 \
   cargo test -p mail-core --test greenmail -- --ignored
 ```
 
+Add `MAIL_TEST_JMAP_PORT=18080` to run them over JMAP instead of IMAP.
+
 ## Building
 
 System packages (Debian/Ubuntu/Pop!_OS):

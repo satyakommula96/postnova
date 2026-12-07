@@ -19,13 +19,16 @@
 //!   cargo test -p mail-core --test greenmail -- --ignored
 //! ```
 //!
+//! With `MAIL_TEST_JMAP_PORT` set (Stalwart: 18080) the account reads mail
+//! over JMAP instead of IMAP, at that port without TLS.
+//!
 //! Other settings: `MAIL_TEST_HOST` (or `GREENMAIL_HOST`), `MAIL_TEST_IMAP_PORT`
 //! (3143) and `MAIL_TEST_SMTP_PORT` (3025).
 
 use std::sync::Arc;
 
 use mail_core::MailService;
-use mail_core::config::{AccountConfig, Security, ServerConfig};
+use mail_core::config::{AccountConfig, Protocol, Security, ServerConfig};
 use mail_core::db::Db;
 use mail_core::models::{
     AccountId, Address, FolderRole, MessageSummary, Outgoing, OutgoingAttachment,
@@ -71,8 +74,13 @@ fn config() -> AccountConfig {
     } else {
         MAILBOX.with(std::cell::Cell::get).into()
     };
+    let jmap = std::env::var("MAIL_TEST_JMAP_PORT").ok();
     AccountConfig {
-        protocol: Default::default(),
+        protocol: if jmap.is_some() {
+            Protocol::Jmap
+        } else {
+            Protocol::Imap
+        },
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
@@ -81,7 +89,10 @@ fn config() -> AccountConfig {
         username,
         imap: ServerConfig {
             host: host.clone(),
-            port: port("MAIL_TEST_IMAP_PORT", "3143"),
+            port: match &jmap {
+                Some(p) => p.parse().expect("MAIL_TEST_JMAP_PORT"),
+                None => port("MAIL_TEST_IMAP_PORT", "3143"),
+            },
             security: Security::None,
         },
         smtp: ServerConfig {
@@ -816,14 +827,12 @@ async fn replies_join_the_conversation_and_bulk_read() {
 async fn folders_can_be_deleted_but_not_system_ones() {
     mailbox("folders");
     let cfg = config();
-    let credential = mail_core::imap::Credential::Password("secret".into());
-    let mut session = mail_core::imap::connect(&cfg.imap, &cfg.username, &credential)
+    let credential = mail_core::backend::Credential::Password("secret".into());
+    let mut session = mail_core::backend::Connection::connect(&cfg, &credential)
         .await
         .unwrap();
-    mail_core::imap::create_folder(&mut session, "Receipts")
-        .await
-        .unwrap();
-    let _ = session.logout().await;
+    session.create_folder("Receipts").await.unwrap();
+    session.logout().await;
 
     let (s, a) = new_service().await;
     s.sync_account(a).await.unwrap();

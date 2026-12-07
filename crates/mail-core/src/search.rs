@@ -140,6 +140,59 @@ impl Query {
     }
 }
 
+impl Query {
+    /// The query as a JMAP `Email/query` filter (RFC 8621 §4.4.1), or
+    /// `None` when it would not narrow the folder down (the same rule as
+    /// [`Self::imap_criteria`]).
+    pub fn jmap_filter(&self) -> Option<serde_json::Value> {
+        use serde_json::json;
+        let mut parts: Vec<serde_json::Value> = Vec::new();
+        for w in &self.words {
+            parts.push(json!({ "text": w }));
+        }
+        for w in &self.without {
+            parts.push(json!({ "operator": "NOT", "conditions": [{ "text": w }] }));
+        }
+        for v in &self.from {
+            parts.push(json!({ "from": v }));
+        }
+        for v in &self.to {
+            parts.push(json!({ "operator": "OR", "conditions": [{ "to": v }, { "cc": v }] }));
+        }
+        for v in &self.cc {
+            parts.push(json!({ "cc": v }));
+        }
+        for v in &self.subject {
+            parts.push(json!({ "subject": v }));
+        }
+        match self.unread {
+            Some(true) => parts.push(json!({ "notKeyword": "$seen" })),
+            Some(false) => parts.push(json!({ "hasKeyword": "$seen" })),
+            None => {}
+        }
+        if self.starred {
+            parts.push(json!({ "hasKeyword": "$flagged" }));
+        }
+        let day = |d: NaiveDate| format!("{}T00:00:00Z", d.format("%Y-%m-%d"));
+        if let Some(d) = self.before {
+            parts.push(json!({ "before": day(d) }));
+        }
+        if let Some(d) = self.after {
+            parts.push(json!({ "after": day(d) }));
+        }
+        if self.has_attachment {
+            parts.push(json!({ "hasAttachment": true }));
+        }
+        let narrows = !self.words.is_empty()
+            || !self.from.is_empty()
+            || !self.to.is_empty()
+            || !self.cc.is_empty()
+            || !self.subject.is_empty()
+            || self.has_attachment;
+        narrows.then(|| json!({ "operator": "AND", "conditions": parts }))
+    }
+}
+
 /// Splits on spaces outside double quotes.
 fn tokens(input: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -223,5 +276,21 @@ mod tests {
         assert_eq!(Query::parse("is:unread").imap_criteria(false), None);
         assert!(Query::parse("has:attachment").imap_criteria(true).is_some());
         assert!(Query::parse("").is_empty());
+    }
+
+    #[test]
+    fn jmap_filter() {
+        let q = Query::parse("from:ada is:starred after:2024-04-01 report");
+        assert_eq!(
+            q.jmap_filter().unwrap(),
+            serde_json::json!({ "operator": "AND", "conditions": [
+                { "text": "report" },
+                { "from": "ada" },
+                { "hasKeyword": "$flagged" },
+                { "after": "2024-04-01T00:00:00Z" },
+            ]})
+        );
+        assert_eq!(Query::parse("is:unread").jmap_filter(), None);
+        assert!(Query::parse("has:attachment").jmap_filter().is_some());
     }
 }
