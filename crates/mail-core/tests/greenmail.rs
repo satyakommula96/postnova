@@ -4,10 +4,23 @@
 //!
 //! ```sh
 //! docker run -d --rm --name cm-greenmail -p 3025:3025 -p 3143:3143 \
-//!   -e GREENMAIL_OPTS="-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=$(echo {me,add,idle,drafts,outbox,offline,search,invite,older,unicode,attach,others,online,replies}:secret@localhost | tr ' ' ,)" \
+//!   -e GREENMAIL_OPTS="-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=$(echo {me,add,idle,drafts,outbox,offline,search,invite,older,unicode,attach,others,online,replies,folders,blocking}:secret@localhost | tr ' ' ,)" \
 //!   greenmail/standalone:2.1.2
 //! cargo test -p mail-core --test greenmail -- --ignored
 //! ```
+//!
+//! The same tests run against Stalwart (`scripts/stalwart-test-server.sh`),
+//! which needs to be told its domain and that it logs in with the full
+//! address:
+//!
+//! ```sh
+//! scripts/stalwart-test-server.sh
+//! MAIL_TEST_DOMAIN=example.org MAIL_TEST_FULL_LOGIN=1 \
+//!   cargo test -p mail-core --test greenmail -- --ignored
+//! ```
+//!
+//! Other settings: `MAIL_TEST_HOST` (or `GREENMAIL_HOST`), `MAIL_TEST_IMAP_PORT`
+//! (3143) and `MAIL_TEST_SMTP_PORT` (3025).
 
 use std::sync::Arc;
 
@@ -32,28 +45,47 @@ fn mailbox(user: &'static str) {
     MAILBOX.with(|m| m.set(user));
 }
 
+/// A test server setting from the environment, or GreenMail's.
+fn setting(name: &str, greenmail: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| greenmail.into())
+}
+
+/// The test server's mail domain: `localhost` on GreenMail.
+fn domain() -> String {
+    setting("MAIL_TEST_DOMAIN", "localhost")
+}
+
 /// The running test's address.
 fn me() -> String {
-    format!("{}@localhost", MAILBOX.with(std::cell::Cell::get))
+    format!("{}@{}", MAILBOX.with(std::cell::Cell::get), domain())
 }
 
 fn config() -> AccountConfig {
-    let host = std::env::var("GREENMAIL_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let host = std::env::var("MAIL_TEST_HOST")
+        .or_else(|_| std::env::var("GREENMAIL_HOST"))
+        .unwrap_or_else(|_| "127.0.0.1".into());
+    let port = |name, greenmail| setting(name, greenmail).parse().expect(name);
+    // GreenMail logs in with the mailbox name, most servers with the address.
+    let username = if std::env::var_os("MAIL_TEST_FULL_LOGIN").is_some() {
+        me()
+    } else {
+        MAILBOX.with(std::cell::Cell::get).into()
+    };
     AccountConfig {
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
         name: "Me".into(),
         email: me(),
-        username: MAILBOX.with(std::cell::Cell::get).into(),
+        username,
         imap: ServerConfig {
             host: host.clone(),
-            port: 3143,
+            port: port("MAIL_TEST_IMAP_PORT", "3143"),
             security: Security::None,
         },
         smtp: ServerConfig {
             host,
-            port: 3025,
+            port: port("MAIL_TEST_SMTP_PORT", "3025"),
             security: Security::None,
         },
     }
@@ -250,7 +282,7 @@ async fn drafts_save_replace_and_delete() {
         eprintln!("server has no Drafts folder; skipping");
         return;
     };
-    let id = format!("draft-{}@localhost", std::process::id());
+    let id = format!("draft-{}@{}", std::process::id(), domain());
     let mut out = Outgoing {
         subject: "First".into(),
         text: "one".into(),
