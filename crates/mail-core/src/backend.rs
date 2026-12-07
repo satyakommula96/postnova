@@ -7,16 +7,18 @@
 //!
 //! Syncing writes what it finds straight into the cache ([`Db`]).
 //!
-//! Only IMAP exists so far.
+//! IMAP and JMAP. IMAP accounts send over SMTP, JMAP accounts through
+//! the connection.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::config::{AccountConfig, Protocol};
 use crate::db::{Db, FolderState};
 use crate::error::{Error, Result};
 use crate::imap::{self, Session};
-use crate::models::{Folder, FolderRole};
+use crate::jmap::Jmap;
+use crate::models::{AccountId, Folder, FolderRole};
 
 /// A message flag the app sets on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +39,14 @@ impl Flag {
             Self::Answered => "\\Answered",
         }
     }
+
+    fn jmap(self) -> &'static str {
+        match self {
+            Self::Seen => "$seen",
+            Self::Flagged => "$flagged",
+            Self::Answered => "$answered",
+        }
+    }
 }
 
 pub use crate::imap::Credential;
@@ -53,15 +63,18 @@ pub enum Change {
 /// A logged-in connection to one account's server.
 pub enum Connection {
     Imap(Session),
+    Jmap(Jmap),
 }
 
 impl Connection {
     /// Logs in.
     pub async fn connect(config: &AccountConfig, credential: &Credential) -> Result<Self> {
-        supported(config)?;
-        Ok(Self::Imap(
-            imap::connect(&config.imap, &config.username, credential).await?,
-        ))
+        Ok(match config.protocol {
+            Protocol::Imap => {
+                Self::Imap(imap::connect(&config.imap, &config.username, credential).await?)
+            }
+            Protocol::Jmap => Self::Jmap(Jmap::connect(config, credential).await?),
+        })
     }
 
     /// Logs in with a chosen silence limit: how long the server may say
@@ -72,16 +85,29 @@ impl Connection {
         credential: &Credential,
         silence: Option<Duration>,
     ) -> Result<Self> {
-        supported(config)?;
-        Ok(Self::Imap(
-            imap::connect_with(&config.imap, &config.username, credential, silence).await?,
-        ))
+        Ok(match config.protocol {
+            Protocol::Imap => Self::Imap(
+                imap::connect_with(&config.imap, &config.username, credential, silence).await?,
+            ),
+            // Requests have their own time limits.
+            Protocol::Jmap => Self::Jmap(Jmap::connect(config, credential).await?),
+        })
+    }
+
+    /// Gives the connection the cache it syncs into, to look up the
+    /// server's ids of cached messages (JMAP).
+    pub fn attach(&mut self, db: Arc<Mutex<Db>>, account: AccountId) {
+        if let Self::Jmap(jmap) = self {
+            jmap.attach(db, account);
+        }
     }
 
     /// Checks the connection still answers.
     pub async fn noop(&mut self) -> Result<()> {
         match self {
             Self::Imap(session) => Ok(session.noop().await?),
+            // Each request is its own; nothing stays open to check.
+            Self::Jmap(_) => Ok(()),
         }
     }
 
@@ -91,6 +117,7 @@ impl Connection {
             Self::Imap(session) => {
                 let _ = session.logout().await;
             }
+            Self::Jmap(_) => {}
         }
     }
 
@@ -98,6 +125,7 @@ impl Connection {
     pub async fn fetch_raw(&mut self, folder: &str, uid: u32) -> Result<Vec<u8>> {
         match self {
             Self::Imap(session) => imap::fetch_raw(session, folder, uid).await,
+            Self::Jmap(jmap) => jmap.fetch_raw(folder, uid).await,
         }
     }
 
@@ -110,6 +138,7 @@ impl Connection {
     ) -> Result<Vec<(u32, Vec<u8>)>> {
         match self {
             Self::Imap(session) => imap::fetch_raw_many(session, folder, uids).await,
+            Self::Jmap(jmap) => jmap.fetch_raw_many(folder, uids).await,
         }
     }
 
@@ -123,6 +152,7 @@ impl Connection {
     ) -> Result<()> {
         match self {
             Self::Imap(session) => imap::store_flags(session, folder, uids, flag.imap(), on).await,
+            Self::Jmap(jmap) => jmap.set_keyword(folder, uids, flag.jmap(), on).await,
         }
     }
 
@@ -130,6 +160,7 @@ impl Connection {
     pub async fn move_messages(&mut self, from: &str, uids: &[u32], to: &str) -> Result<()> {
         match self {
             Self::Imap(session) => imap::move_uids(session, from, uids, to).await,
+            Self::Jmap(jmap) => jmap.move_messages(from, uids, to).await,
         }
     }
 
@@ -137,6 +168,7 @@ impl Connection {
     pub async fn delete_messages(&mut self, folder: &str, uids: &[u32]) -> Result<()> {
         match self {
             Self::Imap(session) => imap::delete_uids(session, folder, uids).await,
+            Self::Jmap(jmap) => jmap.delete_messages(folder, uids).await,
         }
     }
 
@@ -144,18 +176,21 @@ impl Connection {
     pub async fn list_folders(&mut self) -> Result<Vec<(String, String, Option<FolderRole>)>> {
         match self {
             Self::Imap(session) => imap::list_folders(session).await,
+            Self::Jmap(jmap) => jmap.list_folders().await,
         }
     }
 
     pub async fn create_folder(&mut self, path: &str) -> Result<()> {
         match self {
             Self::Imap(session) => imap::create_folder(session, path).await,
+            Self::Jmap(jmap) => jmap.create_folder(path).await,
         }
     }
 
     pub async fn delete_folder(&mut self, path: &str) -> Result<()> {
         match self {
             Self::Imap(session) => imap::delete_folder(session, path).await,
+            Self::Jmap(jmap) => jmap.delete_folder(path).await,
         }
     }
 
@@ -163,6 +198,7 @@ impl Connection {
     pub async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<()> {
         match self {
             Self::Imap(session) => imap::append(session, folder, raw).await,
+            Self::Jmap(jmap) => jmap.import(folder, raw, &["$seen"]).await,
         }
     }
 
@@ -173,6 +209,7 @@ impl Connection {
     pub async fn tracks_changes(&mut self) -> Result<bool> {
         match self {
             Self::Imap(session) => imap::has_capability(session, "CONDSTORE").await,
+            Self::Jmap(_) => Ok(false),
         }
     }
 
@@ -185,6 +222,7 @@ impl Connection {
     ) -> Result<FolderState> {
         match self {
             Self::Imap(session) => imap::status(session, &folder.path, tracks_changes).await,
+            Self::Jmap(jmap) => jmap.folder_state(folder).await,
         }
     }
 
@@ -199,6 +237,7 @@ impl Connection {
     ) -> Result<usize> {
         match self {
             Self::Imap(session) => imap::sync_folder(session, db, folder, recent_flags).await,
+            Self::Jmap(jmap) => jmap.sync_folder(db, folder, recent_flags).await,
         }
     }
 
@@ -212,6 +251,8 @@ impl Connection {
     ) -> Result<usize> {
         match self {
             Self::Imap(session) => imap::sync_flags_since(session, db, folder, since).await,
+            // Never asked: JMAP does not offer `tracks_changes`.
+            Self::Jmap(jmap) => jmap.sync_folder(db, folder, false).await.map(|_| 0),
         }
     }
 
@@ -225,6 +266,7 @@ impl Connection {
     ) -> Result<(usize, u32, u32)> {
         match self {
             Self::Imap(session) => imap::backfill(session, db, folder, batch).await,
+            Self::Jmap(jmap) => jmap.download_older(db, folder, batch).await,
         }
     }
 
@@ -240,6 +282,7 @@ impl Connection {
     ) -> Result<usize> {
         match self {
             Self::Imap(session) => imap::search_and_cache(session, db, folder, query, limit).await,
+            Self::Jmap(jmap) => jmap.search(db, folder, query, limit).await,
         }
     }
 
@@ -251,6 +294,7 @@ impl Connection {
             Self::Imap(session) => {
                 imap::append_flagged(session, drafts, "(\\Draft \\Seen)", raw).await
             }
+            Self::Jmap(jmap) => jmap.import(drafts, raw, &["$draft", "$seen"]).await,
         }
     }
 
@@ -259,6 +303,32 @@ impl Connection {
     pub async fn delete_by_message_id(&mut self, folder: &str, message_id: &str) -> Result<usize> {
         match self {
             Self::Imap(session) => imap::delete_by_message_id(session, folder, message_id).await,
+            Self::Jmap(jmap) => jmap.delete_by_message_id(folder, message_id).await,
+        }
+    }
+
+    // ---- sending ---------------------------------------------------------
+
+    /// Whether messages are sent through this connection (JMAP) rather
+    /// than over SMTP.
+    pub fn sends(&self) -> bool {
+        matches!(self, Self::Jmap(_))
+    }
+
+    /// Sends a message and files a copy in `sent` (the Sent folder's
+    /// path). Only where [`Self::sends`].
+    pub async fn send(&mut self, message: &lettre::Message, sent: Option<&str>) -> Result<()> {
+        match self {
+            Self::Imap(_) => Err(Error::Message("IMAP does not send mail".into())),
+            Self::Jmap(jmap) => {
+                let envelope = message.envelope();
+                let from = envelope
+                    .from()
+                    .map(ToString::to_string)
+                    .ok_or_else(|| Error::Message("the message has no sender".into()))?;
+                let to: Vec<String> = envelope.to().iter().map(ToString::to_string).collect();
+                jmap.send(&message.formatted(), &from, &to, sent).await
+            }
         }
     }
 
@@ -269,6 +339,7 @@ impl Connection {
     pub async fn supports_push(&mut self) -> Result<bool> {
         match self {
             Self::Imap(session) => imap::has_capability(session, "IDLE").await,
+            Self::Jmap(jmap) => Ok(jmap.supports_push()),
         }
     }
 
@@ -279,6 +350,8 @@ impl Connection {
                 session.select(folder).await?;
                 Ok(())
             }
+            // The event stream covers the whole account.
+            Self::Jmap(_) => Ok(()),
         }
     }
 
@@ -311,15 +384,15 @@ impl Connection {
                 };
                 Ok((Self::Imap(session), change))
             }
+            Self::Jmap(jmap) => {
+                let change = if jmap.wait_for_change(refresh, command_timeout).await? {
+                    Change::Changed
+                } else {
+                    Change::Quiet
+                };
+                Ok((Self::Jmap(jmap), change))
+            }
         }
-    }
-}
-
-/// Fails for a protocol the app cannot speak yet.
-fn supported(config: &AccountConfig) -> Result<()> {
-    match config.protocol {
-        Protocol::Imap => Ok(()),
-        Protocol::Jmap => Err(Error::Message("JMAP accounts are not supported yet".into())),
     }
 }
 
@@ -332,21 +405,4 @@ async fn timed<T, E: Into<Error>>(
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(Into::into)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_jmap_account_says_it_is_not_supported_yet() {
-        let mut config = crate::config::guess_config("Ada", "ada@example.org");
-        config.protocol = Protocol::Jmap;
-        // Fails before any network access.
-        let error = Connection::connect(&config, &Credential::Password("x".into()))
-            .await
-            .err()
-            .expect("JMAP cannot connect yet");
-        assert!(error.to_string().contains("JMAP"), "{error}");
-    }
 }

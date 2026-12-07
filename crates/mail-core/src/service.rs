@@ -91,6 +91,11 @@ pub struct MailService {
     wkd_tried: Arc<Mutex<std::collections::HashSet<String>>>,
     /// When each account's address books were last synced.
     contacts_synced: Arc<Mutex<HashMap<AccountId, Instant>>>,
+    /// Accounts whose server files blocked senders' mail itself (Postnova's
+    /// Sieve script is active): the app's own rule leaves them alone.
+    server_filters: Arc<Mutex<std::collections::HashSet<AccountId>>>,
+    /// Accounts whose server filter was brought up to date this run.
+    filters_checked: Arc<Mutex<std::collections::HashSet<AccountId>>>,
 }
 
 impl MailService {
@@ -119,6 +124,8 @@ impl MailService {
             full_history: Arc::default(),
             wkd_tried: Arc::default(),
             contacts_synced: Arc::default(),
+            server_filters: Arc::default(),
+            filters_checked: Arc::default(),
         }
     }
 
@@ -357,10 +364,113 @@ impl MailService {
             }
             ids
         };
+        // The servers that run filters get the new list too.
+        let service = self.clone();
+        tokio::spawn(async move { service.sync_filters().await });
         if !ids.is_empty() {
             self.move_messages(&ids, Destination::Junk).await?;
         }
         Ok(ids.len())
+    }
+
+    /// Writes the blocked senders into each account's server-side filter
+    /// (a Sieve script), so the server files their mail in Junk even while
+    /// Postnova is closed. The app's own rule stays for accounts whose
+    /// server has no filters, or runs a script of the user's. Returns what
+    /// became of it, account by account.
+    pub async fn sync_filters(&self) -> Vec<(AccountId, Result<crate::sieve::Installed>)> {
+        let (accounts, blocked) = {
+            let db = self.db.lock().unwrap();
+            (
+                db.accounts().unwrap_or_default(),
+                db.blocked_senders().unwrap_or_default(),
+            )
+        };
+        let mut results = Vec::new();
+        for account in accounts {
+            let result = self.install_filter(&account, &blocked).await;
+            self.filters_checked.lock().unwrap().insert(account.id);
+            {
+                let mut active = self.server_filters.lock().unwrap();
+                if matches!(result, Ok(crate::sieve::Installed::Active)) {
+                    active.insert(account.id);
+                } else {
+                    active.remove(&account.id);
+                }
+            }
+            match &result {
+                Ok(installed) => {
+                    tracing::info!(account = account.id, ?installed, "server filter saved");
+                }
+                Err(e) => tracing::info!(account = account.id, "no server filter: {e}"),
+            }
+            results.push((account.id, result));
+        }
+        results
+    }
+
+    /// Once a run, brings the account's server filter up to date (it may
+    /// have been changed elsewhere), in the background.
+    fn check_filter(&self, account: &Account) {
+        if !self.filters_checked.lock().unwrap().insert(account.id) {
+            return;
+        }
+        let blocked = self
+            .db
+            .lock()
+            .unwrap()
+            .blocked_senders()
+            .unwrap_or_default();
+        if blocked.is_empty() {
+            return;
+        }
+        let service = self.clone();
+        let account = account.clone();
+        tokio::spawn(async move {
+            let result = service.install_filter(&account, &blocked).await;
+            let mut active = service.server_filters.lock().unwrap();
+            match result {
+                Ok(crate::sieve::Installed::Active) => {
+                    active.insert(account.id);
+                }
+                Ok(installed) => {
+                    tracing::info!(account = account.id, ?installed, "server filter saved");
+                    active.remove(&account.id);
+                }
+                Err(e) => {
+                    tracing::debug!(account = account.id, "no server filter: {e}");
+                    active.remove(&account.id);
+                }
+            }
+        });
+    }
+
+    async fn install_filter(
+        &self,
+        account: &Account,
+        blocked: &[String],
+    ) -> Result<crate::sieve::Installed> {
+        if account.config.protocol != crate::config::Protocol::Imap {
+            return Err(Error::Message("filters over JMAP come later".into()));
+        }
+        // The big providers offer no ManageSieve; no need to ask.
+        if account.config.sieve.is_none()
+            && crate::config::preset_for_email(&account.config.email)
+                .is_some_and(|p| p.label != "Mailbox.org")
+        {
+            return Err(Error::Message("the provider has no server filters".into()));
+        }
+        let junk = self
+            .db
+            .lock()
+            .unwrap()
+            .folder_by_role(account.id, FolderRole::Junk)?
+            .map_or_else(|| "Junk".to_owned(), |f| f.path);
+        let credential = self.credential(account).await?;
+        crate::sieve::install(&account.config, &credential, |special_use| {
+            crate::sieve::script(blocked, &junk, special_use)
+        })
+        .await
     }
 
     /// Lets a blocked sender's mail into the inbox again (what went to
@@ -487,6 +597,7 @@ impl MailService {
         let current = self.db.lock().unwrap().account(id)?;
         config.auth = current.config.auth.clone();
         config.protocol = current.config.protocol;
+        config.sieve = current.config.sieve.clone();
         config.signature = current.config.signature.clone();
         // Not on the form: kept as they were.
         config.carddav = current.config.carddav.clone();
@@ -583,7 +694,9 @@ impl MailService {
             }
         }
         let credential = self.credential(account).await?;
-        Connection::connect(&account.config, &credential).await
+        let mut connection = Connection::connect(&account.config, &credential).await?;
+        connection.attach(self.db.clone(), account.id);
+        Ok(connection)
     }
 
     /// The password, or a fresh OAuth access token (refreshed and saved
@@ -607,11 +720,15 @@ impl MailService {
     /// gets the provider's sign-in page URL.
     pub async fn add_oauth_account(
         &self,
-        config: AccountConfig,
+        mut config: AccountConfig,
         open_browser: impl FnOnce(&str) + Send,
     ) -> Result<Account> {
-        let provider = config.auth.provider().map_err(Error::Auth)?;
-        let tokens = crate::oauth::sign_in(&provider, &config.email, open_browser).await?;
+        let mut provider = config.auth.provider().map_err(Error::Auth)?;
+        let tokens = crate::oauth::sign_in(&mut provider, &config.email, open_browser).await?;
+        // A client ID the server just gave is needed for refreshing.
+        if let crate::config::Auth::Custom(saved) = &mut config.auth {
+            saved.client_id = provider.client_id.clone();
+        }
         let credential = Credential::Token(tokens.access_token.clone());
         Connection::connect(&config, &credential)
             .await?
@@ -729,6 +846,7 @@ impl MailService {
             "sync started"
         );
         self.sync_contacts_now_and_then(id);
+        self.check_filter(&account);
         let mut session = self.session(&account).await?;
 
         let remote = session.list_folders().await;
@@ -1319,8 +1437,11 @@ impl MailService {
                 .into_iter()
                 .filter(|m| m.unread)
                 .collect();
-            // Blocked senders' new mail goes to Junk, without a notice.
-            if folder.role == Some(FolderRole::Inbox) {
+            // Blocked senders' new mail goes to Junk, without a notice:
+            // here, when the server does not do it itself.
+            if folder.role == Some(FolderRole::Inbox)
+                && !self.server_filters.lock().unwrap().contains(&account)
+            {
                 let blocked = self.db.lock().unwrap().blocked_senders()?;
                 let (junk, kept): (Vec<_>, Vec<_>) = fresh
                     .into_iter()
@@ -1921,7 +2042,22 @@ impl MailService {
             recipients = out.to.len() + out.cc.len() + out.bcc.len(),
             "sending message"
         );
-        smtp::send(&account.config, &credential, &message).await?;
+        let sent = self
+            .db
+            .lock()
+            .unwrap()
+            .folder_by_role(account.id, FolderRole::Sent)?;
+        if account.config.protocol == crate::config::Protocol::Jmap {
+            // One request sends it and files the copy in Sent.
+            let mut session = self.session(&account).await?;
+            let result = session
+                .send(&message, sent.as_ref().map(|f| f.path.as_str()))
+                .await;
+            self.release(account.id, session, &result);
+            result?;
+        } else {
+            smtp::send(&account.config, &credential, &message).await?;
+        }
         if let Some(original) = &out.in_reply_to {
             self.mark_answered(account.id, original).await;
         }
@@ -1931,15 +2067,13 @@ impl MailService {
             tracing::warn!("sent, but the draft was not removed: {e}");
         }
 
-        // Gmail files sent mail itself; elsewhere the client must.
-        if account.config.smtp.host.ends_with("gmail.com") {
+        // Gmail files sent mail itself, and so does sending over JMAP;
+        // elsewhere the client must.
+        if account.config.smtp.host.ends_with("gmail.com")
+            || account.config.protocol == crate::config::Protocol::Jmap
+        {
             return Ok(());
         }
-        let sent = self
-            .db
-            .lock()
-            .unwrap()
-            .folder_by_role(account.id, FolderRole::Sent)?;
         if let Some(sent) = sent {
             let result = async {
                 let mut session = self.session(&account).await?;

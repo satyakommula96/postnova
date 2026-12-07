@@ -31,6 +31,7 @@ async fn a_restart_stops_a_stuck_sync() {
         protocol: Default::default(),
         carddav: None,
         caldav: None,
+        sieve: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),

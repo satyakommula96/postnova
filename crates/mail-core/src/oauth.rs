@@ -6,7 +6,12 @@
 //!
 //! Google and Microsoft need a client ID registered for this app; it is read
 //! from the environment at run time or build time (see `docs/oauth.md`).
-//! Any other provider can be configured with its own endpoints.
+//! Any other provider can be configured with its own endpoints, or found
+//! by itself: a mail server that publishes its OAuth server's metadata
+//! (RFC 8414) with an open registration endpoint (RFC 7591) lets the app
+//! register itself at the first sign-in, as the OAuth profile for open
+//! public clients (draft-ietf-mailmaint-oauth-public) describes. Stalwart
+//! does this.
 
 use std::time::Duration;
 
@@ -36,6 +41,9 @@ pub struct Provider {
     /// Installed-app "secrets" are not secret (Google requires one anyway).
     #[serde(default)]
     pub client_secret: Option<String>,
+    /// Where the app registers itself when it has no `client_id` yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +129,7 @@ impl Builtin {
                 scopes: vec!["https://mail.google.com/".into()],
                 client_id,
                 client_secret,
+                registration_url: None,
             },
             Builtin::Microsoft => Provider {
                 name: "Microsoft".into(),
@@ -133,6 +142,7 @@ impl Builtin {
                 ],
                 client_id,
                 client_secret,
+                registration_url: None,
             },
         })
     }
@@ -190,13 +200,21 @@ struct TokenError {
 /// Runs the browser sign-in: opens the provider's page and waits for the
 /// redirect back to a one-shot local listener. `open_browser` receives the
 /// URL to show.
+///
+/// A provider without a client ID but with a registration endpoint gets one
+/// first, which is kept in `provider` for later refreshes.
 pub async fn sign_in(
-    provider: &Provider,
+    provider: &mut Provider,
     login_hint: &str,
     open_browser: impl FnOnce(&str),
 ) -> Result<Tokens> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let redirect_uri = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
+    if provider.client_id.is_empty()
+        && let Some(registration) = provider.registration_url.clone()
+    {
+        provider.client_id = register(provider, &registration, &redirect_uri).await?;
+    }
     let verifier = random_token(48)?;
     let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(
         &ring::digest::SHA256,
@@ -240,6 +258,123 @@ pub async fn sign_in(
         "signed in"
     );
     Ok(tokens)
+}
+
+/// What the app asks a mail server's OAuth server for: mail, and to stay
+/// signed in.
+const MAIL_SCOPES: &[&str] = &["urn:ietf:params:oauth:scope:mail", "offline_access"];
+
+/// Finds the OAuth server of a mail server at `origin` (`https://host` or
+/// `https://host:port`) from its metadata (RFC 8414, or OpenID discovery),
+/// when it lets apps register themselves and supports PKCE. The provider
+/// it returns has no client ID yet: [`sign_in`] gets one.
+pub async fn discover(origin: &str) -> Option<Provider> {
+    let http = crate::http::client()?;
+    let origin = origin.trim_end_matches('/');
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        let url = format!("{origin}{path}");
+        let Ok(response) = http.get(&url).send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(body) = response.bytes().await else {
+            continue;
+        };
+        let found = from_metadata(&body);
+        tracing::debug!(url, found = found.is_some(), "OAuth metadata");
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// A self-registering provider from OAuth server metadata.
+fn from_metadata(body: &[u8]) -> Option<Provider> {
+    let meta: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let text = |key: &str| meta.get(key)?.as_str().map(str::to_owned);
+    let list = |key: &str| -> Option<Vec<String>> {
+        Some(
+            meta.get(key)?
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+        )
+    };
+    let lacks = |key: &str, wanted: &str| list(key).is_some_and(|l| !l.iter().any(|v| v == wanted));
+    // A public app: PKCE, and no client secret at the token endpoint.
+    if lacks("code_challenge_methods_supported", "S256")
+        || lacks("token_endpoint_auth_methods_supported", "none")
+    {
+        return None;
+    }
+    let supported = list("scopes_supported").unwrap_or_default();
+    let scopes: Vec<String> = MAIL_SCOPES
+        .iter()
+        .filter(|s| supported.is_empty() || supported.iter().any(|x| x == *s))
+        .map(|s| (*s).to_owned())
+        .collect();
+    if !scopes.iter().any(|s| s == MAIL_SCOPES[0]) {
+        return None;
+    }
+    let issuer = text("issuer")?;
+    Some(Provider {
+        name: url::Url::parse(&issuer)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or(issuer),
+        auth_url: text("authorization_endpoint")?,
+        token_url: text("token_endpoint")?,
+        scopes,
+        client_id: String::new(),
+        client_secret: None,
+        registration_url: Some(text("registration_endpoint")?),
+    })
+}
+
+/// Registers the app as a public client (RFC 7591); returns its client ID.
+async fn register(provider: &Provider, url: &str, redirect_uri: &str) -> Result<String> {
+    let http = crate::http::client().ok_or_else(|| Error::Tls("could not set up HTTPS".into()))?;
+    let request = serde_json::json!({
+        "client_name": "Postnova",
+        "redirect_uris": [redirect_uri],
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "scope": provider.scopes.join(" "),
+    });
+    let response = http
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(request.to_string())
+        .send()
+        .await
+        .map_err(|e| unreachable(provider, &e))?;
+    let status = response.status();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|e| unreachable(provider, &e))?;
+    if !status.is_success() {
+        return Err(Error::Auth(format!(
+            "{} did not let the app register: {status}",
+            provider.name
+        )));
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| Error::Auth(format!("unexpected registration answer: {e}")))?;
+    let id = answer
+        .get("client_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| Error::Auth("the registration gave no client ID".into()))?;
+    tracing::info!(provider = provider.name, "app registered");
+    Ok(id.to_owned())
 }
 
 /// Gets a new access token with the refresh token.
@@ -405,6 +540,7 @@ mod tests {
             scopes: Vec::new(),
             client_id: "id".into(),
             client_secret: None,
+            registration_url: None,
         };
         let tokens = Tokens {
             access_token: "old".into(),
@@ -483,5 +619,35 @@ mod tests {
         let code = wait_for_code(&listener, "good").await.unwrap();
         assert_eq!(code, "the-code");
         client.await.unwrap();
+    }
+
+    #[test]
+    fn a_self_registering_server_from_its_metadata() {
+        let meta = br#"{
+            "issuer": "https://mail.example.org",
+            "authorization_endpoint": "https://mail.example.org/login",
+            "token_endpoint": "https://mail.example.org/auth/token",
+            "registration_endpoint": "https://mail.example.org/auth/register",
+            "scopes_supported": ["openid", "offline_access", "urn:ietf:params:oauth:scope:mail"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+            "code_challenge_methods_supported": ["S256"]
+        }"#;
+        let p = from_metadata(meta).unwrap();
+        assert_eq!(p.name, "mail.example.org");
+        assert_eq!(p.scopes, MAIL_SCOPES);
+        assert!(p.client_id.is_empty());
+        assert_eq!(
+            p.registration_url.as_deref(),
+            Some("https://mail.example.org/auth/register")
+        );
+        // No registration, no PKCE, or no mail scope: not usable.
+        let text = std::str::from_utf8(meta).unwrap();
+        for broken in [
+            text.replace("registration_endpoint", "x"),
+            text.replace("\"S256\"", "\"plain\""),
+            text.replace("urn:ietf:params:oauth:scope:mail", "other"),
+        ] {
+            assert!(from_metadata(broken.as_bytes()).is_none(), "{broken}");
+        }
     }
 }
