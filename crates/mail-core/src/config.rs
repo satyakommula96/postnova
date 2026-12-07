@@ -84,6 +84,10 @@ pub struct AccountConfig {
     /// Accounts saved before this existed are IMAP accounts.
     #[serde(default)]
     pub protocol: Protocol,
+    /// Where to look for address books (CardDAV); by default
+    /// `/.well-known/carddav` on the account's server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carddav: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +214,7 @@ impl Preset {
         };
         AccountConfig {
             protocol: Default::default(),
+            carddav: None,
             auth: Default::default(),
             signature: String::new(),
             label: String::new(),
@@ -227,6 +232,7 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
     AccountConfig {
         protocol: Default::default(),
+        carddav: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),

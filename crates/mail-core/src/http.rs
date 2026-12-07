@@ -27,6 +27,16 @@ pub fn client() -> Option<reqwest::Client> {
     builder()?.build().ok()
 }
 
+/// For the account's own DAV server (contacts, calendars): redirects are
+/// left to the caller, which follows them without changing the method.
+pub fn dav_client(timeout: Duration) -> Option<reqwest::Client> {
+    builder()?
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+}
+
 /// For what an email makes the app fetch (its remote images, a sender's
 /// logo): only servers on the public internet. Otherwise an email could
 /// make the app send requests to this computer or the local network (a

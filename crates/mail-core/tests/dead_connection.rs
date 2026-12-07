@@ -18,6 +18,7 @@ use std::sync::Arc;
 fn config() -> AccountConfig {
     AccountConfig {
         protocol: Default::default(),
+        carddav: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),

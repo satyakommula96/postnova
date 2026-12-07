@@ -19,6 +19,10 @@
 //!   cargo test -p mail-core --test greenmail -- --ignored
 //! ```
 //!
+//! With `MAIL_TEST_CARDDAV_URL` set (Stalwart:
+//! `http://127.0.0.1:18080/.well-known/carddav`) address books are tested
+//! too.
+//!
 //! Other settings: `MAIL_TEST_HOST` (or `GREENMAIL_HOST`), `MAIL_TEST_IMAP_PORT`
 //! (3143) and `MAIL_TEST_SMTP_PORT` (3025).
 
@@ -73,6 +77,7 @@ fn config() -> AccountConfig {
     };
     AccountConfig {
         protocol: Default::default(),
+        carddav: std::env::var("MAIL_TEST_CARDDAV_URL").ok(),
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
@@ -908,4 +913,68 @@ async fn blocked_senders_mail_goes_to_junk() {
     // Unblocked, their mail stays in the inbox again.
     s.unblock_sender(&me()).unwrap();
     assert!(s.blocked_senders().unwrap().is_empty());
+}
+
+/// Contacts from the account's address book (CardDAV) are suggested when
+/// writing, and follow changes made by another app.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Stalwart server"]
+async fn address_book_contacts_are_suggested() {
+    use mail_core::carddav;
+    use mail_core::dav::Dav;
+    let Ok(start) = std::env::var("MAIL_TEST_CARDDAV_URL") else {
+        return;
+    };
+    mailbox("me");
+    let (s, a) = new_service().await;
+
+    // Another app adds a card to the address book.
+    let other = Dav::new(
+        &config().username,
+        &mail_core::imap::Credential::Password("secret".into()),
+    )
+    .unwrap();
+    let books = carddav::address_books(&other, &url::Url::parse(&start).unwrap())
+        .await
+        .unwrap();
+    let book = books.first().expect("an address book");
+    let tag = uniq("card").replace(' ', "-");
+    let card = book.join(&format!("{tag}.vcf")).unwrap();
+    let put = |email: &str| {
+        format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{tag}\r\nFN:Ada {tag}\r\nEMAIL:{email}\r\nEND:VCARD\r\n"
+        )
+    };
+    let first = format!("{tag}@analytical.example");
+    let (_, status, _) = other
+        .request("PUT", &card, None, Some(("text/vcard", put(&first))))
+        .await
+        .unwrap();
+    assert!(status.is_success(), "{status}");
+
+    s.sync_contacts(a).await.unwrap();
+    let found = s.contacts(&tag, 5).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].email, first);
+    assert_eq!(
+        found[0].name.as_deref(),
+        Some(format!("Ada {tag}").as_str())
+    );
+
+    // Changed elsewhere: only what changed is fetched, and the old
+    // address goes.
+    let second = format!("{tag}@engine.example");
+    other
+        .request("PUT", &card, None, Some(("text/vcard", put(&second))))
+        .await
+        .unwrap();
+    assert_eq!(s.sync_contacts(a).await.unwrap(), 1, "one card changed");
+    let found = s.contacts(&tag, 5).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].email, second);
+
+    // Deleted elsewhere: gone here too.
+    other.request("DELETE", &card, None, None).await.unwrap();
+    s.sync_contacts(a).await.unwrap();
+    assert!(s.contacts(&tag, 5).unwrap().is_empty());
 }

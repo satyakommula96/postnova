@@ -31,6 +31,7 @@ fn main() {
     };
     let config = AccountConfig {
         protocol: Default::default(),
+        carddav: None,
         auth: Default::default(),
         signature: "Alex Morgan\nLumenworks".into(),
         label: "Work".into(),

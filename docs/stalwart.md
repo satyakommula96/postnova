@@ -129,17 +129,30 @@ back-references.
 - Later: a small rules editor (from / subject / list contains X → move, label, mark read),
   saved as a Sieve script Postnova owns, without touching scripts the user wrote elsewhere.
 
-## Stage 5: contacts over CardDAV (medium)
+## Stage 5: contacts over CardDAV (medium) ✅ first step
 
-Already on the roadmap ("CardDAV contacts", phase 6 of `PLAN.md`).
+Done (`mail-core/src/dav.rs`, shared with CalDAV later, and `carddav.rs`):
 
-- Discovery: `/.well-known/carddav`, then the principal's address book home.
-- Sync: `sync-collection` (RFC 6578) with a saved token; vCard 3/4 parsed to name, emails and
-  photo.
-- Use: the composer's recipient autocomplete takes address-book contacts first, then the ones
-  learned from mail; sender avatars use contact photos.
-- Works with Stalwart, Fastmail, Nextcloud, iCloud and Google (Google needs OAuth).
-- JMAP Contacts can replace this for JMAP accounts once the spec and Stalwart's support settle.
+- Discovery from `/.well-known/carddav` on the account's server (the JMAP server, or the
+  incoming server's host over HTTPS), then the user's address-book home and its address books.
+  `AccountConfig::carddav` overrides where to start. Redirects are followed without turning a
+  PROPFIND into a GET.
+- Sync: `sync-collection` (RFC 6578) with each book's saved token, `addressbook-multiget` for
+  what changed; a token the server no longer takes lists the book again, and only cards whose
+  etag changed are downloaded. Books gone from the server are forgotten.
+- vCard 3/4: the name (FN, else N) and every email address. Photos come later.
+- The cache keeps one row per address on a card (`address_book`); the composer's suggestions
+  put address-book contacts first, with their address-book names, then the people learned
+  from mail.
+- Each account's books are synced in the background with its mail, at most every half hour.
+- Tested against Stalwart in CI: a card added, changed and deleted by another app.
+
+Next:
+
+- The providers' own CardDAV servers (iCloud, Fastmail, Yahoo, Google with an OAuth scope),
+  which are skipped for now.
+- Contact photos for sender avatars.
+- JMAP Contacts for JMAP accounts once the spec and Stalwart's support settle.
 
 ## Stage 6: calendars over CalDAV (large)
 

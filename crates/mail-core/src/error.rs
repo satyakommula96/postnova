@@ -22,6 +22,8 @@ pub enum Error {
     Auth(String),
     #[error("timed out")]
     Timeout,
+    #[error("the DAV server answered {0}")]
+    Dav(u16),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
