@@ -107,14 +107,15 @@ Done (`Connection::Jmap`; every integration test also runs over JMAP against Sta
 - Changes: keywords (`$seen`, `$flagged`, `$answered`), moves (`mailboxIds`), deletes,
   folders (`Mailbox/set`), drafts and Sent copies (upload + `Email/import`).
 - Push: the EventSource stream; a new `Email` state wakes the inbox sync.
+- Adding an account: besides the usual lookup (not for the presets), a JMAP server is looked
+  for at the `_jmap._tcp` SRV record, then `/.well-known/jmap` on the incoming server and on
+  the domain. One that answers with a login challenge or a session is used; "Server settings"
+  has a Protocol choice to switch back to IMAP and SMTP, or to type a JMAP server by hand.
 - Test server: `STALWART_PUBLIC_URL` makes Stalwart's session point at an address the tests
   reach.
 
 Next:
 
-- **Adding a JMAP account in the app.** Discovery of `/.well-known/jmap` on the domain (and the
-  `_jmap._tcp` SRV record) when adding an account; the form offers JMAP and keeps IMAP as a
-  fallback. Until then no account is JMAP, so users see no change.
 - **Cheaper syncs:** `Email/changes` with the saved state instead of listing each folder's ids,
   and one sync for the account instead of one per folder.
 - **Labels:** a JMAP email can be in several mailboxes (`mailboxIds`); show the extra ones as

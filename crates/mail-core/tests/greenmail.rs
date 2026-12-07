@@ -107,6 +107,10 @@ fn config() -> AccountConfig {
 #[ignore = "needs a GreenMail server"]
 async fn add_send_sync_read_flag() {
     mailbox("add");
+    // Adding the account would find the JMAP server: it answers like one.
+    if config().protocol == Protocol::Jmap {
+        assert!(mail_core::autoconfig::probe_jmap(&config().imap).await);
+    }
     let service = MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
 
     // A wrong password is rejected and nothing is saved.
