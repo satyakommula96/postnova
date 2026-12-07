@@ -84,6 +84,9 @@ pub struct Preset {
     pub hint: Option<&'static str>,
     /// Password sign-in is switched off; only OAuth works.
     pub oauth_only: bool,
+    /// Where to make an app password, for providers that refuse the
+    /// account's normal password over IMAP.
+    pub app_password_url: Option<&'static str>,
 }
 
 pub const PRESETS: &[Preset] = &[
@@ -95,6 +98,7 @@ pub const PRESETS: &[Preset] = &[
         smtp: ("smtp.office365.com", 587, Security::StartTls),
         hint: Some("Microsoft accounts need Microsoft sign-in, which is coming soon."),
         oauth_only: true,
+        app_password_url: None,
     },
     Preset {
         label: "Zoho Mail",
@@ -104,6 +108,7 @@ pub const PRESETS: &[Preset] = &[
         smtp: ("smtp.zoho.com", 465, Security::Tls),
         hint: Some("Use an app password if two-factor sign-in is on."),
         oauth_only: false,
+        app_password_url: None,
     },
     Preset {
         label: "Gmail",
@@ -111,8 +116,9 @@ pub const PRESETS: &[Preset] = &[
         domains: &["gmail.com", "googlemail.com"],
         imap: ("imap.gmail.com", 993, Security::Tls),
         smtp: ("smtp.gmail.com", 465, Security::Tls),
-        hint: Some("Use an app password until Google sign-in is supported."),
+        hint: Some("Gmail needs an app password, not your usual Google password."),
         oauth_only: false,
+        app_password_url: Some("https://myaccount.google.com/apppasswords"),
     },
     Preset {
         label: "Fastmail",
@@ -122,6 +128,7 @@ pub const PRESETS: &[Preset] = &[
         smtp: ("smtp.fastmail.com", 465, Security::Tls),
         hint: Some("Use an app password."),
         oauth_only: false,
+        app_password_url: None,
     },
     Preset {
         label: "iCloud",
@@ -131,6 +138,7 @@ pub const PRESETS: &[Preset] = &[
         smtp: ("smtp.mail.me.com", 587, Security::StartTls),
         hint: Some("Use an app-specific password."),
         oauth_only: false,
+        app_password_url: Some("https://account.apple.com/account/manage"),
     },
     Preset {
         label: "Yahoo",
@@ -140,6 +148,7 @@ pub const PRESETS: &[Preset] = &[
         smtp: ("smtp.mail.yahoo.com", 465, Security::Tls),
         hint: Some("Use an app password."),
         oauth_only: false,
+        app_password_url: Some("https://login.yahoo.com/account/security"),
     },
     Preset {
         label: "Mailbox.org",
@@ -149,6 +158,7 @@ pub const PRESETS: &[Preset] = &[
         smtp: ("smtp.mailbox.org", 465, Security::Tls),
         hint: None,
         oauth_only: false,
+        app_password_url: None,
     },
     Preset {
         label: "Proton Mail Bridge",
@@ -158,6 +168,7 @@ pub const PRESETS: &[Preset] = &[
         smtp: ("127.0.0.1", 1025, Security::StartTls),
         hint: Some("Use the password shown in Proton Mail Bridge."),
         oauth_only: false,
+        app_password_url: None,
     },
 ];
 

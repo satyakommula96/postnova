@@ -37,6 +37,8 @@ pub enum Msg {
     OAuthScopes(String),
     Label(String),
     Color([u8; 3]),
+    /// Opens the provider's page for making an app password.
+    OpenLink(&'static str),
 }
 
 /// How to sign in, as offered in the form.
@@ -204,6 +206,7 @@ impl Form {
             Msg::OAuthScopes(v) => self.oauth_scopes = v,
             Msg::Label(v) => self.label = v,
             Msg::Color(c) => self.color = c,
+            Msg::OpenLink(_) => {}
         }
         self.default_sign_in();
     }
@@ -317,6 +320,23 @@ impl Form {
         })
     }
 
+    /// What to show when adding the account failed. A refused password
+    /// for a provider that wants an app password says so, instead of the
+    /// server's raw answer.
+    pub fn describe_error(&self, error: &mail_core::Error) -> String {
+        match (error, config::preset_for_email(&self.email)) {
+            (mail_core::Error::Auth(_), Some(preset))
+                if !self.uses_browser() && preset.app_password_url.is_some() =>
+            {
+                fl!("error-app-password", provider = preset.label)
+            }
+            (mail_core::Error::Auth(_), _) if !self.uses_browser() => {
+                fl!("error-login-refused")
+            }
+            _ => error.to_string(),
+        }
+    }
+
     /// The account settings, or a message saying what is missing.
     pub fn config(&self) -> Result<AccountConfig, String> {
         let email = self.email.trim();
@@ -397,7 +417,8 @@ impl Form {
 
     pub fn view(&self) -> Element<'_, Msg> {
         let spacing = cosmic::theme::spacing();
-        let hint = config::preset_for_email(&self.email).and_then(|p| p.hint);
+        let preset = config::preset_for_email(&self.email);
+        let hint = preset.and_then(|p| p.hint);
 
         let mut account = settings::section();
         if self.editing.is_some() {
@@ -459,6 +480,15 @@ impl Form {
         }
         if let (Some(hint), false) = (hint, self.uses_browser()) {
             account = account.add(widget::text::caption(hint));
+        }
+        if let (Some(url), false) = (preset.and_then(|p| p.app_password_url), self.uses_browser())
+            && self.editing.is_none()
+        {
+            account = account.add(settings::item_row(vec![
+                widget::button::link(fl!("create-app-password"))
+                    .on_press(Msg::OpenLink(url))
+                    .into(),
+            ]));
         }
         if matches!(
             self.lookup,

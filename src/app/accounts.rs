@@ -31,6 +31,9 @@ impl App {
         let Some(form) = &mut self.form else {
             return Task::none();
         };
+        if let add_account::Msg::OpenLink(url) = msg {
+            return self.on_open_link(url.to_owned());
+        }
         let email_changed = matches!(msg, add_account::Msg::Email(_));
         form.update(msg);
         if email_changed && form.wants_lookup() {
@@ -84,6 +87,7 @@ impl App {
             }
             Ok(config) if config.auth.is_oauth() => {
                 form.busy = true;
+                let form = form.clone();
                 return cosmic::task::future(async move {
                     let open = |url: &str| {
                         if let Err(e) = open::that_detached(url) {
@@ -94,19 +98,20 @@ impl App {
                         service
                             .add_oauth_account(config, open)
                             .await
-                            .map_err(|e| e.to_string()),
+                            .map_err(|e| form.describe_error(&e)),
                     )
                 });
             }
             Ok(config) => {
                 form.busy = true;
                 let password = form.password.clone();
+                let form = form.clone();
                 return cosmic::task::future(async move {
                     Message::AccountAdded(
                         service
                             .add_account(config, password)
                             .await
-                            .map_err(|e| e.to_string()),
+                            .map_err(|e| form.describe_error(&e)),
                     )
                 });
             }
