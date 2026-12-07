@@ -74,8 +74,15 @@ impl App {
                         tracing::warn!("could not unblock: {e}");
                     }
                     self.blocked = service.blocked_senders().unwrap_or_default();
+                    // The servers' filters follow.
+                    let service = service.clone();
+                    return cosmic::task::future(async move {
+                        service.sync_filters().await;
+                        Message::FiltersSynced
+                    });
                 }
             }
+            Message::FiltersSynced => {}
             Message::SenderBlocked(pattern, result) => {
                 if let Ok(service) = &self.service {
                     self.blocked = service.blocked_senders().unwrap_or_default();
@@ -607,7 +614,7 @@ impl App {
                 if let Some(form) = &mut self.form
                     && form.lookup_gen == generation
                 {
-                    form.apply(found);
+                    form.apply(*found);
                 }
             }
             Message::SubmitAccount => return self.on_submit_account(),

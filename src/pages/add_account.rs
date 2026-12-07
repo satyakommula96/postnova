@@ -7,7 +7,7 @@ use cosmic::iced::Length;
 use cosmic::prelude::*;
 use cosmic::widget::{self, settings};
 use mail_core::autoconfig::{Discovered, Source};
-use mail_core::config::{self, AccountConfig, Auth, Security, ServerConfig};
+use mail_core::config::{self, AccountConfig, Auth, Protocol, Security, ServerConfig};
 use mail_core::db::ACCOUNT_COLORS;
 use mail_core::models::{Account, AccountId};
 use mail_core::oauth::{Builtin, Provider};
@@ -30,6 +30,11 @@ pub enum Msg {
     SmtpHost(String),
     SmtpPort(String),
     SmtpSecurity(usize),
+    /// IMAP and SMTP (0) or JMAP (1).
+    Protocol(usize),
+    JmapHost(String),
+    JmapPort(String),
+    JmapSecurity(usize),
     SignIn(usize),
     OAuthAuthUrl(String),
     OAuthTokenUrl(String),
@@ -75,6 +80,15 @@ pub struct Form {
     smtp_host: String,
     smtp_port: String,
     smtp_security: usize,
+    protocol: Protocol,
+    protocol_labels: Vec<String>,
+    jmap_host: String,
+    jmap_port: String,
+    jmap_security: usize,
+    /// The lookup found a JMAP server.
+    jmap_found: bool,
+    /// The lookup found the server's own OAuth server.
+    found_oauth: Option<Provider>,
     security_labels: Vec<String>,
     sign_in: SignIn,
     /// The sign-in method was chosen by hand; stop changing it automatically.
@@ -110,6 +124,13 @@ impl Default for Form {
             smtp_host: String::new(),
             smtp_port: "465".into(),
             smtp_security: 0,
+            protocol: Protocol::Imap,
+            protocol_labels: vec![fl!("protocol-imap"), fl!("protocol-jmap")],
+            jmap_host: String::new(),
+            jmap_port: "443".into(),
+            jmap_security: 0,
+            jmap_found: false,
+            found_oauth: None,
             security_labels: vec![
                 fl!("security-tls"),
                 fl!("security-starttls"),
@@ -137,7 +158,20 @@ impl Form {
     pub fn for_account(account: &Account) -> Self {
         let c = &account.config;
         let index = |s: Security| SECURITY.iter().position(|x| *x == s).unwrap_or(0);
+        let jmap = c.protocol == Protocol::Jmap;
         Self {
+            protocol: c.protocol,
+            jmap_host: if jmap {
+                c.imap.host.clone()
+            } else {
+                String::new()
+            },
+            jmap_port: if jmap {
+                c.imap.port.to_string()
+            } else {
+                "443".into()
+            },
+            jmap_security: if jmap { index(c.imap.security) } else { 0 },
             name: c.name.clone(),
             email: c.email.clone(),
             username: c.username.clone(),
@@ -180,6 +214,9 @@ impl Form {
                 self.lookup = Lookup::Idle;
                 if !self.edited_servers {
                     self.fill_servers();
+                    self.jmap_found = false;
+                    self.protocol = Protocol::Imap;
+                    self.found_oauth = None;
                 }
             }
             Msg::Password(v) => self.password = v,
@@ -192,6 +229,16 @@ impl Form {
             Msg::SmtpHost(v) => self.edit(|f| f.smtp_host = v),
             Msg::SmtpPort(v) => self.edit(|f| f.smtp_port = v),
             Msg::SmtpSecurity(i) => self.edit(|f| f.smtp_security = i),
+            Msg::Protocol(i) => {
+                self.protocol = if i == 1 {
+                    Protocol::Jmap
+                } else {
+                    Protocol::Imap
+                };
+            }
+            Msg::JmapHost(v) => self.edit(|f| f.jmap_host = v),
+            Msg::JmapPort(v) => self.edit(|f| f.jmap_port = v),
+            Msg::JmapSecurity(i) => self.edit(|f| f.jmap_security = i),
             Msg::SignIn(i) => {
                 self.chose_sign_in = true;
                 self.sign_in = if i == 1 {
@@ -220,6 +267,8 @@ impl Form {
         let builtin = Builtin::for_imap_host(&self.imap_host);
         self.sign_in = match builtin.map(Builtin::provider) {
             Some(Ok(_)) => SignIn::Browser,
+            // The server signs in on its own page.
+            None if self.found_oauth.is_some() => SignIn::Browser,
             _ => SignIn::Password,
         };
     }
@@ -235,6 +284,7 @@ impl Form {
         }
         match (self.sign_in, Builtin::for_imap_host(&self.imap_host)) {
             (SignIn::Browser, Some(b)) => fl!("sign-in-with", provider = b.label()),
+            (SignIn::Browser, None) if self.found_oauth.is_some() => fl!("sign-in-in-browser"),
             (SignIn::Browser, None) => fl!("sign-in-in-browser"),
             (SignIn::Password, _) => fl!("connect"),
         }
@@ -289,6 +339,15 @@ impl Form {
         self.smtp_host = c.smtp.host;
         self.smtp_port = c.smtp.port.to_string();
         self.smtp_security = index(c.smtp.security);
+        // JMAP when the server offers it: one connection does everything.
+        self.jmap_found = d.jmap.is_some();
+        self.found_oauth = d.oauth;
+        if let Some(j) = d.jmap {
+            self.jmap_host = j.host;
+            self.jmap_port = j.port.to_string();
+            self.jmap_security = index(j.security);
+            self.protocol = Protocol::Jmap;
+        }
         self.default_sign_in();
         // A guess is unverified: show the fields so they can be checked.
         if matches!(
@@ -303,6 +362,15 @@ impl Form {
     }
 
     fn lookup_status(&self) -> Option<String> {
+        let found = self.lookup_source()?;
+        Some(if self.jmap_found && self.protocol == Protocol::Jmap {
+            format!("{found} {}", fl!("lookup-jmap"))
+        } else {
+            found
+        })
+    }
+
+    fn lookup_source(&self) -> Option<String> {
         Some(match &self.lookup {
             Lookup::Idle => return None,
             Lookup::Searching => fl!("lookup-searching"),
@@ -356,6 +424,12 @@ impl Form {
                         Builtin::Microsoft => Auth::Microsoft,
                     }
                 }
+                // The server's own sign-in, unless endpoints were typed.
+                None if let (Some(found), true) =
+                    (&self.found_oauth, self.oauth_auth_url.trim().is_empty()) =>
+                {
+                    Auth::Custom(found.clone())
+                }
                 None => {
                     let (auth_url, token_url, client_id) = (
                         self.oauth_auth_url.trim(),
@@ -379,6 +453,7 @@ impl Form {
                             .collect(),
                         client_id: client_id.into(),
                         client_secret: None,
+                        registration_url: None,
                     })
                 }
             },
@@ -399,10 +474,25 @@ impl Form {
         } else {
             self.name.trim()
         };
+        let (imap, smtp) = match self.protocol {
+            Protocol::Imap => (
+                server(&self.imap_host, &self.imap_port, self.imap_security)?,
+                server(&self.smtp_host, &self.smtp_port, self.smtp_security)?,
+            ),
+            // The JMAP server goes where the incoming server is kept; the
+            // SMTP settings are unused, but kept for switching back.
+            Protocol::Jmap => {
+                let jmap = server(&self.jmap_host, &self.jmap_port, self.jmap_security)?;
+                let smtp = server(&self.smtp_host, &self.smtp_port, self.smtp_security)
+                    .unwrap_or_else(|_| jmap.clone());
+                (jmap, smtp)
+            }
+        };
         Ok(AccountConfig {
-            protocol: Default::default(),
+            protocol: self.protocol,
             carddav: None,
             caldav: None,
+            sieve: None,
             signature: String::new(),
             label: self.label.trim().to_owned(),
             name: name.into(),
@@ -412,8 +502,8 @@ impl Form {
             } else {
                 self.username.trim().into()
             },
-            imap: server(&self.imap_host, &self.imap_port, self.imap_security)?,
-            smtp: server(&self.smtp_host, &self.smtp_port, self.smtp_security)?,
+            imap,
+            smtp,
             auth,
         })
     }
@@ -481,6 +571,12 @@ impl Form {
         if let Some(status) = self.lookup_status() {
             account = account.add(widget::text::caption(status));
         }
+        if let (Some(oauth), true) = (&self.found_oauth, self.uses_browser()) {
+            account = account.add(widget::text::caption(fl!(
+                "sign-in-on-server",
+                server = oauth.name.as_str()
+            )));
+        }
         if let (Some(hint), false) = (hint, self.uses_browser()) {
             account = account.add(widget::text::caption(hint));
         }
@@ -524,45 +620,79 @@ impl Form {
             let security = |sel: usize, msg: fn(usize) -> Msg| {
                 widget::dropdown(&self.security_labels, Some(sel), msg)
             };
-            column = column
-                .push(
+            if self.editing.is_none() {
+                column = column.push(settings::section().add(settings::item(
+                    fl!("protocol"),
+                    widget::dropdown(
+                        &self.protocol_labels,
+                        Some(usize::from(self.protocol == Protocol::Jmap)),
+                        Msg::Protocol,
+                    ),
+                )));
+            }
+            if self.protocol == Protocol::Jmap {
+                column = column.push(
                     settings::section()
-                        .title(fl!("incoming-imap"))
+                        .title(fl!("jmap-server"))
                         .add(settings::item(
                             fl!("server"),
-                            input(&self.imap_host, Msg::ImapHost),
+                            input(&self.jmap_host, Msg::JmapHost),
                         ))
                         .add(settings::item(
                             fl!("port"),
-                            input(&self.imap_port, Msg::ImapPort),
+                            input(&self.jmap_port, Msg::JmapPort),
                         ))
                         .add(settings::item(
                             fl!("security"),
-                            security(self.imap_security, Msg::ImapSecurity),
+                            security(self.jmap_security, Msg::JmapSecurity),
                         ))
                         .add(settings::item(
                             fl!("username"),
                             input(&self.username, Msg::Username),
                         )),
-                )
-                .push(
-                    settings::section()
-                        .title(fl!("outgoing-smtp"))
-                        .add(settings::item(
-                            fl!("server"),
-                            input(&self.smtp_host, Msg::SmtpHost),
-                        ))
-                        .add(settings::item(
-                            fl!("port"),
-                            input(&self.smtp_port, Msg::SmtpPort),
-                        ))
-                        .add(settings::item(
-                            fl!("security"),
-                            security(self.smtp_security, Msg::SmtpSecurity),
-                        )),
                 );
+            } else {
+                column = column
+                    .push(
+                        settings::section()
+                            .title(fl!("incoming-imap"))
+                            .add(settings::item(
+                                fl!("server"),
+                                input(&self.imap_host, Msg::ImapHost),
+                            ))
+                            .add(settings::item(
+                                fl!("port"),
+                                input(&self.imap_port, Msg::ImapPort),
+                            ))
+                            .add(settings::item(
+                                fl!("security"),
+                                security(self.imap_security, Msg::ImapSecurity),
+                            ))
+                            .add(settings::item(
+                                fl!("username"),
+                                input(&self.username, Msg::Username),
+                            )),
+                    )
+                    .push(
+                        settings::section()
+                            .title(fl!("outgoing-smtp"))
+                            .add(settings::item(
+                                fl!("server"),
+                                input(&self.smtp_host, Msg::SmtpHost),
+                            ))
+                            .add(settings::item(
+                                fl!("port"),
+                                input(&self.smtp_port, Msg::SmtpPort),
+                            ))
+                            .add(settings::item(
+                                fl!("security"),
+                                security(self.smtp_security, Msg::SmtpSecurity),
+                            )),
+                    );
+            }
             if self.uses_browser()
                 && self.editing.is_none()
+                && self.found_oauth.is_none()
                 && Builtin::for_imap_host(&self.imap_host).is_none()
             {
                 column = column.push(
@@ -657,5 +787,84 @@ mod tests {
         assert_eq!(config.imap.security, Security::StartTls);
         assert_eq!(form.new_password().as_deref(), Some("secret"));
         assert_eq!(form.color, ACCOUNT_COLORS[0]);
+    }
+
+    #[test]
+    fn a_found_jmap_server_is_used() {
+        let mut form = Form::default();
+        form.update(Msg::Email("ada@example.org".into()));
+        form.update(Msg::Password("secret".into()));
+        let mut found = mail_core::autoconfig::Discovered {
+            config: config::guess_config("Ada", "ada@example.org"),
+            source: Source::Srv,
+            oauth_only: false,
+            jmap: Some(ServerConfig {
+                host: "mail.example.org".into(),
+                port: 443,
+                security: Security::Tls,
+            }),
+            oauth: None,
+        };
+        Form::apply(&mut form, found.clone());
+        let config = form.config().unwrap();
+        assert_eq!(config.protocol, Protocol::Jmap);
+        assert_eq!(config.imap.host, "mail.example.org");
+        assert_eq!(config.smtp.host, "smtp.example.org");
+
+        // IMAP can still be chosen.
+        form.update(Msg::Protocol(0));
+        let config = form.config().unwrap();
+        assert_eq!(config.protocol, Protocol::Imap);
+        assert_eq!(config.imap.host, "imap.example.org");
+
+        // A new address forgets the JMAP server.
+        form.update(Msg::Protocol(1));
+        form.update(Msg::Email("bob@example.net".into()));
+        assert_eq!(form.config().unwrap().protocol, Protocol::Imap);
+        found.jmap = None;
+        Form::apply(&mut form, found);
+        assert_eq!(form.config().unwrap().protocol, Protocol::Imap);
+    }
+
+    #[test]
+    fn editing_a_jmap_account_shows_its_jmap_server() {
+        let mut account = account();
+        account.config.protocol = Protocol::Jmap;
+        account.config.imap.host = "jmap.example.org".into();
+        let form = Form::for_account(&account);
+        let config = form.config().unwrap();
+        assert_eq!(config.protocol, Protocol::Jmap);
+        assert_eq!(config.imap, account.config.imap);
+    }
+
+    #[test]
+    fn a_server_with_its_own_sign_in_is_signed_in_with() {
+        let mut form = Form::default();
+        form.update(Msg::Email("ada@example.org".into()));
+        let provider = Provider {
+            name: "mail.example.org".into(),
+            auth_url: "https://mail.example.org/login".into(),
+            token_url: "https://mail.example.org/auth/token".into(),
+            scopes: vec!["urn:ietf:params:oauth:scope:mail".into()],
+            client_id: String::new(),
+            client_secret: None,
+            registration_url: Some("https://mail.example.org/auth/register".into()),
+        };
+        Form::apply(
+            &mut form,
+            mail_core::autoconfig::Discovered {
+                config: config::guess_config("Ada", "ada@example.org"),
+                source: Source::Srv,
+                oauth_only: false,
+                jmap: None,
+                oauth: Some(provider.clone()),
+            },
+        );
+        assert!(form.uses_browser(), "browser sign-in by default");
+        assert_eq!(form.config().unwrap().auth, Auth::Custom(provider));
+        // A password still works when chosen.
+        form.update(Msg::SignIn(0));
+        form.update(Msg::Password("secret".into()));
+        assert_eq!(form.config().unwrap().auth, Auth::Password);
     }
 }

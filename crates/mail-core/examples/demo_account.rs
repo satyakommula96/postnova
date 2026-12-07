@@ -33,6 +33,7 @@ fn main() {
         protocol: Default::default(),
         carddav: None,
         caldav: None,
+        sieve: None,
         auth: Default::default(),
         signature: "Alex Morgan\nLumenworks".into(),
         label: "Work".into(),
