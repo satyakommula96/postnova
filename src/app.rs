@@ -523,6 +523,8 @@ pub enum Message {
     CloseMoveMenu,
     CloseTab(MessageId),
     LogoLoaded(String, Option<Vec<u8>>),
+    /// A contact photo, as square RGBA pixels, for an address.
+    PhotoLoaded(String, Option<Vec<u8>>),
     SignatureAccount(usize),
     SignatureEdit(cosmic::iced::widget::text_editor::Action),
     SaveSignature,
@@ -644,6 +646,10 @@ pub struct App {
     /// Downloaded sender logos, and domains already asked for.
     logos: message_list::Logos,
     logos_requested: HashSet<String>,
+    /// Contact photos from the address books, and addresses already
+    /// looked up (both cleared when the address books change).
+    photos: message_list::Photos,
+    photos_requested: HashSet<String>,
     /// Open message tabs (head message, subject); the active one is
     /// `selected`.
     tabs: Vec<(MessageId, String)>,

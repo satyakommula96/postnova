@@ -135,6 +135,16 @@ fn normalize(bytes: &[u8]) -> Option<image::RgbaImage> {
     )
 }
 
+/// A photo squared (cropped to its middle) to `SIZE`×`SIZE` RGBA.
+pub fn square(bytes: &[u8]) -> Option<Pixels> {
+    let img = image::load_from_memory(bytes).ok()?;
+    Some(
+        img.resize_to_fill(SIZE, SIZE, image::imageops::FilterType::Lanczos3)
+            .to_rgba8()
+            .into_raw(),
+    )
+}
+
 fn decode(bytes: &[u8]) -> Option<Pixels> {
     normalize(bytes).map(image::RgbaImage::into_raw)
 }
@@ -214,6 +224,9 @@ mod tests {
             )
             .unwrap();
         assert!(decode(&tiny).is_none());
+        // Photos of any size are squared.
+        assert_eq!(square(&tiny).unwrap().len(), (SIZE * SIZE * 4) as usize);
+        assert!(square(b"not an image").is_none());
     }
 
     /// Network access; run with `cargo test -- --ignored`.

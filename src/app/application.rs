@@ -92,6 +92,8 @@ impl cosmic::Application for App {
             account_labels: Vec::new(),
             logos: Default::default(),
             logos_requested: HashSet::new(),
+            photos: Default::default(),
+            photos_requested: HashSet::new(),
             tabs: Vec::new(),
             tabs_shown: false,
             move_menu: false,
@@ -399,7 +401,7 @@ impl cosmic::Application for App {
         // Render (or re-render) open HTML messages whose inputs changed.
         let render = self.render_missing();
         let previews = self.load_previews();
-        let logos = self.load_logos();
+        let logos = Task::batch([self.load_logos(), self.load_photos()]);
         let badge = self.update_badge();
         let composer = self.sync_composer_window();
         let unlock = self.unlock_missing();

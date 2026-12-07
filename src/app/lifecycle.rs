@@ -43,6 +43,11 @@ impl App {
                 self.notice = Some(format!("{}: {error}", name.unwrap_or_default()));
             }
             Event::OutboxChanged => self.reload_outbox(),
+            Event::ContactsChanged(_) => {
+                self.photos.clear();
+                self.photos_requested.clear();
+                return self.load_photos();
+            }
             Event::Backfill(_, folder, have, total) => {
                 self.backfill = (have < total).then_some((folder, have, total));
             }

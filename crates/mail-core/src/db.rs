@@ -164,6 +164,13 @@ CREATE TABLE address_book_sync (
     PRIMARY KEY (account_id, book)
 );
 "#,
+    r#"
+-- The card's photo (image file bytes), repeated on each of its addresses.
+-- Cards already cached are downloaded again to get theirs.
+ALTER TABLE address_book ADD COLUMN photo BLOB;
+UPDATE address_book SET etag = NULL;
+DELETE FROM address_book_sync;
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
@@ -459,9 +466,9 @@ impl Db {
             )?;
             for email in &card.emails {
                 tx.execute(
-                    "INSERT OR IGNORE INTO address_book (account_id, href, etag, name, email)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![account, card.href, card.etag, card.name, email],
+                    "INSERT OR IGNORE INTO address_book (account_id, href, etag, name, email, photo)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![account, card.href, card.etag, card.name, email, card.photo],
                 )?;
             }
         }
@@ -472,6 +479,19 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The photo on an address-book card with this address, if any.
+    pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT photo FROM address_book
+                 WHERE lower(email) = lower(?1) AND photo IS NOT NULL LIMIT 1",
+                [email],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Forgets address books the server no longer has.
@@ -1921,6 +1941,7 @@ mod tests {
             etag: Some("\"1\"".into()),
             name: Some(name.into()),
             emails: emails.iter().map(|e| (*e).to_owned()).collect(),
+            photo: Some(b"JPEG".to_vec()),
         };
         // Seen in mail under another name.
         note_contacts(
@@ -1965,6 +1986,11 @@ mod tests {
         .unwrap();
         let found = db.contacts("ada", 10).unwrap();
         assert_eq!(found[0].name.as_deref(), Some("Ada Lovelace"), "{found:?}");
+        assert_eq!(
+            db.contact_photo("ADA@x.org").unwrap().as_deref(),
+            Some(&b"JPEG"[..])
+        );
+        assert_eq!(db.contact_photo("adam@y.org").unwrap(), None);
         assert_eq!(found.len(), 3, "one row per address: {found:?}");
         assert_eq!(
             db.book_token(account.id, book).unwrap().as_deref(),
@@ -1991,6 +2017,7 @@ mod tests {
         let found = db.contacts("ada", 10).unwrap();
         assert_eq!(found.len(), 2);
         assert!(found.iter().all(|a| a.email != "ada@home.net"));
+        assert_eq!(db.contact_photo("ADA@x.org").unwrap(), None);
 
         // A book gone from the server takes its cards along.
         db.apply_book_changes(

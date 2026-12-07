@@ -74,6 +74,53 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// What stands in for senders' initials, for the list and the reader.
+    pub(super) fn pictures(&self) -> message_list::Pictures<'_> {
+        message_list::Pictures {
+            photos: &self.photos,
+            logos: self.settings.sender_logos.then_some(&self.logos),
+        }
+    }
+
+    /// Looks up address-book photos for the listed and open messages'
+    /// senders. Each address is looked up once until the address books
+    /// change.
+    pub(super) fn load_photos(&mut self) -> Task<Message> {
+        const PER_PASS: usize = 24;
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        let senders = self
+            .messages
+            .iter()
+            .take(200)
+            .chain(self.conversation.iter())
+            .map(|m| m.from.email.to_lowercase());
+        for email in senders {
+            if tasks.len() >= PER_PASS {
+                break;
+            }
+            if email.is_empty() || !self.photos_requested.insert(email.clone()) {
+                continue;
+            }
+            let service = service.clone();
+            tasks.push(cosmic::task::future(async move {
+                let pixels = match service.contact_photo(&email) {
+                    Ok(Some(bytes)) => {
+                        tokio::task::spawn_blocking(move || crate::logos::square(&bytes))
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                    _ => None,
+                };
+                Message::PhotoLoaded(email, pixels)
+            }));
+        }
+        Task::batch(tasks)
+    }
+
     pub(super) fn load_previews(&mut self) -> Task<Message> {
         const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
         let Ok(service) = self.service.clone() else {

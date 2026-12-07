@@ -147,11 +147,16 @@ Done (`mail-core/src/dav.rs`, shared with CalDAV later, and `carddav.rs`):
 - Each account's books are synced in the background with its mail, at most every half hour.
 - Tested against Stalwart in CI: a card added, changed and deleted by another app.
 
+- The providers' own servers: Fastmail, iCloud, Yahoo and Mailbox.org accounts (found by
+  their incoming server, so custom domains hosted there too) use the provider's CardDAV and
+  CalDAV addresses with the mail login (an app password). Gmail is left out: Google's servers
+  need OAuth permissions Postnova does not ask for.
+- Photos on the cards (embedded ones only; links to pictures elsewhere are not followed) are
+  shown in place of the sender's initials, before sender logos.
+
 Next:
 
-- The providers' own CardDAV servers (iCloud, Fastmail, Yahoo, Google with an OAuth scope),
-  which are skipped for now.
-- Contact photos for sender avatars.
+- Gmail's address book and calendar, if Postnova asks Google for those permissions.
 - JMAP Contacts for JMAP accounts once the spec and Stalwart's support settle.
 
 ## Stage 6: calendars over CalDAV (large) ✅ first step

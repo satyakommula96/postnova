@@ -110,6 +110,10 @@ pub struct Preset {
     /// Where to make an app password, for providers that refuse the
     /// account's normal password over IMAP.
     pub app_password_url: Option<&'static str>,
+    /// Where the provider's address books (CardDAV) and calendars (CalDAV)
+    /// are found. `None`: none Postnova can use with the mail login.
+    pub carddav: Option<&'static str>,
+    pub caldav: Option<&'static str>,
 }
 
 pub const PRESETS: &[Preset] = &[
@@ -122,6 +126,8 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Microsoft accounts need Microsoft sign-in, which is coming soon."),
         oauth_only: true,
         app_password_url: None,
+        carddav: None,
+        caldav: None,
     },
     Preset {
         label: "Zoho Mail",
@@ -132,6 +138,8 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Use an app password if two-factor sign-in is on."),
         oauth_only: false,
         app_password_url: None,
+        carddav: None,
+        caldav: None,
     },
     Preset {
         label: "Gmail",
@@ -142,6 +150,8 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Gmail needs an app password, not your usual Google password."),
         oauth_only: false,
         app_password_url: Some("https://myaccount.google.com/apppasswords"),
+        carddav: None,
+        caldav: None,
     },
     Preset {
         label: "Fastmail",
@@ -152,6 +162,8 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Use an app password."),
         oauth_only: false,
         app_password_url: None,
+        carddav: Some("https://carddav.fastmail.com/.well-known/carddav"),
+        caldav: Some("https://caldav.fastmail.com/.well-known/caldav"),
     },
     Preset {
         label: "iCloud",
@@ -162,6 +174,8 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Use an app-specific password."),
         oauth_only: false,
         app_password_url: Some("https://account.apple.com/account/manage"),
+        carddav: Some("https://contacts.icloud.com/.well-known/carddav"),
+        caldav: Some("https://caldav.icloud.com/.well-known/caldav"),
     },
     Preset {
         label: "Yahoo",
@@ -172,6 +186,8 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Use an app password."),
         oauth_only: false,
         app_password_url: Some("https://login.yahoo.com/account/security"),
+        carddav: Some("https://carddav.address.yahoo.com/.well-known/carddav"),
+        caldav: Some("https://caldav.calendar.yahoo.com/.well-known/caldav"),
     },
     Preset {
         label: "Mailbox.org",
@@ -182,6 +198,8 @@ pub const PRESETS: &[Preset] = &[
         hint: None,
         oauth_only: false,
         app_password_url: None,
+        carddav: Some("https://dav.mailbox.org/.well-known/carddav"),
+        caldav: Some("https://dav.mailbox.org/.well-known/caldav"),
     },
     Preset {
         label: "Proton Mail Bridge",
@@ -192,6 +210,8 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Use the password shown in Proton Mail Bridge."),
         oauth_only: false,
         app_password_url: None,
+        carddav: None,
+        caldav: None,
     },
 ];
 
@@ -201,6 +221,14 @@ pub fn preset_for_email(email: &str) -> Option<&'static Preset> {
     PRESETS
         .iter()
         .find(|p| p.domains.contains(&domain.as_str()))
+}
+
+/// The preset whose incoming server is `host`: the provider an account
+/// really uses, custom domains included.
+pub fn preset_for_server(host: &str) -> Option<&'static Preset> {
+    PRESETS
+        .iter()
+        .find(|p| p.imap.0.eq_ignore_ascii_case(host.trim_end_matches('.')))
 }
 
 /// The preset for a custom domain whose mail is hosted by a known provider,

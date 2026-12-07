@@ -27,4 +27,7 @@ pub enum Event {
     OutboxChanged,
     /// A message from the outbox was sent (its subject).
     OutboxSent(AccountId, String),
+    /// The account's address books changed (CardDAV): names and photos
+    /// may be new.
+    ContactsChanged(AccountId),
 }

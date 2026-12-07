@@ -988,7 +988,8 @@ async fn address_book_contacts_are_suggested() {
     let card = book.join(&format!("{tag}.vcf")).unwrap();
     let put = |email: &str| {
         format!(
-            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{tag}\r\nFN:Ada {tag}\r\nEMAIL:{email}\r\nEND:VCARD\r\n"
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{tag}\r\nFN:Ada {tag}\r\nEMAIL:{email}\r\n\
+             PHOTO;ENCODING=b;TYPE=PNG:UE5HREFUQQ==\r\nEND:VCARD\r\n"
         )
     };
     let first = format!("{tag}@analytical.example");
@@ -1005,6 +1006,11 @@ async fn address_book_contacts_are_suggested() {
     assert_eq!(
         found[0].name.as_deref(),
         Some(format!("Ada {tag}").as_str())
+    );
+    assert_eq!(
+        s.contact_photo(&first).unwrap().as_deref(),
+        Some(&b"PNGDATA"[..]),
+        "the card's photo"
     );
 
     // Changed elsewhere: only what changed is fetched, and the old

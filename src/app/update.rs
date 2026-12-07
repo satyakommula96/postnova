@@ -396,6 +396,13 @@ impl App {
                 self.settings.sender_logos = on;
                 self.settings.save();
             }
+            Message::PhotoLoaded(email, pixels) => {
+                if let Some(pixels) = pixels {
+                    let size = crate::logos::SIZE;
+                    self.photos
+                        .insert(email, widget::image::Handle::from_rgba(size, size, pixels));
+                }
+            }
             Message::LogoLoaded(domain, pixels) => {
                 if let Some(pixels) = pixels {
                     let size = crate::logos::SIZE;
