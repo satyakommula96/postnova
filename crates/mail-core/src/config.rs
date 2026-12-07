@@ -21,6 +21,18 @@ pub struct ServerConfig {
     pub security: Security,
 }
 
+/// How the app talks to the account's server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    /// IMAP to read, SMTP to send: every account so far.
+    #[default]
+    Imap,
+    /// JMAP (RFC 8620/8621) for both. Not supported yet: connecting fails
+    /// with a message saying so.
+    Jmap,
+}
+
 /// How the account signs in to its servers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Auth {
@@ -69,6 +81,9 @@ pub struct AccountConfig {
     /// display name is used when empty.
     #[serde(default)]
     pub label: String,
+    /// Accounts saved before this existed are IMAP accounts.
+    #[serde(default)]
+    pub protocol: Protocol,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +209,7 @@ impl Preset {
             security,
         };
         AccountConfig {
+            protocol: Default::default(),
             auth: Default::default(),
             signature: String::new(),
             label: String::new(),
@@ -210,6 +226,7 @@ impl Preset {
 pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
     AccountConfig {
+        protocol: Default::default(),
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
@@ -232,6 +249,16 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accounts_saved_before_protocols_are_imap() {
+        let mut saved = serde_json::to_value(guess_config("Ada", "ada@example.org")).unwrap();
+        saved.as_object_mut().unwrap().remove("protocol");
+        let config: AccountConfig = serde_json::from_value(saved).unwrap();
+        assert_eq!(config.protocol, Protocol::Imap);
+        let jmap = serde_json::to_value(Protocol::Jmap).unwrap();
+        assert_eq!(jmap, "jmap");
+    }
 
     #[test]
     fn finds_preset_case_insensitively() {
