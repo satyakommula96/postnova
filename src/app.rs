@@ -335,7 +335,13 @@ pub enum Message {
     OutboxCancel(i64),
     /// Answer the invitation in a message.
     RespondInvite(MessageId, mail_core::calendar::PartStat),
-    InviteAnswered(MessageId, mail_core::calendar::PartStat, Result<(), String>),
+    /// An invitation was answered; `true` when the account's calendar
+    /// changed too.
+    InviteAnswered(
+        MessageId,
+        mail_core::calendar::PartStat,
+        Result<bool, String>,
+    ),
     /// The computer woke up from suspend.
     Resumed,
     SetNotifyFolder(FolderId, bool),

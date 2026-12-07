@@ -180,12 +180,25 @@ Next:
 - Contact photos for sender avatars.
 - JMAP Contacts for JMAP accounts once the spec and Stalwart's support settle.
 
-## Stage 6: calendars over CalDAV (large)
+## Stage 6: calendars over CalDAV (large) ✅ first step
 
 Also on the roadmap ("a full calendar").
 
-- First step, small: answering an invitation also puts the event into the user's CalDAV
-  calendar, with its status. `calendar.rs` already parses and replies to invitations.
+Done (`mail-core/src/caldav.rs`, on the WebDAV layer of stage 5):
+
+- Answering an invitation also puts the meeting into the user's calendar, found from
+  `/.well-known/caldav` (`AccountConfig::caldav` overrides it): the invitation as received,
+  without its METHOD, with the user's PARTSTAT. A copy already in a calendar (found by UID with
+  a `calendar-query`) is updated in place; declining takes it out.
+- The organizer is marked `SCHEDULE-AGENT=CLIENT` (RFC 6638), so a server that does scheduling
+  itself does not send the organizer a second answer: Postnova already mailed one.
+- The calendar is best effort: the answer counts as sent even when the calendar could not be
+  changed, and the toast says when it was.
+- Tested against Stalwart in CI: accepted, then declined.
+
+Next:
+
+- A cancellation (METHOD:CANCEL) takes the meeting out of the calendar when opened.
 - Then a read-only agenda view (today / this week) in the app, synced with
   `sync-collection`.
 - A full editable calendar is a product of its own; decide then whether it belongs in a mail

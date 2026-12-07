@@ -89,6 +89,10 @@ pub struct AccountConfig {
     /// `/.well-known/carddav` on the account's server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carddav: Option<String>,
+    /// Where to look for calendars (CalDAV); by default
+    /// `/.well-known/caldav` on the account's server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caldav: Option<String>,
     /// The ManageSieve server for server-side filters; by default the
     /// incoming server's host on port 4190.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +224,7 @@ impl Preset {
         AccountConfig {
             protocol: Default::default(),
             carddav: None,
+            caldav: None,
             sieve: None,
             auth: Default::default(),
             signature: String::new(),
@@ -239,6 +244,7 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     AccountConfig {
         protocol: Default::default(),
         carddav: None,
+        caldav: None,
         sieve: None,
         auth: Default::default(),
         signature: String::new(),

@@ -6,6 +6,7 @@
 pub mod autoconfig;
 pub mod autocrypt;
 pub mod backend;
+pub mod caldav;
 pub mod calendar;
 pub mod carddav;
 pub mod compose;

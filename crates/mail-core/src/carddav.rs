@@ -117,30 +117,6 @@ pub fn read_vcard(text: &str) -> (Option<String>, Vec<String>) {
     (full_name.or(structured), emails)
 }
 
-/// The web origin of the account's server: the JMAP server itself, or the
-/// incoming server's host over HTTPS.
-pub fn origin(config: &crate::config::AccountConfig) -> String {
-    use crate::config::{Protocol, Security};
-    let server = &config.imap;
-    match (config.protocol, server.security) {
-        (Protocol::Jmap, Security::None) => format!("http://{}:{}", server.host, server.port),
-        (Protocol::Jmap, _) if server.port != 443 => {
-            format!("https://{}:{}", server.host, server.port)
-        }
-        _ => format!("https://{}", server.host),
-    }
-}
-
-/// Where to start looking: the account's own setting, or
-/// `/.well-known/carddav` on its server (`origin`, `https://host[:port]`).
-pub fn start_url(setting: Option<&str>, origin: &str) -> Result<Url> {
-    let url = match setting {
-        Some(url) => url.to_owned(),
-        None => format!("{}/.well-known/carddav", origin.trim_end_matches('/')),
-    };
-    Url::parse(&url).map_err(|e| Error::Message(format!("bad CardDAV address {url}: {e}")))
-}
-
 const PROP_HOME: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
   <d:prop><d:current-user-principal/><c:addressbook-home-set/></d:prop>
@@ -151,35 +127,9 @@ const PROP_BOOKS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 
 /// The account's address books, from where discovery starts.
 pub async fn address_books(dav: &Dav, start: &Url) -> Result<Vec<Url>> {
-    let (at, found) = dav
-        .multistatus("PROPFIND", start, "0", PROP_HOME.into())
+    let home = dav
+        .home_set(start, PROP_HOME, "addressbook-home-set")
         .await?;
-    let first = |name: &str| {
-        found
-            .responses
-            .iter()
-            .find_map(|r| r.prop(name).and_then(|p| p.hrefs().into_iter().next()))
-    };
-    let home = match first("addressbook-home-set") {
-        Some(home) => home,
-        None => {
-            let principal =
-                first("current-user-principal").ok_or(Error::NotFound("CardDAV principal"))?;
-            let url = dav::resolve(&at, &principal)?;
-            let (_, found) = dav
-                .multistatus("PROPFIND", &url, "0", PROP_HOME.into())
-                .await?;
-            found
-                .responses
-                .iter()
-                .find_map(|r| {
-                    r.prop("addressbook-home-set")
-                        .and_then(|p| p.hrefs().into_iter().next())
-                })
-                .ok_or(Error::NotFound("CardDAV address books"))?
-        }
-    };
-    let home = dav::resolve(&at, &home)?;
     let (at, listing) = dav
         .multistatus("PROPFIND", &home, "1", PROP_BOOKS.into())
         .await?;
@@ -305,21 +255,5 @@ mod tests {
         assert_eq!(name.as_deref(), Some("Grace Hopper"));
         let (name, _) = read_vcard("BEGIN:VCARD\nFN:Smith\\, John\nEND:VCARD\n");
         assert_eq!(name.as_deref(), Some("Smith, John"));
-    }
-
-    #[test]
-    fn the_start_url() {
-        assert_eq!(
-            start_url(None, "https://mail.example.org")
-                .unwrap()
-                .as_str(),
-            "https://mail.example.org/.well-known/carddav"
-        );
-        assert_eq!(
-            start_url(Some("http://127.0.0.1:18080/dav/card/"), "x")
-                .unwrap()
-                .as_str(),
-            "http://127.0.0.1:18080/dav/card/"
-        );
     }
 }

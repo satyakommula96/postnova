@@ -613,14 +613,21 @@ impl App {
         &mut self,
         id: MessageId,
         status: mail_core::calendar::PartStat,
-        result: Result<(), String>,
+        result: Result<bool, String>,
     ) -> Task<Message> {
         match result {
-            Ok(()) => {
+            Ok(in_calendar) => {
                 self.invite_answers.insert(id, Some(status));
+                let text = match (in_calendar, status) {
+                    (false, _) => fl!("invite-answer-sent"),
+                    (true, mail_core::calendar::PartStat::Declined) => {
+                        fl!("invite-answer-sent-removed")
+                    }
+                    (true, _) => fl!("invite-answer-sent-calendar"),
+                };
                 return self
                     .toasts
-                    .push(widget::toaster::Toast::new(fl!("invite-answer-sent")))
+                    .push(widget::toaster::Toast::new(text))
                     .map(cosmic::Action::App);
             }
             Err(e) => {

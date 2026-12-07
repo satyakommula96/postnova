@@ -93,6 +93,9 @@ pub struct Invite {
     /// DTSTART and DTEND lines and the time zones they use, repeated in
     /// replies so the organizer's calendar matches them up.
     time_lines: Vec<String>,
+    /// The iCalendar object as received, for the user's own calendar.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    source: String,
 }
 
 impl Invite {
@@ -127,6 +130,7 @@ impl Invite {
             attendees: Vec::new(),
             organizer_line: None,
             time_lines: Vec::new(),
+            source: ics.to_owned(),
         };
         let mut depth = 0;
         let mut used_zones: Vec<String> = Vec::new();
@@ -229,6 +233,98 @@ impl Invite {
     }
 }
 
+impl Invite {
+    /// The meeting as an event for the user's own calendar (CalDAV): the
+    /// invitation without its METHOD, with `status` as the answer of the
+    /// attendee among `addresses`, and with the organizer marked
+    /// `SCHEDULE-AGENT=CLIENT` (RFC 6638) so the server leaves telling the
+    /// organizer to us. `None` for an invitation cached before its original
+    /// text was kept.
+    pub fn calendar_object(&self, addresses: &[String], status: PartStat) -> Option<String> {
+        if self.source.is_empty() {
+            return None;
+        }
+        let mine = |line: &Line| {
+            address(line)
+                .is_some_and(|a| addresses.iter().any(|m| m.eq_ignore_ascii_case(&a.email)))
+        };
+        let mut out = Vec::new();
+        for line in unfold(&self.source) {
+            out.push(match line.name.as_str() {
+                "METHOD" => continue,
+                "ATTENDEE" if mine(&line) => with_params(
+                    &line.raw,
+                    &[("PARTSTAT", Some(status.as_ical())), ("RSVP", None)],
+                ),
+                "ORGANIZER" => with_params(&line.raw, &[("SCHEDULE-AGENT", Some("CLIENT"))]),
+                _ => line.raw,
+            });
+        }
+        Some(out.iter().map(|l| fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n")
+    }
+}
+
+/// Where the value of a content line starts: at the first colon outside
+/// quotes.
+fn value_start(raw: &str) -> Option<usize> {
+    let mut quoted = false;
+    raw.char_indices().find_map(|(i, c)| {
+        match c {
+            '"' => quoted = !quoted,
+            ':' if !quoted => return Some(i),
+            _ => {}
+        }
+        None
+    })
+}
+
+/// `raw` with its parameters changed: each `(name, Some(value))` set (in
+/// place, or added at the end), each `(name, None)` removed. The other
+/// parameters stay as written.
+fn with_params(raw: &str, changes: &[(&str, Option<&str>)]) -> String {
+    let Some(colon) = value_start(raw) else {
+        return raw.to_owned();
+    };
+    let (head, value) = (&raw[..colon], &raw[colon..]);
+    // The parameters, split on semicolons outside quotes.
+    let mut parts: Vec<String> = Vec::new();
+    let mut quoted = false;
+    let mut current = String::new();
+    for c in head.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                current.push(c);
+            }
+            ';' if !quoted => parts.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    parts.push(current);
+    let mut left: Vec<(&str, Option<&str>)> = changes.to_vec();
+    let mut out = parts.remove(0);
+    for part in parts {
+        let key = part.split('=').next().unwrap_or_default().trim();
+        match left.iter().position(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            Some(i) => {
+                if let (k, Some(v)) = left.remove(i) {
+                    out.push_str(&format!(";{k}={v}"));
+                }
+            }
+            None => {
+                out.push(';');
+                out.push_str(&part);
+            }
+        }
+    }
+    for (k, v) in left {
+        if let Some(v) = v {
+            out.push_str(&format!(";{k}={v}"));
+        }
+    }
+    out + value
+}
+
 /// One content line: name, parameters and value.
 #[derive(Debug, Clone)]
 struct Line {
@@ -265,16 +361,7 @@ fn unfold(ics: &str) -> Vec<Line> {
 }
 
 fn split_line(raw: &str) -> Option<Line> {
-    // The value starts at the first colon outside quotes.
-    let mut quoted = false;
-    let colon = raw.char_indices().find_map(|(i, c)| {
-        match c {
-            '"' => quoted = !quoted,
-            ':' if !quoted => return Some(i),
-            _ => {}
-        }
-        None
-    })?;
+    let colon = value_start(raw)?;
     let (head, value) = (&raw[..colon], &raw[colon + 1..]);
     let mut parts = head.split(';');
     let name = parts.next()?.trim().to_ascii_uppercase();
@@ -589,6 +676,53 @@ END:VCALENDAR\r
         let back = Invite::parse(&reply).unwrap();
         assert_eq!(back.method, Method::Reply);
         assert_eq!(back.attendees[0].status, PartStat::Accepted);
+    }
+
+    #[test]
+    fn the_event_for_my_calendar() {
+        let i = Invite::parse(INVITE).unwrap();
+        let event = i
+            .calendar_object(&["bob@example.org".into()], PartStat::Tentative)
+            .unwrap();
+        assert!(!event.contains("METHOD"), "{event}");
+        let unfolded = event.replace("\r\n ", "");
+        assert!(
+            unfolded.contains(
+                "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;CN=Bob Builder;X-NUM-GUESTS=0:mailto:bob@example.org\r\n"
+            ),
+            "{event}"
+        );
+        assert!(
+            unfolded.contains(
+                "ORGANIZER;CN=Ada Lovelace;SCHEDULE-AGENT=CLIENT:mailto:ada@example.org\r\n"
+            ),
+            "{event}"
+        );
+        // Everything else is kept: the time zone, the alarm, the times.
+        assert!(unfolded.contains("BEGIN:VTIMEZONE\r\nTZID:Asia/Kolkata"));
+        assert!(unfolded.contains("BEGIN:VALARM"));
+        let back = Invite::parse(&event).unwrap();
+        assert_eq!(back.start, i.start);
+        assert_eq!(back.attendees[0].status, PartStat::Tentative);
+        assert_eq!(back.method, Method::Other);
+    }
+
+    #[test]
+    fn parameters_are_changed_in_place() {
+        assert_eq!(
+            with_params(
+                "ATTENDEE;RSVP=TRUE;CN=\"Doe; Jane: QA\";PARTSTAT=NEEDS-ACTION:mailto:j@x",
+                &[("PARTSTAT", Some("ACCEPTED")), ("RSVP", None)]
+            ),
+            "ATTENDEE;CN=\"Doe; Jane: QA\";PARTSTAT=ACCEPTED:mailto:j@x"
+        );
+        assert_eq!(
+            with_params(
+                "ORGANIZER:mailto:a@x",
+                &[("SCHEDULE-AGENT", Some("CLIENT"))]
+            ),
+            "ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:a@x"
+        );
     }
 
     #[test]

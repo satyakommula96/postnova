@@ -325,6 +325,7 @@ pub fn parse_autoconfig(xml: &str, name: &str, email: &str) -> Option<Discovered
         config: AccountConfig {
             protocol: Default::default(),
             carddav: None,
+            caldav: None,
             sieve: None,
             auth: Default::default(),
             signature: String::new(),
@@ -499,6 +500,7 @@ async fn srv(resolver: &TokioResolver, name: &str, email: &str) -> Option<Accoun
     Some(AccountConfig {
         protocol: Default::default(),
         carddav: None,
+        caldav: None,
         sieve: None,
         auth: Default::default(),
         signature: String::new(),
@@ -540,6 +542,7 @@ async fn probe(name: &str, email: &str, domain: &str) -> Option<AccountConfig> {
     Some(AccountConfig {
         protocol: Default::default(),
         carddav: None,
+        caldav: None,
         sieve: None,
         auth: Default::default(),
         signature: String::new(),

@@ -19,6 +19,7 @@ fn config() -> AccountConfig {
     AccountConfig {
         protocol: Default::default(),
         carddav: None,
+        caldav: None,
         sieve: None,
         auth: Default::default(),
         signature: String::new(),
