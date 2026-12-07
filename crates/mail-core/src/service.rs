@@ -1175,7 +1175,22 @@ impl MailService {
         } else {
             tracing::debug!(folder = folder.path, "unchanged, skipped");
         }
+        // Older mail is fetched even when nothing changed: otherwise turning
+        // on full history would do nothing for a quiet folder until new mail
+        // arrived in it.
+        let missing = now.messages.is_some_and(|total| {
+            (self
+                .db
+                .lock()
+                .unwrap()
+                .uids(folder.id)
+                .map_or(0, |u| u.len()) as u32)
+                < total
+        });
         self.db.lock().unwrap().set_folder_state(folder.id, now)?;
+        if missing {
+            self.backfill(session, account, folder).await;
+        }
         Ok(true)
     }
 

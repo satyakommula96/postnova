@@ -872,18 +872,55 @@ pub async fn delete_by_message_id(
         return Ok(0);
     }
     session.select(folder).await?;
-    let uids: Vec<u32> = session
+    let mut uids: Vec<u32> = session
         .uid_search(format!("HEADER Message-ID \"{id}\""))
         .await?
         .into_iter()
         .collect();
     drain(session);
     if uids.is_empty() {
+        // Some servers (Stalwart) do not search the Message-ID header and
+        // find nothing: compare the folder's Message-IDs here instead. Only
+        // the one header is fetched, and this is for the Drafts folder.
+        uids = uids_with_message_id(session, &id).await?;
+    }
+    if uids.is_empty() {
         return Ok(0);
     }
     expunge_uids(session, &uid_set(&uids)).await?;
     drain(session);
     Ok(uids.len())
+}
+
+/// UIDs of the selected folder's messages whose Message-ID is `id`
+/// (without angle brackets), read from the messages themselves.
+async fn uids_with_message_id(session: &mut Session, id: &str) -> Result<Vec<u32>> {
+    let mut uids = Vec::new();
+    {
+        let mut fetches = session
+            .uid_fetch("1:*", "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+            .await?;
+        while let Some(fetch) = fetches.try_next().await? {
+            if let (Some(uid), Some(header)) = (fetch.uid, fetch.header())
+                && message_id_matches(header, id)
+            {
+                uids.push(uid);
+            }
+        }
+    }
+    drain(session);
+    Ok(uids)
+}
+
+/// Whether a `Message-ID:` header block names `id`.
+fn message_id_matches(header: &[u8], id: &str) -> bool {
+    let text = String::from_utf8_lossy(header);
+    let Some((_, value)) = text.split_once(':') else {
+        return false;
+    };
+    // Folded onto several lines, possibly.
+    let value: String = value.split_whitespace().collect();
+    value.trim_matches(['<', '>']) == id
 }
 
 fn header_from_fetch(f: &async_imap::types::Fetch) -> Option<NewMessage> {

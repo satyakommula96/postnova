@@ -55,6 +55,15 @@ docker run -d --rm --name cm-greenmail -p 3025:3025 -p 3143:3143 \
 cargo test -p mail-core --test greenmail -- --ignored
 ```
 
+The same tests run against [Stalwart](https://github.com/stalwartlabs/stalwart), which CI also
+checks:
+
+```sh
+scripts/stalwart-test-server.sh
+MAIL_TEST_DOMAIN=example.org MAIL_TEST_FULL_LOGIN=1 \
+  cargo test -p mail-core --test greenmail -- --ignored
+```
+
 ## Building
 
 System packages (Debian/Ubuntu/Pop!_OS):

@@ -58,6 +58,28 @@ jobs:
       - name: IMAP, SMTP, drafts and IDLE against a real server
         run: cargo test -p mail-core --test greenmail --locked -- --ignored
 
+  stalwart:
+    name: Integration tests (Stalwart)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: integration
+      - name: Start Stalwart
+        run: scripts/stalwart-test-server.sh
+      - name: IMAP, SMTP, drafts and IDLE against Stalwart
+        env:
+          MAIL_TEST_DOMAIN: example.org
+          MAIL_TEST_FULL_LOGIN: "1"
+        run: cargo test -p mail-core --test greenmail --locked -- --ignored
+      - name: Stalwart's log
+        if: failure()
+        run: docker logs pn-stalwart
+
   coverage:
     name: Test coverage
     runs-on: ubuntu-24.04
