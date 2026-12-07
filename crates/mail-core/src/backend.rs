@@ -7,7 +7,8 @@
 //!
 //! Syncing writes what it finds straight into the cache ([`Db`]).
 //!
-//! IMAP and JMAP. Sending is SMTP for both, for now.
+//! IMAP and JMAP. IMAP accounts send over SMTP, JMAP accounts through
+//! the connection.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -303,6 +304,31 @@ impl Connection {
         match self {
             Self::Imap(session) => imap::delete_by_message_id(session, folder, message_id).await,
             Self::Jmap(jmap) => jmap.delete_by_message_id(folder, message_id).await,
+        }
+    }
+
+    // ---- sending ---------------------------------------------------------
+
+    /// Whether messages are sent through this connection (JMAP) rather
+    /// than over SMTP.
+    pub fn sends(&self) -> bool {
+        matches!(self, Self::Jmap(_))
+    }
+
+    /// Sends a message and files a copy in `sent` (the Sent folder's
+    /// path). Only where [`Self::sends`].
+    pub async fn send(&mut self, message: &lettre::Message, sent: Option<&str>) -> Result<()> {
+        match self {
+            Self::Imap(_) => Err(Error::Message("IMAP does not send mail".into())),
+            Self::Jmap(jmap) => {
+                let envelope = message.envelope();
+                let from = envelope
+                    .from()
+                    .map(ToString::to_string)
+                    .ok_or_else(|| Error::Message("the message has no sender".into()))?;
+                let to: Vec<String> = envelope.to().iter().map(ToString::to_string).collect();
+                jmap.send(&message.formatted(), &from, &to, sent).await
+            }
         }
     }
 

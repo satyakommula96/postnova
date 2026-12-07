@@ -35,6 +35,7 @@ const QUERY_PAGE: usize = 500;
 
 const CORE: &str = "urn:ietf:params:jmap:core";
 const MAIL: &str = "urn:ietf:params:jmap:mail";
+const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 
 /// The header fields the cache keeps, as for IMAP.
 const HEADERS: &[&str] = &[
@@ -202,12 +203,17 @@ impl Jmap {
 
     /// Calls methods in one request; returns each one's arguments, in order.
     async fn call(&self, calls: Vec<(&str, Value)>) -> Result<Vec<Value>> {
+        self.call_using(&[CORE, MAIL], calls).await
+    }
+
+    /// [`Self::call`] with other capabilities.
+    async fn call_using(&self, using: &[&str], calls: Vec<(&str, Value)>) -> Result<Vec<Value>> {
         let method_calls: Vec<Value> = calls
             .into_iter()
             .enumerate()
             .map(|(i, (name, args))| json!([name, args, i.to_string()]))
             .collect();
-        let request = json!({ "using": [CORE, MAIL], "methodCalls": method_calls });
+        let request = json!({ "using": using, "methodCalls": method_calls });
         let response = self
             .http
             .post(&self.api_url)
@@ -896,9 +902,8 @@ impl Jmap {
         self.destroy(&ids).await
     }
 
-    /// Uploads a message and files it in a folder with these keywords.
-    pub async fn import(&mut self, folder: &str, raw: &[u8], keywords: &[&str]) -> Result<()> {
-        let mailbox = self.mailbox_id(folder).await?;
+    /// Uploads a message; returns its blob id.
+    async fn upload(&self, raw: &[u8]) -> Result<String> {
         let url = fill(&self.upload_url, &[("accountId", &self.account)]);
         let response = self
             .http
@@ -916,7 +921,13 @@ impl Jmap {
         }
         let uploaded: Value = serde_json::from_slice(&body)
             .map_err(|e| Error::Jmap(format!("unreadable upload answer: {e}")))?;
-        let blob = str_of(&uploaded, "blobId")?;
+        Ok(str_of(&uploaded, "blobId")?.to_owned())
+    }
+
+    /// Uploads a message and files it in a folder with these keywords.
+    pub async fn import(&mut self, folder: &str, raw: &[u8], keywords: &[&str]) -> Result<()> {
+        let mailbox = self.mailbox_id(folder).await?;
+        let blob = self.upload(raw).await?;
         let keywords: serde_json::Map<String, Value> = keywords
             .iter()
             .map(|k| ((*k).to_owned(), json!(true)))
@@ -975,6 +986,101 @@ impl Jmap {
         }
         self.destroy(&ids).await?;
         Ok(ids.len())
+    }
+
+    // ---- sending ---------------------------------------------------------
+
+    /// Sends a message: files it in `sent` (the Sent folder's path), then
+    /// submits it for delivery to the envelope's recipients. Without a Sent
+    /// folder the copy is filed in the inbox and deleted once submitted.
+    pub async fn send(
+        &mut self,
+        raw: &[u8],
+        from: &str,
+        to: &[String],
+        sent: Option<&str>,
+    ) -> Result<()> {
+        let identities = self
+            .call_using(
+                &[CORE, MAIL, SUBMISSION],
+                vec![(
+                    "Identity/get",
+                    json!({ "accountId": self.account, "ids": null }),
+                )],
+            )
+            .await?
+            .pop()
+            .and_then(|a| a.get("list").cloned())
+            .and_then(|l| l.as_array().cloned())
+            .unwrap_or_default();
+        let identity = pick_identity(&identities, from)
+            .ok_or_else(|| Error::Jmap(format!("the server has no identity to send as {from}")))?;
+        let (mailbox, keep) = match sent {
+            Some(path) => (self.mailbox_id(path).await?, true),
+            None => {
+                if self.mailboxes.is_empty() {
+                    self.load_mailboxes().await?;
+                }
+                let inbox = self
+                    .mailboxes
+                    .iter()
+                    .find(|m| m.role == Some(FolderRole::Inbox))
+                    .ok_or(Error::NotFound("folder to send from"))?;
+                (inbox.id.clone(), false)
+            }
+        };
+        let blob = self.upload(raw).await?;
+        let rcpt: Vec<Value> = to.iter().map(|a| json!({ "email": a })).collect();
+        let mut submission = json!({
+            "accountId": self.account,
+            "create": { "send": {
+                "identityId": identity,
+                "emailId": "#new",
+                "envelope": { "mailFrom": { "email": from }, "rcptTo": rcpt },
+            } },
+        });
+        if !keep {
+            submission["onSuccessDestroyEmail"] = json!(["#send"]);
+        }
+        let answers = self
+            .call_using(
+                &[CORE, MAIL, SUBMISSION],
+                vec![
+                    (
+                        "Email/import",
+                        json!({
+                            "accountId": self.account,
+                            "emails": { "new": {
+                                "blobId": blob,
+                                "mailboxIds": { mailbox: true },
+                                "keywords": { "$seen": true },
+                            } },
+                        }),
+                    ),
+                    ("EmailSubmission/set", submission),
+                ],
+            )
+            .await?;
+        let imported = answers
+            .first()
+            .ok_or_else(|| Error::Jmap("no answer".into()))?;
+        Self::check_set(imported)?;
+        let email = imported
+            .pointer("/created/new/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let submitted = answers
+            .get(1)
+            .ok_or_else(|| Error::Jmap("no answer".into()))
+            .and_then(Self::check_set);
+        if let Err(e) = submitted {
+            // Not sent: the copy must not stay in Sent.
+            if let Some(email) = email {
+                let _ = self.destroy(&[email]).await;
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     // ---- push ------------------------------------------------------------
@@ -1042,6 +1148,24 @@ impl Jmap {
             Err(_) => Ok(false),
         }
     }
+}
+
+/// The id of the identity to send as `from`: one with that address, or
+/// one for the whole domain (`*@example.org`).
+fn pick_identity(identities: &[Value], from: &str) -> Option<String> {
+    let email = |i: &Value| {
+        i.get("email")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let from = from.to_ascii_lowercase();
+    let domain = from.rsplit_once('@').map(|(_, d)| format!("*@{d}"));
+    identities
+        .iter()
+        .find(|i| email(i) == from)
+        .or_else(|| identities.iter().find(|i| Some(email(i)) == domain))
+        .and_then(|i| Some(i.get("id")?.as_str()?.to_owned()))
 }
 
 /// The new `Email` state an event-stream event announces for `account`.
@@ -1167,6 +1291,17 @@ mod tests {
         assert_eq!(m.from.email, "ada@example.org");
         assert!(!m.unread && m.answered && !m.flagged && m.has_attachments);
         assert_eq!(m.message_id.as_deref(), Some("m1@example.org"));
+    }
+
+    #[test]
+    fn identity_by_address_then_domain() {
+        let ids = [
+            json!({ "id": "1", "email": "ada@example.org" }),
+            json!({ "id": "2", "email": "*@example.org" }),
+        ];
+        assert_eq!(pick_identity(&ids, "Ada@Example.org").as_deref(), Some("1"));
+        assert_eq!(pick_identity(&ids, "bob@example.org").as_deref(), Some("2"));
+        assert_eq!(pick_identity(&ids, "eve@elsewhere.net"), None);
     }
 
     #[test]

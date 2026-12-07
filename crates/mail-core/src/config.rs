@@ -28,9 +28,9 @@ pub enum Protocol {
     /// IMAP to read, SMTP to send: every account so far.
     #[default]
     Imap,
-    /// JMAP (RFC 8620/8621) to read and change mail, at
-    /// `/.well-known/jmap` on the incoming server (`imap`); SMTP to send,
-    /// for now.
+    /// JMAP (RFC 8620/8621) for everything, sending included, at
+    /// `/.well-known/jmap` on the incoming server (`imap`); `smtp` is not
+    /// used.
     Jmap,
 }
 
