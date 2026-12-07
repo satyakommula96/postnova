@@ -402,6 +402,7 @@ impl Form {
         Ok(AccountConfig {
             protocol: Default::default(),
             carddav: None,
+            caldav: None,
             signature: String::new(),
             label: self.label.trim().to_owned(),
             name: name.into(),

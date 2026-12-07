@@ -88,6 +88,10 @@ pub struct AccountConfig {
     /// `/.well-known/carddav` on the account's server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carddav: Option<String>,
+    /// Where to look for calendars (CalDAV); by default
+    /// `/.well-known/caldav` on the account's server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caldav: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +219,7 @@ impl Preset {
         AccountConfig {
             protocol: Default::default(),
             carddav: None,
+            caldav: None,
             auth: Default::default(),
             signature: String::new(),
             label: String::new(),
@@ -233,6 +238,7 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     AccountConfig {
         protocol: Default::default(),
         carddav: None,
+        caldav: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),

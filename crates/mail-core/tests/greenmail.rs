@@ -19,6 +19,10 @@
 //!   cargo test -p mail-core --test greenmail -- --ignored
 //! ```
 //!
+//! With `MAIL_TEST_CALDAV_URL` set (Stalwart:
+//! `http://127.0.0.1:18080/.well-known/caldav`) answered invitations are
+//! checked in the calendar too.
+//!
 //! With `MAIL_TEST_CARDDAV_URL` set (Stalwart:
 //! `http://127.0.0.1:18080/.well-known/carddav`) address books are tested
 //! too.
@@ -78,6 +82,7 @@ fn config() -> AccountConfig {
     AccountConfig {
         protocol: Default::default(),
         carddav: std::env::var("MAIL_TEST_CARDDAV_URL").ok(),
+        caldav: std::env::var("MAIL_TEST_CALDAV_URL").ok(),
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
@@ -515,7 +520,7 @@ async fn invitation_answer_reaches_the_organizer() {
     assert_eq!(parsed.method, Method::Request);
     assert_eq!(parsed.uid, uid);
 
-    service
+    let filed = service
         .respond_to_invite(
             message.id,
             PartStat::Accepted,
@@ -536,6 +541,47 @@ async fn invitation_answer_reaches_the_organizer() {
     assert_eq!(reply.method, Method::Reply);
     assert_eq!(reply.uid, uid);
     assert_eq!(reply.attendees[0].status, PartStat::Accepted);
+
+    // With a calendar (CalDAV), the meeting is in it with the answer, and
+    // declining takes it out again.
+    let Ok(start) = std::env::var("MAIL_TEST_CALDAV_URL") else {
+        return;
+    };
+    assert!(filed, "put in the calendar");
+    let dav = mail_core::dav::Dav::new(
+        &config().username,
+        &mail_core::imap::Credential::Password("secret".into()),
+    )
+    .unwrap();
+    let calendars = mail_core::caldav::calendars(&dav, &url::Url::parse(&start).unwrap())
+        .await
+        .unwrap();
+    let stored = mail_core::caldav::find_event(&dav, &calendars, &uid)
+        .await
+        .unwrap()
+        .expect("the meeting is in the calendar");
+    let (_, _, event) = dav.request("GET", &stored.url, None, None).await.unwrap();
+    let event = String::from_utf8(event).unwrap().replace("\r\n ", "");
+    assert!(event.contains(&format!("SUMMARY:{title}")), "{event}");
+    assert!(event.contains("PARTSTAT=ACCEPTED"), "{event}");
+    assert!(!event.contains("METHOD:"), "{event}");
+
+    let removed = service
+        .respond_to_invite(
+            message.id,
+            PartStat::Declined,
+            format!("Declined: {title}"),
+            "Me has declined.".into(),
+        )
+        .await
+        .unwrap();
+    assert!(removed, "taken out of the calendar");
+    assert!(
+        mail_core::caldav::find_event(&dav, &calendars, &uid)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

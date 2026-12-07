@@ -232,8 +232,11 @@ impl MailService {
         if config.carddav.is_none() && crate::config::preset_for_email(&config.email).is_some() {
             return Ok(0);
         }
-        let start =
-            crate::carddav::start_url(config.carddav.as_deref(), &crate::carddav::origin(config))?;
+        let start = crate::dav::start_url(
+            config.carddav.as_deref(),
+            &crate::dav::origin(config),
+            "carddav",
+        )?;
         let credential = self.credential(&account).await?;
         let dav = crate::dav::Dav::new(&config.username, &credential)?;
         let books = crate::carddav::address_books(&dav, &start).await?;
@@ -487,6 +490,7 @@ impl MailService {
         config.signature = current.config.signature.clone();
         // Not on the form: kept as they were.
         config.carddav = current.config.carddav.clone();
+        config.caldav = current.config.caldav.clone();
         let password = password.filter(|p| !p.is_empty() && !config.auth.is_oauth());
         let login_changed = config.imap != current.config.imap
             || config.username != current.config.username
@@ -1762,13 +1766,18 @@ impl MailService {
     /// organizer from the account it arrived in (as the invited address,
     /// when the account has several). `subject` and `text` are the
     /// human-readable part, e.g. "Accepted: Design review".
+    ///
+    /// The meeting also goes into the account's calendar, when it has one
+    /// over CalDAV (or leaves it, when declined): `true` when that happened.
+    /// The answer counts as sent even when the calendar could not be
+    /// changed.
     pub async fn respond_to_invite(
         &self,
         id: MessageId,
         status: crate::calendar::PartStat,
         subject: String,
         text: String,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let body = self
             .cached_body(id)?
             .ok_or(Error::NotFound("downloaded message"))?;
@@ -1794,7 +1803,48 @@ impl MailService {
         };
         self.send(account.id, out).await?;
         tracing::info!(status = status.as_ical(), "answered an invitation");
-        Ok(())
+        let me = [me.email];
+        match self.file_invite(&account, &invite, &me, status).await {
+            Ok(filed) => Ok(filed),
+            Err(e) => {
+                tracing::info!("the answer is not in a calendar: {e}");
+                Ok(false)
+            }
+        }
+    }
+
+    /// Puts an answered meeting into the account's calendar (CalDAV), with
+    /// the answer, or takes it out when declined. `true` when the calendar
+    /// changed.
+    async fn file_invite(
+        &self,
+        account: &Account,
+        invite: &crate::calendar::Invite,
+        me: &[String],
+        status: crate::calendar::PartStat,
+    ) -> Result<bool> {
+        let config = &account.config;
+        // The big providers' calendars need settings of their own.
+        if config.caldav.is_none() && crate::config::preset_for_email(&config.email).is_some() {
+            return Ok(false);
+        }
+        let start = crate::dav::start_url(
+            config.caldav.as_deref(),
+            &crate::dav::origin(config),
+            "caldav",
+        )?;
+        let credential = self.credential(account).await?;
+        let dav = crate::dav::Dav::new(&config.username, &credential)?;
+        let calendars = crate::caldav::calendars(&dav, &start).await?;
+        if status == crate::calendar::PartStat::Declined {
+            return crate::caldav::remove_event(&dav, &calendars, &invite.uid).await;
+        }
+        let Some(event) = invite.calendar_object(me, status) else {
+            return Ok(false);
+        };
+        crate::caldav::put_event(&dav, &calendars, &invite.uid, event).await?;
+        tracing::info!(status = status.as_ical(), "meeting put in the calendar");
+        Ok(true)
     }
 
     /// Saves a draft to the account's Drafts folder, replacing the previous
