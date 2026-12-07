@@ -58,7 +58,7 @@ impl App {
         cosmic::task::future(async move {
             Message::Discovered(
                 generation,
-                mail_core::autoconfig::discover(&name, &email).await,
+                Box::new(mail_core::autoconfig::discover(&name, &email).await),
             )
         })
     }

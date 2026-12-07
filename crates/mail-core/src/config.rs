@@ -28,8 +28,9 @@ pub enum Protocol {
     /// IMAP to read, SMTP to send: every account so far.
     #[default]
     Imap,
-    /// JMAP (RFC 8620/8621) for both. Not supported yet: connecting fails
-    /// with a message saying so.
+    /// JMAP (RFC 8620/8621) for everything, sending included, at
+    /// `/.well-known/jmap` on the incoming server (`imap`); `smtp` is not
+    /// used.
     Jmap,
 }
 
@@ -88,6 +89,10 @@ pub struct AccountConfig {
     /// `/.well-known/carddav` on the account's server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carddav: Option<String>,
+    /// The ManageSieve server for server-side filters; by default the
+    /// incoming server's host on port 4190.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sieve: Option<ServerConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +220,7 @@ impl Preset {
         AccountConfig {
             protocol: Default::default(),
             carddav: None,
+            sieve: None,
             auth: Default::default(),
             signature: String::new(),
             label: String::new(),
@@ -233,6 +239,7 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     AccountConfig {
         protocol: Default::default(),
         carddav: None,
+        sieve: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),

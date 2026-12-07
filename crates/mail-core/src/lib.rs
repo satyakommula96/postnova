@@ -18,6 +18,7 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod imap;
+pub mod jmap;
 pub mod links;
 pub mod models;
 pub mod oauth;
@@ -25,6 +26,7 @@ pub mod parse;
 pub mod search;
 pub mod secrets;
 pub mod service;
+pub mod sieve;
 pub mod smtp;
 mod tls;
 

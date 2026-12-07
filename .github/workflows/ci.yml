@@ -71,11 +71,19 @@ jobs:
           key: integration
       - name: Start Stalwart
         run: scripts/stalwart-test-server.sh
-      - name: IMAP, SMTP, drafts, IDLE and address books against Stalwart
+      - name: IMAP, SMTP, drafts, IDLE, address books and Sieve filters against Stalwart
         env:
           MAIL_TEST_DOMAIN: example.org
           MAIL_TEST_FULL_LOGIN: "1"
           MAIL_TEST_CARDDAV_URL: http://127.0.0.1:18080/.well-known/carddav
+          MAIL_TEST_SIEVE_PORT: "34190"
+        run: cargo test -p mail-core --test greenmail --locked -- --ignored
+      - name: The same tests over JMAP
+        if: success() || failure()
+        env:
+          MAIL_TEST_DOMAIN: example.org
+          MAIL_TEST_FULL_LOGIN: "1"
+          MAIL_TEST_JMAP_PORT: "18080"
         run: cargo test -p mail-core --test greenmail --locked -- --ignored
       - name: Stalwart's log
         if: failure()

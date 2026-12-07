@@ -24,6 +24,8 @@ pub enum Error {
     Timeout,
     #[error("the DAV server answered {0}")]
     Dav(u16),
+    #[error("JMAP: {0}")]
+    Jmap(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
