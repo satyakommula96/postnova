@@ -30,6 +30,16 @@ pub fn client() -> Option<reqwest::Client> {
     builder()?.build().ok()
 }
 
+/// For the account's own DAV server (contacts, calendars): redirects are
+/// left to the caller, which follows them without changing the method.
+pub fn dav_client(timeout: Duration) -> Option<reqwest::Client> {
+    builder()?
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+}
+
 /// For an account's own mail server (JMAP): `timeout` for each request
 /// as a whole, or none for a stream of events that stays open.
 pub fn server_client(timeout: Option<Duration>) -> Option<reqwest::Client> {

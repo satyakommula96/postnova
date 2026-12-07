@@ -151,6 +151,26 @@ ALTER TABLE folders ADD COLUMN color INTEGER;
 ALTER TABLE messages ADD COLUMN remote_id TEXT;
 CREATE INDEX messages_by_remote_id ON messages (folder_id, remote_id);
 "#,
+    r#"
+-- Contacts from the accounts' address books (CardDAV), one row per
+-- address on a card; `href` is the card's path on the server.
+CREATE TABLE address_book (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    href       TEXT NOT NULL,
+    etag       TEXT,
+    name       TEXT,
+    email      TEXT NOT NULL,
+    PRIMARY KEY (account_id, href, email)
+);
+CREATE INDEX address_book_by_email ON address_book (lower(email));
+-- Each address book's sync token, for asking only what changed.
+CREATE TABLE address_book_sync (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    book       TEXT NOT NULL,
+    token      TEXT,
+    PRIMARY KEY (account_id, book)
+);
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
@@ -333,8 +353,9 @@ impl Db {
         Ok(())
     }
 
-    /// Address suggestions for `query`: prefix matches first, then people
-    /// you write to most, then the most recent.
+    /// Address suggestions for `query`: prefix matches first; among them
+    /// people in an address book first, then those you write to most, then
+    /// the most recent. Address-book names win over names seen in mail.
     pub fn contacts(&self, query: &str, limit: usize) -> Result<Vec<Address>> {
         let q = query.trim().to_lowercase();
         if q.len() < 2 {
@@ -345,10 +366,23 @@ impl Db {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let mut stmt = self.conn.prepare(
-            "SELECT name, email FROM contacts
-             WHERE lower(email) LIKE ?1 ESCAPE '\\' OR lower(COALESCE(name, '')) LIKE ?1 ESCAPE '\\'
-             ORDER BY (lower(email) LIKE ?2 ESCAPE '\\' OR lower(COALESCE(name, '')) LIKE ?2 ESCAPE '\\') DESC,
-                      score DESC, last_seen DESC
+            "WITH people AS (
+                 SELECT lower(email) AS email, name, 1 AS book, 0 AS score, 0 AS last_seen
+                   FROM address_book
+                 UNION ALL
+                 SELECT lower(email), name, 0, score, last_seen FROM contacts
+             ),
+             matches AS (
+                 SELECT email,
+                        COALESCE(MAX(CASE WHEN book = 1 THEN name END), MAX(name)) AS name,
+                        MAX(book) AS book, MAX(score) AS score, MAX(last_seen) AS last_seen
+                   FROM people
+                  WHERE email LIKE ?1 ESCAPE '\\' OR lower(COALESCE(name, '')) LIKE ?1 ESCAPE '\\'
+                  GROUP BY email
+             )
+             SELECT name, email FROM matches
+             ORDER BY (email LIKE ?2 ESCAPE '\\' OR lower(COALESCE(name, '')) LIKE ?2 ESCAPE '\\') DESC,
+                      book DESC, score DESC, last_seen DESC
              LIMIT ?3",
         )?;
         let rows = stmt.query_map(
@@ -361,6 +395,114 @@ impl Db {
             },
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- address books --------------------------------------------------
+
+    /// The saved sync token of an address book.
+    pub fn book_token(&self, account: AccountId, book: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT token FROM address_book_sync WHERE account_id = ?1 AND book = ?2",
+                params![account, book],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// The cached version (etag) of a card.
+    pub fn card_etag(&self, account: AccountId, href: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT etag FROM address_book WHERE account_id = ?1 AND href = ?2 LIMIT 1",
+                params![account, href],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Applies an address book's changes (see [`crate::carddav::Changes`])
+    /// and saves its new token. `book` is the book's path.
+    pub fn apply_book_changes(
+        &mut self,
+        account: AccountId,
+        book: &str,
+        changes: &crate::carddav::Changes,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let prefix = format!("{}/", book.trim_end_matches('/'));
+        if changes.full {
+            let keep: std::collections::HashSet<&str> = changes
+                .cards
+                .iter()
+                .map(|c| c.href.as_str())
+                .chain(changes.kept.iter().map(String::as_str))
+                .collect();
+            let cached: Vec<String> = tx
+                .prepare("SELECT DISTINCT href FROM address_book WHERE account_id = ?1")?
+                .query_map([account], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for href in cached {
+                if href.starts_with(&prefix) && !keep.contains(href.as_str()) {
+                    tx.execute(
+                        "DELETE FROM address_book WHERE account_id = ?1 AND href = ?2",
+                        params![account, href],
+                    )?;
+                }
+            }
+        }
+        for href in &changes.removed {
+            tx.execute(
+                "DELETE FROM address_book WHERE account_id = ?1 AND href = ?2",
+                params![account, href],
+            )?;
+        }
+        for card in &changes.cards {
+            tx.execute(
+                "DELETE FROM address_book WHERE account_id = ?1 AND href = ?2",
+                params![account, card.href],
+            )?;
+            for email in &card.emails {
+                tx.execute(
+                    "INSERT OR IGNORE INTO address_book (account_id, href, etag, name, email)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![account, card.href, card.etag, card.name, email],
+                )?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO address_book_sync (account_id, book, token) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account_id, book) DO UPDATE SET token = excluded.token",
+            params![account, book, changes.token],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Forgets address books the server no longer has.
+    pub fn retain_books(&mut self, account: AccountId, books: &[String]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let saved: Vec<String> = tx
+            .prepare("SELECT book FROM address_book_sync WHERE account_id = ?1")?
+            .query_map([account], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for book in saved.iter().filter(|b| !books.contains(b)) {
+            let prefix = format!("{}/%", book.trim_end_matches('/'));
+            tx.execute(
+                "DELETE FROM address_book WHERE account_id = ?1 AND href LIKE ?2",
+                params![account, prefix],
+            )?;
+            tx.execute(
+                "DELETE FROM address_book_sync WHERE account_id = ?1 AND book = ?2",
+                params![account, book],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     // ---- accounts -------------------------------------------------------
@@ -1795,6 +1937,107 @@ mod tests {
         assert_eq!(subjects("100%"), ["100% off_sale"]);
         assert!(subjects("off%sale").is_empty(), "wildcards are literal");
         assert!(subjects("   ").is_empty());
+    }
+
+    #[test]
+    fn address_book_contacts_come_first_and_follow_changes() {
+        use crate::carddav::{Card, Changes};
+        let mut db = Db::in_memory().unwrap();
+        let account = db
+            .insert_account(&crate::config::guess_config("Me", "me@example.org"))
+            .unwrap();
+        let card = |href: &str, name: &str, emails: &[&str]| Card {
+            href: href.into(),
+            etag: Some("\"1\"".into()),
+            name: Some(name.into()),
+            emails: emails.iter().map(|e| (*e).to_owned()).collect(),
+        };
+        // Seen in mail under another name.
+        note_contacts(
+            &db.conn,
+            &Address {
+                name: Some("A. L.".into()),
+                email: "ada@x.org".into(),
+            },
+            &[],
+            &[],
+            10,
+            false,
+        )
+        .unwrap();
+        note_contacts(
+            &db.conn,
+            &Address {
+                name: Some("Adam".into()),
+                email: "adam@y.org".into(),
+            },
+            &[],
+            &[],
+            20,
+            false,
+        )
+        .unwrap();
+        let book = "/dav/card/me/default/";
+        db.apply_book_changes(
+            account.id,
+            book,
+            &Changes {
+                cards: vec![card(
+                    "/dav/card/me/default/1.vcf",
+                    "Ada Lovelace",
+                    &["ada@x.org", "ada@home.net"],
+                )],
+                token: Some("t1".into()),
+                full: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let found = db.contacts("ada", 10).unwrap();
+        assert_eq!(found[0].name.as_deref(), Some("Ada Lovelace"), "{found:?}");
+        assert_eq!(found.len(), 3, "one row per address: {found:?}");
+        assert_eq!(
+            db.book_token(account.id, book).unwrap().as_deref(),
+            Some("t1")
+        );
+        assert_eq!(
+            db.card_etag(account.id, "/dav/card/me/default/1.vcf")
+                .unwrap()
+                .as_deref(),
+            Some("\"1\"")
+        );
+
+        // Removed on the server: only the address from mail is left.
+        db.apply_book_changes(
+            account.id,
+            book,
+            &Changes {
+                removed: vec!["/dav/card/me/default/1.vcf".into()],
+                token: Some("t2".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let found = db.contacts("ada", 10).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|a| a.email != "ada@home.net"));
+
+        // A book gone from the server takes its cards along.
+        db.apply_book_changes(
+            account.id,
+            book,
+            &Changes {
+                cards: vec![card(
+                    "/dav/card/me/default/2.vcf",
+                    "Grace",
+                    &["grace@x.org"],
+                )],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.retain_books(account.id, &[]).unwrap();
+        assert!(db.contacts("grace", 10).unwrap().is_empty());
     }
 
     #[test]

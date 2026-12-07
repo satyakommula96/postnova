@@ -22,6 +22,8 @@ pub enum Error {
     Auth(String),
     #[error("timed out")]
     Timeout,
+    #[error("the DAV server answered {0}")]
+    Dav(u16),
     #[error("JMAP: {0}")]
     Jmap(String),
 }

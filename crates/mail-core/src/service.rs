@@ -89,6 +89,8 @@ pub struct MailService {
     /// Addresses already looked up in their Web Key Directory this run,
     /// so a composer does not ask their server again on every change.
     wkd_tried: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// When each account's address books were last synced.
+    contacts_synced: Arc<Mutex<HashMap<AccountId, Instant>>>,
     /// Accounts whose server files blocked senders' mail itself (Postnova's
     /// Sieve script is active): the app's own rule leaves them alone.
     server_filters: Arc<Mutex<std::collections::HashSet<AccountId>>>,
@@ -121,6 +123,7 @@ impl MailService {
             outbox_started: Arc::default(),
             full_history: Arc::default(),
             wkd_tried: Arc::default(),
+            contacts_synced: Arc::default(),
             server_filters: Arc::default(),
             filters_checked: Arc::default(),
         }
@@ -227,6 +230,65 @@ impl MailService {
     }
 
     /// Address suggestions for the composer.
+    /// Brings the account's address books (CardDAV) into the cache.
+    /// Returns how many cards changed.
+    pub async fn sync_contacts(&self, id: AccountId) -> Result<usize> {
+        let account = self.db.lock().unwrap().account(id)?;
+        let config = &account.config;
+        // The big providers' address books need settings of their own.
+        if config.carddav.is_none() && crate::config::preset_for_email(&config.email).is_some() {
+            return Ok(0);
+        }
+        let start =
+            crate::carddav::start_url(config.carddav.as_deref(), &crate::carddav::origin(config))?;
+        let credential = self.credential(&account).await?;
+        let dav = crate::dav::Dav::new(&config.username, &credential)?;
+        let books = crate::carddav::address_books(&dav, &start).await?;
+        let mut changed = 0;
+        for book in &books {
+            let path = book.path().to_owned();
+            let token = self.db.lock().unwrap().book_token(id, &path)?;
+            let db = self.db.clone();
+            let changes = crate::carddav::sync(&dav, book, token.as_deref(), |href| {
+                db.lock().unwrap().card_etag(id, href).ok().flatten()
+            })
+            .await?;
+            changed += changes.cards.len() + changes.removed.len();
+            self.db
+                .lock()
+                .unwrap()
+                .apply_book_changes(id, &path, &changes)?;
+        }
+        let paths: Vec<String> = books.iter().map(|b| b.path().to_owned()).collect();
+        self.db.lock().unwrap().retain_books(id, &paths)?;
+        tracing::info!(
+            account = id,
+            books = books.len(),
+            changed,
+            "address books synced"
+        );
+        Ok(changed)
+    }
+
+    /// Syncs the account's address books in the background, at most every
+    /// half hour.
+    fn sync_contacts_now_and_then(&self, id: AccountId) {
+        const EVERY: Duration = Duration::from_secs(30 * 60);
+        {
+            let mut synced = self.contacts_synced.lock().unwrap();
+            if synced.get(&id).is_some_and(|t| t.elapsed() < EVERY) {
+                return;
+            }
+            synced.insert(id, Instant::now());
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = service.sync_contacts(id).await {
+                tracing::debug!(account = id, "no address books: {e}");
+            }
+        });
+    }
+
     pub fn contacts(&self, query: &str, limit: usize) -> Result<Vec<Address>> {
         self.db.lock().unwrap().contacts(query, limit)
     }
@@ -534,6 +596,8 @@ impl MailService {
         config.protocol = current.config.protocol;
         config.sieve = current.config.sieve.clone();
         config.signature = current.config.signature.clone();
+        // Not on the form: kept as they were.
+        config.carddav = current.config.carddav.clone();
         let password = password.filter(|p| !p.is_empty() && !config.auth.is_oauth());
         let login_changed = config.imap != current.config.imap
             || config.username != current.config.username
@@ -777,6 +841,7 @@ impl MailService {
             host = account.config.imap.host,
             "sync started"
         );
+        self.sync_contacts_now_and_then(id);
         self.check_filter(&account);
         let mut session = self.session(&account).await?;
 
