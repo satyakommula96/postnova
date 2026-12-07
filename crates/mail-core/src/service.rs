@@ -235,15 +235,10 @@ impl MailService {
     pub async fn sync_contacts(&self, id: AccountId) -> Result<usize> {
         let account = self.db.lock().unwrap().account(id)?;
         let config = &account.config;
-        // The big providers' address books need settings of their own.
-        if config.carddav.is_none() && crate::config::preset_for_email(&config.email).is_some() {
+        let Some(start) = crate::dav::account_start(config, crate::dav::Service::CardDav) else {
             return Ok(0);
-        }
-        let start = crate::dav::start_url(
-            config.carddav.as_deref(),
-            &crate::dav::origin(config),
-            "carddav",
-        )?;
+        };
+        let start = start?;
         let credential = self.credential(&account).await?;
         let dav = crate::dav::Dav::new(&config.username, &credential)?;
         let books = crate::carddav::address_books(&dav, &start).await?;
@@ -270,6 +265,9 @@ impl MailService {
             changed,
             "address books synced"
         );
+        if changed > 0 {
+            self.emit(Event::ContactsChanged(id));
+        }
         Ok(changed)
     }
 
@@ -290,6 +288,12 @@ impl MailService {
                 tracing::debug!(account = id, "no address books: {e}");
             }
         });
+    }
+
+    /// The photo on an address-book card for this address (image file
+    /// bytes), if there is one.
+    pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
+        self.db.lock().unwrap().contact_photo(email)
     }
 
     pub fn contacts(&self, query: &str, limit: usize) -> Result<Vec<Address>> {
@@ -1945,15 +1949,10 @@ impl MailService {
         status: crate::calendar::PartStat,
     ) -> Result<bool> {
         let config = &account.config;
-        // The big providers' calendars need settings of their own.
-        if config.caldav.is_none() && crate::config::preset_for_email(&config.email).is_some() {
+        let Some(start) = crate::dav::account_start(config, crate::dav::Service::CalDav) else {
             return Ok(false);
-        }
-        let start = crate::dav::start_url(
-            config.caldav.as_deref(),
-            &crate::dav::origin(config),
-            "caldav",
-        )?;
+        };
+        let start = start?;
         let credential = self.credential(account).await?;
         let dav = crate::dav::Dav::new(&config.username, &credential)?;
         let calendars = crate::caldav::calendars(&dav, &start).await?;

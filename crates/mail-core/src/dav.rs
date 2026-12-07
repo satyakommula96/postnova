@@ -371,6 +371,52 @@ pub fn start_url(setting: Option<&str>, origin: &str, service: &str) -> Result<U
     Url::parse(&url).map_err(|e| Error::Message(format!("bad {service} address {url}: {e}")))
 }
 
+/// Which DAV service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    /// Address books.
+    CardDav,
+    /// Calendars.
+    CalDav,
+}
+
+impl Service {
+    fn name(self) -> &'static str {
+        match self {
+            Self::CardDav => "carddav",
+            Self::CalDav => "caldav",
+        }
+    }
+}
+
+/// Where to look for an account's address books or calendars: its own
+/// setting; else its provider's server, when it is one Postnova knows;
+/// else `/.well-known/…` on the account's own server. `None` for a known
+/// provider without one Postnova can use with the mail login (Gmail's
+/// needs other OAuth permissions).
+pub fn account_start(
+    config: &crate::config::AccountConfig,
+    service: Service,
+) -> Option<Result<Url>> {
+    let setting = match service {
+        Service::CardDav => config.carddav.as_deref(),
+        Service::CalDav => config.caldav.as_deref(),
+    };
+    if setting.is_some() {
+        return Some(start_url(setting, "", service.name()));
+    }
+    match crate::config::preset_for_server(&config.imap.host) {
+        Some(preset) => {
+            let url = match service {
+                Service::CardDav => preset.carddav,
+                Service::CalDav => preset.caldav,
+            };
+            url.map(|url| start_url(Some(url), "", service.name()))
+        }
+        None => Some(start_url(None, &origin(config), service.name())),
+    }
+}
+
 /// `href` (usually an absolute path) as a URL on the server of `base`.
 pub fn resolve(base: &Url, href: &str) -> Result<Url> {
     base.join(href)
@@ -423,6 +469,45 @@ END:VCARD
             .filter_map(|c| c.attribute("name"))
             .collect();
         assert_eq!(names, ["VEVENT", "V&T"]);
+    }
+
+    #[test]
+    fn where_an_accounts_books_and_calendars_are() {
+        let start = |email: &str, host: &str, service| {
+            let mut config = crate::config::guess_config("Me", email);
+            config.imap.host = host.into();
+            account_start(&config, service).map(|u| u.unwrap().to_string())
+        };
+        // The provider's own server, custom domains too.
+        assert_eq!(
+            start("me@mydomain.example", "imap.fastmail.com", Service::CardDav).as_deref(),
+            Some("https://carddav.fastmail.com/.well-known/carddav")
+        );
+        assert_eq!(
+            start("me@icloud.com", "imap.mail.me.com", Service::CalDav).as_deref(),
+            Some("https://caldav.icloud.com/.well-known/caldav")
+        );
+        // A provider without one.
+        assert_eq!(
+            start("me@gmail.com", "imap.gmail.com", Service::CardDav),
+            None
+        );
+        // Anyone else: the account's own server.
+        assert_eq!(
+            start("me@example.org", "mail.example.org", Service::CalDav).as_deref(),
+            Some("https://mail.example.org/.well-known/caldav")
+        );
+        // The account's own setting wins.
+        let mut config = crate::config::guess_config("Me", "me@gmail.com");
+        config.imap.host = "imap.gmail.com".into();
+        config.carddav = Some("https://dav.example.net/".into());
+        assert_eq!(
+            account_start(&config, Service::CardDav)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "https://dav.example.net/"
+        );
     }
 
     #[test]

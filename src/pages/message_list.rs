@@ -25,8 +25,8 @@ pub struct ListStyle<'a> {
     pub loading: bool,
     /// The open folder's path; its Gmail label is not shown on cards.
     pub folder_label: Option<&'a str>,
-    /// Sender logos by domain, when turned on.
-    pub logos: Option<&'a Logos>,
+    /// Contact photos and sender logos.
+    pub pictures: Pictures<'a>,
     /// The window the list is in, for right-click menus.
     pub window: Option<cosmic::iced::window::Id>,
     /// The Snoozed view: menus offer Unsnooze instead of Snooze.
@@ -38,6 +38,17 @@ pub struct ListStyle<'a> {
 
 /// Downloaded sender logos, by organisation domain.
 pub type Logos = std::collections::HashMap<String, widget::image::Handle>;
+
+/// Photos from the address books, by lower-case address.
+pub type Photos = std::collections::HashMap<String, widget::image::Handle>;
+
+/// What can stand in for a sender's initials: the photo on their contact
+/// card, else their organisation's logo (when logos are turned on).
+#[derive(Debug, Clone, Copy)]
+pub struct Pictures<'a> {
+    pub photos: &'a Photos,
+    pub logos: Option<&'a Logos>,
+}
 
 /// Approximate width of one character of body and caption text, used to
 /// cut the subject and preview to a single line.
@@ -61,7 +72,7 @@ pub fn view<'a>(
         selecting,
         loading,
         folder_label,
-        logos,
+        pictures,
         window,
         snoozed_view,
         folders,
@@ -108,8 +119,8 @@ pub fn view<'a>(
             .collect();
         let face = match check {
             Some(checked) => picker(m.id, checked, if compact { 24.0 } else { AVATAR }),
-            None if compact => small_avatar(logos, m.from.display(), &m.from.email),
-            None => sender_avatar(logos, m.from.display(), &m.from.email),
+            None if compact => small_avatar(pictures, m.from.display(), &m.from.email),
+            None => sender_avatar(pictures, m.from.display(), &m.from.email),
         };
         let item = if compact {
             compact_row(m, highlighted, account, face, labels)
@@ -422,8 +433,8 @@ fn code_chip<'a>(m: &MessageSummary) -> Option<Element<'a, Message>> {
     )
 }
 
-fn small_avatar<'a>(logos: Option<&Logos>, name: &str, email: &str) -> Element<'a, Message> {
-    widget::container(sender_avatar(logos, name, email))
+fn small_avatar<'a>(pictures: Pictures<'_>, name: &str, email: &str) -> Element<'a, Message> {
+    widget::container(sender_avatar(pictures, name, email))
         .width(Length::Fixed(AVATAR))
         .height(Length::Fixed(AVATAR))
         .into()
@@ -595,14 +606,23 @@ fn picker<'a>(id: MessageId, checked: bool, size: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// A coloured circle with the sender's initials.
-/// The sender's logo when one was downloaded, otherwise [`avatar`].
+/// The sender's contact photo, else their logo when one was downloaded,
+/// otherwise [`avatar`].
 pub(crate) fn sender_avatar<'a>(
-    logos: Option<&Logos>,
+    pictures: Pictures<'_>,
     name: &str,
     email: &str,
 ) -> Element<'a, Message> {
-    let logo = logos.and_then(|l| crate::logos::domain_for(email).and_then(|d| l.get(&d)));
+    if let Some(photo) = pictures.photos.get(&email.to_lowercase()) {
+        return widget::image(photo.clone())
+            .width(Length::Fixed(AVATAR))
+            .height(Length::Fixed(AVATAR))
+            .border_radius(AVATAR / 2.0)
+            .into();
+    }
+    let logo = pictures
+        .logos
+        .and_then(|l| crate::logos::domain_for(email).and_then(|d| l.get(&d)));
     let Some(handle) = logo else {
         return avatar(name, email);
     };

@@ -44,8 +44,8 @@ pub struct Html<'a> {
     pub subject_select: Option<&'a (String, cosmic::iced::widget::text_editor::Content)>,
     /// Thumbnails of image attachments, by (message, attachment index).
     pub previews: &'a HashMap<(MessageId, usize), crate::previews::Preview>,
-    /// Sender logos, when turned on.
-    pub logos: Option<&'a super::message_list::Logos>,
+    /// Contact photos and sender logos.
+    pub pictures: super::message_list::Pictures<'a>,
     /// The "Move to" folder list is open.
     pub move_menu: bool,
     /// Every collapsed message is listed (no "N older messages" fold).
@@ -531,7 +531,7 @@ fn collapsed_row<'a>(
         .spacing(spacing.space_s)
         .align_y(Alignment::Center)
         .push(super::message_list::sender_avatar(
-            ctx.logos,
+            ctx.pictures,
             m.from.display(),
             &m.from.email,
         ))
@@ -703,7 +703,7 @@ fn sender_header<'a>(
         .spacing(spacing.space_s)
         .align_y(Alignment::Start)
         .push(super::message_list::sender_avatar(
-            ctx.logos,
+            ctx.pictures,
             m.from.display(),
             &m.from.email,
         ))
@@ -988,7 +988,7 @@ fn chat_bubble<'a>(
     } else {
         row = row
             .push(super::message_list::sender_avatar(
-                ctx.logos,
+                ctx.pictures,
                 m.from.display(),
                 &m.from.email,
             ))

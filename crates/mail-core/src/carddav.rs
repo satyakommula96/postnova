@@ -13,6 +13,9 @@ use crate::error::{Error, Result};
 /// Cards asked for in one `addressbook-multiget`.
 const MULTIGET: usize = 100;
 
+/// Photos larger than this are left out.
+const MAX_PHOTO: usize = 512 * 1024;
+
 /// One card: its address on the server, its version, and who it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
@@ -20,6 +23,17 @@ pub struct Card {
     pub etag: Option<String>,
     pub name: Option<String>,
     pub emails: Vec<String>,
+    /// The picture on the card (image file bytes), when it is in the card
+    /// itself; pictures elsewhere on the web are not downloaded.
+    pub photo: Option<Vec<u8>>,
+}
+
+/// What is read from a vCard.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VCard {
+    pub name: Option<String>,
+    pub emails: Vec<String>,
+    pub photo: Option<Vec<u8>>,
 }
 
 /// What changed in an address book since its saved sync token.
@@ -38,8 +52,8 @@ pub struct Changes {
     pub kept: Vec<String>,
 }
 
-/// The name and email addresses on a vCard (3.0 or 4.0).
-pub fn read_vcard(text: &str) -> (Option<String>, Vec<String>) {
+/// The name, email addresses and photo on a vCard (3.0 or 4.0).
+pub fn read_vcard(text: &str) -> VCard {
     // Long lines are folded: a line starting with a space or tab goes on.
     let mut lines: Vec<String> = Vec::new();
     for raw in text.split('\n') {
@@ -74,6 +88,7 @@ pub fn read_vcard(text: &str) -> (Option<String>, Vec<String>) {
     let mut full_name = None;
     let mut structured = None;
     let mut emails = Vec::new();
+    let mut photo = None;
     for line in &lines {
         let Some((key, value)) = line.split_once(':') else {
             continue;
@@ -111,10 +126,42 @@ pub fn read_vcard(text: &str) -> (Option<String>, Vec<String>) {
                     emails.push(email);
                 }
             }
+            "PHOTO" if photo.is_none() => photo = read_photo(key, value),
             _ => {}
         }
     }
-    (full_name.or(structured), emails)
+    VCard {
+        name: full_name.or(structured),
+        emails,
+        photo,
+    }
+}
+
+/// A photo given in the card: `ENCODING=b` (vCard 3) or a `data:` URL
+/// (vCard 4).
+fn read_photo(key: &str, value: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    // Some servers escape the comma of a data URL (`base64\,`); base64
+    // itself has no backslashes.
+    let value = value.replace('\\', "");
+    let encoded = match value.strip_prefix("data:") {
+        Some(url) => url.split_once(";base64,")?.1,
+        None if key.split(';').skip(1).any(|p| {
+            p.eq_ignore_ascii_case("ENCODING=b") || p.eq_ignore_ascii_case("ENCODING=BASE64")
+        }) =>
+        {
+            &value
+        }
+        None => return None,
+    };
+    let engine = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    let clean: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = engine.decode(clean).ok()?;
+    (!bytes.is_empty() && bytes.len() <= MAX_PHOTO).then_some(bytes)
 }
 
 const PROP_HOME: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -229,12 +276,13 @@ async fn multiget(dav: &Dav, book: &Url, hrefs: &[String]) -> Result<Vec<Card>> 
             Some((r, data))
         })
         .map(|(r, data)| {
-            let (name, emails) = read_vcard(&data.text);
+            let card = read_vcard(&data.text);
             Ok(Card {
                 href: dav::resolve(book, &r.href)?.path().to_owned(),
                 etag: r.prop("getetag").map(|e| e.text.trim().to_owned()),
-                name,
-                emails,
+                name: card.name,
+                emails: card.emails,
+                photo: card.photo,
             })
         })
         .collect()
@@ -247,13 +295,33 @@ mod tests {
     #[test]
     fn names_and_addresses_from_a_vcard() {
         let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Lovelace;Ada;;;\r\nFN:Ada \r\n Lovelace\r\nEMAIL;TYPE=WORK:Ada@Analytical.example\r\nitem1.EMAIL:ada.home@example.net\r\nEMAIL:not-an-address\r\nEND:VCARD\r\n";
-        let (name, emails) = read_vcard(card);
-        assert_eq!(name.as_deref(), Some("Ada Lovelace"));
-        assert_eq!(emails, ["ada@analytical.example", "ada.home@example.net"]);
+        let read = read_vcard(card);
+        assert_eq!(read.name.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(
+            read.emails,
+            ["ada@analytical.example", "ada.home@example.net"]
+        );
+        assert_eq!(read.photo, None);
         // Without FN, the structured name.
-        let (name, _) = read_vcard("BEGIN:VCARD\nN:Hopper;Grace;;;\nEND:VCARD\n");
-        assert_eq!(name.as_deref(), Some("Grace Hopper"));
-        let (name, _) = read_vcard("BEGIN:VCARD\nFN:Smith\\, John\nEND:VCARD\n");
-        assert_eq!(name.as_deref(), Some("Smith, John"));
+        let read = read_vcard("BEGIN:VCARD\nN:Hopper;Grace;;;\nEND:VCARD\n");
+        assert_eq!(read.name.as_deref(), Some("Grace Hopper"));
+        let read = read_vcard("BEGIN:VCARD\nFN:Smith\\, John\nEND:VCARD\n");
+        assert_eq!(read.name.as_deref(), Some("Smith, John"));
+    }
+
+    #[test]
+    fn photos_in_the_card() {
+        // "PNGDATA" in base64, folded, without padding (vCard 3).
+        let v3 = "BEGIN:VCARD\r\nPHOTO;ENCODING=b;TYPE=PNG:UE5HR\r\n EFUQQ\r\nEND:VCARD\r\n";
+        assert_eq!(read_vcard(v3).photo.as_deref(), Some(&b"PNGDATA"[..]));
+        let v4 = "BEGIN:VCARD\nVERSION:4.0\nPHOTO:data:image/png;base64,UE5HREFUQQ==\nEND:VCARD\n";
+        assert_eq!(read_vcard(v4).photo.as_deref(), Some(&b"PNGDATA"[..]));
+        // As Stalwart gives it back.
+        let escaped =
+            "BEGIN:VCARD\nPHOTO;TYPE=PNG:data:image/png;base64\\,UE5HREFUQQ==\nEND:VCARD\n";
+        assert_eq!(read_vcard(escaped).photo.as_deref(), Some(&b"PNGDATA"[..]));
+        // A picture on the web is not fetched.
+        let web = "BEGIN:VCARD\nPHOTO;VALUE=uri:https://example.org/me.jpg\nEND:VCARD\n";
+        assert_eq!(read_vcard(web).photo, None);
     }
 }
