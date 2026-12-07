@@ -918,6 +918,9 @@ async fn blocked_senders_mail_goes_to_junk() {
     // Unblocked, their mail stays in the inbox again.
     s.unblock_sender(&me()).unwrap();
     assert!(s.blocked_senders().unwrap().is_empty());
+    // The server's filter forgets them too, so a later run on the same
+    // server (over JMAP, which cannot change it yet) starts clean.
+    s.sync_filters().await;
 }
 
 /// Blocking a sender writes Postnova's Sieve script on the server, which
