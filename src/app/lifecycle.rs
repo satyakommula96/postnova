@@ -164,7 +164,7 @@ impl App {
             self.settings_tab = settings_page::SettingsTab::General;
         }
         self.load_signature_editor();
-        self.outbox_open = false;
+        self.drawer = None;
         self.form = None;
         self.settings_open = true;
         // A dialog: the side panel (outbox, account form) closes.

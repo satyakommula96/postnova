@@ -88,6 +88,9 @@ pub struct Invite {
     pub end: Option<When>,
     pub organizer: Option<Address>,
     pub attendees: Vec<Attendee>,
+    /// `STATUS:CANCELLED`: the event (or this occurrence) is off.
+    #[serde(default)]
+    pub cancelled: bool,
     /// The ORGANIZER line as received, repeated in replies.
     organizer_line: Option<String>,
     /// DTSTART and DTEND lines and the time zones they use, repeated in
@@ -102,6 +105,28 @@ impl Invite {
     /// Reads the first event of an iCalendar object; `None` without one.
     pub fn parse(ics: &str) -> Option<Self> {
         let lines = unfold(ics);
+        let begin = lines
+            .iter()
+            .position(|l| l.name == "BEGIN" && l.value.eq_ignore_ascii_case("VEVENT"))?;
+        let mut invite = Self::parse_at(&lines, begin)?;
+        invite.source = ics.to_owned();
+        Some(invite)
+    }
+
+    /// Every event of an iCalendar object: a calendar's copy of an event
+    /// with its exceptions, or the occurrences a server expanded.
+    pub fn events(ics: &str) -> Vec<Self> {
+        let lines = unfold(ics);
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.name == "BEGIN" && l.value.eq_ignore_ascii_case("VEVENT"))
+            .filter_map(|(begin, _)| Self::parse_at(&lines, begin))
+            .collect()
+    }
+
+    /// The event starting at line `begin` (its BEGIN:VEVENT).
+    fn parse_at(lines: &[Line], begin: usize) -> Option<Self> {
         let method = lines
             .iter()
             .find(|l| l.name == "METHOD")
@@ -113,10 +138,7 @@ impl Invite {
                     _ => Method::Other,
                 }
             });
-        let zones = zones(&lines);
-        let begin = lines
-            .iter()
-            .position(|l| l.name == "BEGIN" && l.value.eq_ignore_ascii_case("VEVENT"))?;
+        let zones = zones(lines);
         let mut invite = Invite {
             method,
             uid: String::new(),
@@ -128,9 +150,10 @@ impl Invite {
             end: None,
             organizer: None,
             attendees: Vec::new(),
+            cancelled: false,
             organizer_line: None,
             time_lines: Vec::new(),
-            source: ics.to_owned(),
+            source: String::new(),
         };
         let mut depth = 0;
         let mut used_zones: Vec<String> = Vec::new();
@@ -148,6 +171,7 @@ impl Invite {
                     invite.location = Some(unescape(&line.value)).filter(|l| !l.trim().is_empty());
                 }
                 "DESCRIPTION" => invite.description = Some(unescape(&line.value)),
+                "STATUS" => invite.cancelled = line.value.trim().eq_ignore_ascii_case("CANCELLED"),
                 "DTSTART" | "DTEND" => {
                     let when = time(line, &zones);
                     if line.name == "DTSTART" {
@@ -177,7 +201,7 @@ impl Invite {
         }
         // The time zone definitions the times refer to.
         for tz in used_zones {
-            if let Some(block) = zone_block(&lines, &tz) {
+            if let Some(block) = zone_block(lines, &tz) {
                 invite.time_lines.splice(0..0, block);
             }
         }
@@ -705,6 +729,25 @@ END:VCALENDAR\r
         assert_eq!(back.start, i.start);
         assert_eq!(back.attendees[0].status, PartStat::Tentative);
         assert_eq!(back.method, Method::Other);
+    }
+
+    #[test]
+    fn every_event_of_a_calendar_object() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:r\r\nDTSTART:20261207T090000Z\r\n\
+                   RECURRENCE-ID:20261207T090000Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n\
+                   BEGIN:VEVENT\r\nUID:r\r\nDTSTART:20261208T090000Z\r\nSTATUS:CANCELLED\r\n\
+                   SUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let events = Invite::events(ics);
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1].start,
+            Some(When::At(
+                Utc.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap()
+            ))
+        );
+        assert!(!events[0].cancelled);
+        assert!(events[1].cancelled);
+        assert!(Invite::events("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n").is_empty());
     }
 
     #[test]

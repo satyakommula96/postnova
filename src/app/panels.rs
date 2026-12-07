@@ -92,8 +92,8 @@ impl App {
         if let Ok(service) = &self.service {
             self.queued = service.outbox().unwrap_or_default();
         }
-        if self.queued.is_empty() && self.outbox_open {
-            self.outbox_open = false;
+        if self.queued.is_empty() && self.drawer == Some(Drawer::Outbox) {
+            self.drawer = None;
             self.core.window.show_context = false;
         }
     }
@@ -159,6 +159,107 @@ impl App {
                 .width(Length::Fill)
                 .class(cosmic::theme::Container::Card),
             );
+        }
+        list.into()
+    }
+
+    /// Asks every account's calendars for the coming week.
+    pub(super) fn load_agenda(&mut self) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        self.agenda = None;
+        let days = agenda_days();
+        let local_midnight = |day: chrono::NaiveDate| {
+            use chrono::TimeZone;
+            chrono::Local
+                .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap_or_default())
+                .earliest()
+                .map_or_else(chrono::Utc::now, |t| t.with_timezone(&chrono::Utc))
+        };
+        let from = local_midnight(days[0]);
+        let to = local_midnight(days[days.len() - 1] + chrono::Duration::days(1));
+        cosmic::task::future(async move {
+            Message::AgendaLoaded(service.agenda(from, to).await.map_err(|e| e.to_string()))
+        })
+    }
+
+    /// The agenda panel: the coming week's events, day by day.
+    pub(super) fn agenda_view(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let refresh = widget::button::standard(fl!("agenda-refresh"))
+            .leading_icon(icon::from_name("view-refresh-symbolic"))
+            .on_press_maybe(self.agenda.is_some().then_some(Message::OpenAgenda));
+        let mut list = widget::column::with_capacity(16)
+            .spacing(spacing.space_s)
+            .push(refresh);
+        let items = match &self.agenda {
+            None => return list.push(widget::text::body(fl!("agenda-loading"))).into(),
+            Some(Err(e)) => {
+                return list
+                    .push(widget::text::body(fl!("agenda-failed", error = e.clone())))
+                    .into();
+            }
+            Some(Ok(items)) if items.is_empty() => {
+                return list.push(widget::text::body(fl!("agenda-empty"))).into();
+            }
+            Some(Ok(items)) => items,
+        };
+        let days = agenda_days();
+        let several_accounts = self.accounts.len() > 1;
+        for (n, day) in days.iter().enumerate() {
+            let on_day: Vec<&mail_core::caldav::AgendaItem> = items
+                .iter()
+                .filter(|i| mail_core::caldav::days_of(i, &days).contains(day))
+                .collect();
+            if on_day.is_empty() {
+                continue;
+            }
+            let title = match n {
+                0 => fl!("agenda-today"),
+                1 => fl!("agenda-tomorrow"),
+                _ => day.format("%A, %B %-d").to_string(),
+            };
+            list = list.push(widget::text::heading(title));
+            for item in on_day {
+                let when = if item.all_day() {
+                    fl!("agenda-all-day")
+                } else {
+                    let (start, end) = item.span();
+                    let (start, end) = (
+                        start.with_timezone(&chrono::Local),
+                        end.with_timezone(&chrono::Local),
+                    );
+                    if end > start {
+                        format!("{} – {}", start.format("%H:%M"), end.format("%H:%M"))
+                    } else {
+                        start.format("%H:%M").to_string()
+                    }
+                };
+                let title = if item.summary.trim().is_empty() {
+                    fl!("invite-untitled")
+                } else {
+                    item.summary.clone()
+                };
+                let mut text = widget::column::with_capacity(4)
+                    .spacing(spacing.space_xxxs)
+                    .push(widget::text::caption(when))
+                    .push(widget::text::body(title));
+                if let Some(place) = &item.location {
+                    text = text.push(widget::text::caption(place.clone()));
+                }
+                if several_accounts
+                    && let Some(account) = self.accounts.iter().find(|a| a.id == item.account)
+                {
+                    text = text.push(widget::text::caption(account.config.email.clone()));
+                }
+                list = list.push(
+                    widget::container(text)
+                        .padding(spacing.space_s)
+                        .width(Length::Fill)
+                        .class(cosmic::theme::Container::Card),
+                );
+            }
         }
         list.into()
     }
@@ -262,4 +363,10 @@ impl App {
         .padding([spacing.space_xxs, spacing.space_s])
         .into()
     }
+}
+
+/// The agenda's days: today and the six after it.
+fn agenda_days() -> Vec<chrono::NaiveDate> {
+    let today = chrono::Local::now().date_naive();
+    (0..7).map(|n| today + chrono::Duration::days(n)).collect()
 }

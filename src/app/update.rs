@@ -130,8 +130,20 @@ impl App {
                 self.reload_outbox();
                 self.form = None;
                 self.settings_open = false;
-                self.outbox_open = true;
+                self.drawer = Some(Drawer::Outbox);
                 self.core.window.show_context = true;
+            }
+            Message::OpenAgenda => {
+                self.form = None;
+                self.settings_open = false;
+                self.drawer = Some(Drawer::Agenda);
+                self.core.window.show_context = true;
+                return self.load_agenda();
+            }
+            Message::AgendaLoaded(result) => self.agenda = Some(result),
+            Message::RemoveCancelled(id) => return self.on_remove_cancelled(id),
+            Message::CancelledRemoved(id, result) => {
+                return self.on_cancelled_removed(id, result);
             }
             Message::OutboxSendNow(id) => {
                 if let Ok(service) = &self.service
@@ -593,7 +605,7 @@ impl App {
                 // Settings (a dialog) shows again once the account form
                 // closes.
                 self.form = None;
-                self.outbox_open = false;
+                self.drawer = None;
                 self.core.window.show_context = false;
             }
             Message::Form(msg) => return self.on_form(msg),

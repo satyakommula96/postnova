@@ -265,6 +265,13 @@ pub enum PdfFor {
     Print,
 }
 
+/// What the side panel (context drawer) shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawer {
+    Outbox,
+    Agenda,
+}
+
 /// When a snoozed conversation comes back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnoozeUntil {
@@ -330,6 +337,12 @@ pub enum Message {
     /// A signed or encrypted message was checked / opened.
     Unlocked(MessageId, Result<mail_core::crypto::Unlocked, String>),
     OpenOutbox,
+    /// Shows the agenda: the events of the coming week.
+    OpenAgenda,
+    AgendaLoaded(Result<Vec<mail_core::caldav::AgendaItem>, String>),
+    /// Takes the meeting cancelled in this message out of the calendar.
+    RemoveCancelled(MessageId),
+    CancelledRemoved(MessageId, Result<bool, String>),
     OutboxSendNow(i64),
     OutboxEdit(i64),
     OutboxCancel(i64),
@@ -711,10 +724,14 @@ pub struct App {
     about: cosmic::widget::about::About,
     /// Messages waiting in the outbox (scheduled, or kept while offline).
     queued: Vec<mail_core::db::Queued>,
-    outbox_open: bool,
+    /// The side panel shown, if any.
+    drawer: Option<Drawer>,
+    /// The agenda's events: `None` while they load.
+    agenda: Option<Result<Vec<mail_core::caldav::AgendaItem>, String>>,
     /// Signed or encrypted messages: checking, or what was found.
     secure: HashMap<MessageId, Secure>,
-    /// Invitations answered this session; `None` while sending.
+    /// Invitations answered this session, and cancelled meetings taken
+    /// out of the calendar; `None` while sending.
     invite_answers: HashMap<MessageId, Option<mail_core::calendar::PartStat>>,
     /// The message rendered ahead (see [`App::render_ahead`]), found for
     /// a (selected, next in list) pair.

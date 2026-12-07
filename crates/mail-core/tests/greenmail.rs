@@ -594,6 +594,157 @@ async fn invitation_answer_reaches_the_organizer() {
             .unwrap()
             .is_none()
     );
+
+    // Accepted again, then cancelled: a cancellation from someone else
+    // is refused, the organizer's takes the meeting out.
+    assert!(
+        service
+            .respond_to_invite(
+                message.id,
+                PartStat::Accepted,
+                format!("Accepted again: {title}"),
+                "Me has accepted.".into(),
+            )
+            .await
+            .unwrap()
+    );
+    let cancel = |organizer: &str, subject: &str| {
+        let mut out = to_me(subject);
+        out.calendar = Some(format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:CANCEL\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+             SEQUENCE:1\r\nDTSTART:20270105T100000Z\r\nSUMMARY:{title}\r\nSTATUS:CANCELLED\r\n\
+             ORGANIZER:mailto:{organizer}\r\nATTENDEE:mailto:{me}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            me = me()
+        ));
+        out
+    };
+    for (organizer, subject) in [
+        ("mallory@example.net", format!("Spoofed: {title}")),
+        (me().as_str(), format!("Cancelled: {title}")),
+    ] {
+        service
+            .send(account.id, cancel(organizer, &subject))
+            .await
+            .unwrap();
+    }
+    let spoofed = find_in_inbox(&service, account.id, &format!("Spoofed: {title}"))
+        .await
+        .unwrap();
+    service.body(spoofed.id).await.unwrap();
+    assert!(
+        service.remove_cancelled_meeting(spoofed.id).await.is_err(),
+        "not from the organizer"
+    );
+    assert!(
+        mail_core::caldav::find_event(&dav, &calendars, &uid)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let cancelled = find_in_inbox(&service, account.id, &format!("Cancelled: {title}"))
+        .await
+        .unwrap();
+    service.body(cancelled.id).await.unwrap();
+    assert!(
+        service
+            .remove_cancelled_meeting(cancelled.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        mail_core::caldav::find_event(&dav, &calendars, &uid)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The agenda lists the coming days' events from the account's calendar,
+/// recurring ones once a day, cancelled ones not at all.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Stalwart server"]
+async fn the_agenda_shows_the_coming_days() {
+    let Ok(start) = std::env::var("MAIL_TEST_CALDAV_URL") else {
+        return;
+    };
+    mailbox("me");
+    let (s, a) = new_service().await;
+    let dav = mail_core::dav::Dav::new(
+        &config().username,
+        &mail_core::imap::Credential::Password("secret".into()),
+    )
+    .unwrap();
+    let calendars = mail_core::caldav::calendars(&dav, &url::Url::parse(&start).unwrap())
+        .await
+        .unwrap();
+    let calendar = calendars.first().expect("a calendar");
+    let tag = uniq("agenda").replace(' ', "-");
+    let now = chrono::Utc::now();
+    let stamp = |t: chrono::DateTime<chrono::Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
+    let event = |uid: &str, summary: &str, start, extra: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+             DTSTAMP:{}\r\nDTSTART:{}\r\nDURATION:PT30M\r\nSUMMARY:{summary}\r\n{extra}\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+            stamp(now),
+            stamp(start)
+        )
+    };
+    let hour = chrono::Duration::hours(1);
+    for (name, body) in [
+        (
+            "daily",
+            event(
+                &format!("{tag}-daily"),
+                &format!("Standup {tag}"),
+                now + hour,
+                "RRULE:FREQ=DAILY;COUNT=5\r\n",
+            ),
+        ),
+        (
+            "once",
+            event(
+                &format!("{tag}-once"),
+                &format!("Lunch {tag}"),
+                now + hour * 2,
+                "",
+            ),
+        ),
+        (
+            "off",
+            event(
+                &format!("{tag}-off"),
+                &format!("Off {tag}"),
+                now + hour * 3,
+                "STATUS:CANCELLED\r\n",
+            ),
+        ),
+    ] {
+        let url = calendar.join(&format!("{tag}-{name}.ics")).unwrap();
+        let (_, status, _) = dav
+            .request("PUT", &url, None, Some(("text/calendar", body)))
+            .await
+            .unwrap();
+        assert!(status.is_success(), "{status}");
+    }
+
+    let items = s
+        .agenda(now, now + chrono::Duration::days(3))
+        .await
+        .unwrap();
+    let mine: Vec<_> = items.iter().filter(|i| i.summary.ends_with(&tag)).collect();
+    let standups = mine
+        .iter()
+        .filter(|i| i.summary.starts_with("Standup"))
+        .count();
+    assert_eq!(standups, 3, "one a day: {mine:?}");
+    assert!(mine.iter().any(|i| i.summary.starts_with("Lunch")));
+    assert!(!mine.iter().any(|i| i.summary.starts_with("Off")));
+    assert!(mine.iter().all(|i| i.account == a));
+    assert!(
+        mine.windows(2).all(|w| w[0].span().0 <= w[1].span().0),
+        "in order"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

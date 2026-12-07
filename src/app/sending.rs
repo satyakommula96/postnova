@@ -230,7 +230,7 @@ impl App {
                     item.account,
                     item.message,
                 ));
-                self.outbox_open = false;
+                self.drawer = None;
                 self.core.window.show_context = false;
                 self.reload_outbox();
                 return save;
