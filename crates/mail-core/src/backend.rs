@@ -5,13 +5,18 @@
 //! fetch, flag, move and delete messages in terms of folders and message
 //! UIDs, so the same service code can drive IMAP today and JMAP later.
 //!
-//! Only IMAP exists so far. Code not yet moved behind these methods (sync,
-//! IDLE, drafts, sending) reaches the IMAP session through
+//! Syncing writes what it finds straight into the cache ([`Db`]).
+//!
+//! Only IMAP exists so far. Code not yet moved behind these methods (IDLE,
+//! drafts, server search) reaches the IMAP session through
 //! [`Connection::imap`] meanwhile.
 
+use std::sync::Mutex;
+
+use crate::db::{Db, FolderState};
 use crate::error::Result;
 use crate::imap::{self, Session};
-use crate::models::FolderRole;
+use crate::models::{Folder, FolderRole};
 
 /// A message flag the app sets on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +137,68 @@ impl Connection {
     pub async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<()> {
         match self {
             Self::Imap(session) => imap::append(session, folder, raw).await,
+        }
+    }
+
+    // ---- sync ------------------------------------------------------------
+
+    /// Whether the server can say which flags changed since a point
+    /// (IMAP CONDSTORE), which makes checking a folder cheap.
+    pub async fn tracks_changes(&mut self) -> Result<bool> {
+        match self {
+            Self::Imap(session) => imap::has_capability(session, "CONDSTORE").await,
+        }
+    }
+
+    /// The folder's state on the server (next UID, message count, and the
+    /// change marker when `tracks_changes`), without opening it.
+    pub async fn folder_state(
+        &mut self,
+        folder: &Folder,
+        tracks_changes: bool,
+    ) -> Result<FolderState> {
+        match self {
+            Self::Imap(session) => imap::status(session, &folder.path, tracks_changes).await,
+        }
+    }
+
+    /// Brings the cache's copy of the folder up to date: new messages'
+    /// headers, removed messages, and the newest messages' flags (all
+    /// flags unless `recent_flags`). Returns how many messages are new.
+    pub async fn sync_folder(
+        &mut self,
+        db: &Mutex<Db>,
+        folder: &Folder,
+        recent_flags: bool,
+    ) -> Result<usize> {
+        match self {
+            Self::Imap(session) => imap::sync_folder(session, db, folder, recent_flags).await,
+        }
+    }
+
+    /// Applies the flag changes made since the change marker `since`.
+    /// Returns how many messages changed.
+    pub async fn sync_changes_since(
+        &mut self,
+        db: &Mutex<Db>,
+        folder: &Folder,
+        since: u64,
+    ) -> Result<usize> {
+        match self {
+            Self::Imap(session) => imap::sync_flags_since(session, db, folder, since).await,
+        }
+    }
+
+    /// Downloads up to `batch` more of the folder's older headers. Returns
+    /// how many came, and how many of how many the cache now holds.
+    pub async fn download_older(
+        &mut self,
+        db: &Mutex<Db>,
+        folder: &Folder,
+        batch: u32,
+    ) -> Result<(usize, u32, u32)> {
+        match self {
+            Self::Imap(session) => imap::backfill(session, db, folder, batch).await,
         }
     }
 }
