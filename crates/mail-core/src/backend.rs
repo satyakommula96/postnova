@@ -12,7 +12,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::config::AccountConfig;
+use crate::config::{AccountConfig, Protocol};
 use crate::db::{Db, FolderState};
 use crate::error::{Error, Result};
 use crate::imap::{self, Session};
@@ -58,6 +58,7 @@ pub enum Connection {
 impl Connection {
     /// Logs in.
     pub async fn connect(config: &AccountConfig, credential: &Credential) -> Result<Self> {
+        supported(config)?;
         Ok(Self::Imap(
             imap::connect(&config.imap, &config.username, credential).await?,
         ))
@@ -71,6 +72,7 @@ impl Connection {
         credential: &Credential,
         silence: Option<Duration>,
     ) -> Result<Self> {
+        supported(config)?;
         Ok(Self::Imap(
             imap::connect_with(&config.imap, &config.username, credential, silence).await?,
         ))
@@ -313,6 +315,14 @@ impl Connection {
     }
 }
 
+/// Fails for a protocol the app cannot speak yet.
+fn supported(config: &AccountConfig) -> Result<()> {
+    match config.protocol {
+        Protocol::Imap => Ok(()),
+        Protocol::Jmap => Err(Error::Message("JMAP accounts are not supported yet".into())),
+    }
+}
+
 /// `fut`, failing with [`Error::Timeout`] if it takes longer than `limit`.
 async fn timed<T, E: Into<Error>>(
     limit: Duration,
@@ -322,4 +332,21 @@ async fn timed<T, E: Into<Error>>(
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_jmap_account_says_it_is_not_supported_yet() {
+        let mut config = crate::config::guess_config("Ada", "ada@example.org");
+        config.protocol = Protocol::Jmap;
+        // Fails before any network access.
+        let error = Connection::connect(&config, &Credential::Password("x".into()))
+            .await
+            .err()
+            .expect("JMAP cannot connect yet");
+        assert!(error.to_string().contains("JMAP"), "{error}");
+    }
 }

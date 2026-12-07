@@ -400,6 +400,7 @@ impl Form {
             self.name.trim()
         };
         Ok(AccountConfig {
+            protocol: Default::default(),
             signature: String::new(),
             label: self.label.trim().to_owned(),
             name: name.into(),

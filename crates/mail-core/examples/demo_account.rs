@@ -30,6 +30,7 @@ fn main() {
         security: Security::None,
     };
     let config = AccountConfig {
+        protocol: Default::default(),
         auth: Default::default(),
         signature: "Alex Morgan\nLumenworks".into(),
         label: "Work".into(),

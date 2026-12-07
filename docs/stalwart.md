@@ -68,7 +68,7 @@ database is keyed by IMAP ids (`UNIQUE (folder_id, uid)`, `uid_validity`, `uid_n
   `send`, and `push` (a stream of "something changed" events).
 - `ImapBackend` wraps today's `imap.rs` + `smtp.rs` with the same behaviour (session pool,
   IDLE, CONDSTORE quick sync).
-- Database: a provider-neutral `remote_id TEXT` on messages and folders, next to `uid`, and a
+- Database (moved to stage 2): a provider-neutral `remote_id TEXT` on messages and folders, next to `uid`, and a
   per-folder `sync_state TEXT` (IMAP: uidvalidity/uidnext/modseq; JMAP: a state string).
   A migration fills them from existing rows, so nothing has to download again.
 - `AccountConfig` gets a `protocol` field (`Imap` by default, so old accounts load unchanged).
@@ -78,7 +78,9 @@ database is keyed by IMAP ids (`UNIQUE (folder_id, uid)`, `uid_validity`, `uid_n
      and drafts still reach the IMAP session through `Connection::imap()`.
   2. ✅ Sync (folder state, quick and full sync, older mail, prefetch) behind `Connection`.
   3. ✅ Push (IDLE), drafts, server search and login checks; `Connection::imap()` goes away.
-  4. `AccountConfig::protocol`, and the database columns JMAP needs.
+  4. ✅ `AccountConfig::protocol` (`Imap` by default). A JMAP account is refused at login
+     for now. The database columns move to stage 2, where the JMAP sync that fills them is
+     written and tested against Stalwart, so the schema follows real use.
 - Exit: the IMAP and GreenMail/Stalwart tests pass unchanged; no user-visible difference.
   This is the riskiest stage, because it touches all of syncing. Land it in small PRs, one
   operation at a time.
@@ -92,6 +94,8 @@ back-references.
 - Discovery: `/.well-known/jmap` on the domain (and the `_jmap._tcp` SRV record), tried before
   IMAP lookup. If found, the form offers JMAP and keeps IMAP as a fallback.
 - Session: account id, capabilities, `apiUrl`, `downloadUrl`, `eventSourceUrl`.
+- Database: the `remote_id` and `sync_state` columns planned in stage 1, filled by the JMAP
+  sync and migrated from existing IMAP rows.
 - Sync: `Mailbox/get` + `Mailbox/changes`, `Email/query` + `Email/get` for headers, then
   `Email/changes` with the saved state; `cannotCalculateChanges` falls back to a full resync.
 - Bodies: `Email/get` with `blobId`, raw message download (the HTML renderer and the
