@@ -76,7 +76,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
 
     // Combined folders, when there is more than one account to combine.
     if d.accounts.len() > 1 {
-        list = list.push(section_title(fl!("all-accounts"), None));
+        list = list.push(section_title(fl!("all-accounts")));
         for role in COMBINED {
             let label = role_label(role);
             if !matches(&label) {
@@ -108,15 +108,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         }
     }
 
-    list = list.push(section_title(
-        fl!("accounts"),
-        Some(
-            widget::button::icon(icon::from_name("list-add-symbolic"))
-                .tooltip(fl!("add-account"))
-                .on_press(Message::OpenAddAccount)
-                .into(),
-        ),
-    ));
+    list = list.push(section_title(fl!("accounts")));
     for account in d.accounts {
         let collapsed = d.collapsed.contains(&account.id) && filter.is_empty();
         list = list.push(account_row(
@@ -233,9 +225,9 @@ fn starred_row<'a>(d: &SidebarData<'a>, indent: u16) -> Element<'a, Message> {
         .into()
 }
 
-fn section_title<'a>(title: String, action: Option<Element<'a, Message>>) -> Element<'a, Message> {
+fn section_title<'a>(title: String) -> Element<'a, Message> {
     let spacing = cosmic::theme::spacing();
-    let mut row = widget::row::with_capacity(2)
+    widget::row::with_capacity(1)
         .align_y(Alignment::Center)
         .padding([
             spacing.space_s,
@@ -243,11 +235,8 @@ fn section_title<'a>(title: String, action: Option<Element<'a, Message>>) -> Ele
             spacing.space_xxs,
             spacing.space_xs,
         ])
-        .push(widget::text::caption_heading(title.to_uppercase()).width(Length::Fill));
-    if let Some(action) = action {
-        row = row.push(action);
-    }
-    row.into()
+        .push(widget::text::caption_heading(title.to_uppercase()).width(Length::Fill))
+        .into()
 }
 
 fn account_row<'a>(

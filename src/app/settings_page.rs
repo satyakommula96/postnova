@@ -253,16 +253,26 @@ impl App {
 
     fn account_settings(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
-        let accounts = self.accounts.iter().fold(
-            widget::settings::section().title(fl!("accounts")),
-            |section, account| {
-                section.add(widget::settings::flex_item(
-                    format!("{} — {}", account.title(), account.config.email),
-                    widget::button::standard(fl!("edit"))
-                        .on_press(Message::EditAccount(account.id)),
-                ))
-            },
-        );
+        let accounts = self
+            .accounts
+            .iter()
+            .fold(
+                widget::settings::section().title(fl!("accounts")),
+                |section, account| {
+                    section.add(widget::settings::flex_item(
+                        format!("{} — {}", account.title(), account.config.email),
+                        widget::button::standard(fl!("edit"))
+                            .on_press(Message::EditAccount(account.id)),
+                    ))
+                },
+            )
+            .add(widget::settings::item_row(vec![
+                widget::space::horizontal().into(),
+                widget::button::standard(fl!("add-account"))
+                    .leading_icon(widget::icon::from_name("list-add-symbolic"))
+                    .on_press(Message::OpenAddAccount)
+                    .into(),
+            ]));
         let mut signature = widget::settings::section().title(fl!("signature"));
         if self.accounts.len() > 1 {
             signature = signature.add(widget::settings::item(
