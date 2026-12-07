@@ -9,7 +9,8 @@
 #
 # For tests only: logins without TLS and weak passwords are allowed.
 # Environment: NAME (container, default pn-stalwart), IMAGE, IMAP_PORT (3143),
-# SMTP_PORT (3025), HTTP_PORT (18080, JMAP and administration).
+# SMTP_PORT (3025), HTTP_PORT (18080, JMAP and administration), SIEVE_PORT
+# (34190, ManageSieve).
 set -euo pipefail
 
 name=${NAME:-pn-stalwart}
@@ -17,8 +18,9 @@ image=${IMAGE:-stalwartlabs/stalwart:v1}
 imap_port=${IMAP_PORT:-3143}
 smtp_port=${SMTP_PORT:-3025}
 http_port=${HTTP_PORT:-18080}
+sieve_port=${SIEVE_PORT:-34190}
 admin=admin:test-admin-password
-users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking)
+users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking sieve)
 
 # Settings live in Stalwart's data store; the config file only names it.
 etc=$(mktemp -d)
@@ -28,8 +30,9 @@ chmod -R a+rX "$etc"
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker run -d --name "$name" \
   -e STALWART_RECOVERY_ADMIN="$admin" \
+  -e STALWART_PUBLIC_URL="http://127.0.0.1:$http_port" \
   -v "$etc:/etc/stalwart" \
-  -p "$imap_port:143" -p "$smtp_port:587" -p "$http_port:8080" \
+  -p "$imap_port:143" -p "$smtp_port:587" -p "$http_port:8080" -p "$sieve_port:4190" \
   "$image" >/dev/null
 
 wait_ready() {
@@ -77,8 +80,11 @@ jmap "[
   [\"x:Domain/set\", {\"accountId\":\"$account\", \"create\":{\"d\":{\"name\":\"example.org\"}}}, \"4\"]
 ]" >/dev/null
 
-# The tests send hundreds of messages from one address within seconds; the
-# default rate limits would refuse them.
+# The tests send hundreds of messages from one address within seconds, and
+# make thousands of JMAP requests; the default rate limits would refuse them.
+jmap "[[\"x:Http/set\", {\"accountId\":\"$account\", \"update\":{\"singleton\":
+  {\"rateLimitAuthenticated\":null, \"rateLimitAnonymous\":null}}}, \"0\"]]" >/dev/null
+
 throttles=$(jmap "[[\"x:MtaInboundThrottle/query\", {\"accountId\":\"$account\"}, \"0\"]]" |
   grep -o '"ids":\[[^]]*\]' | grep -o '"[a-z0-9]*"' | grep -v '"ids"' | tr -d '"')
 update=""
@@ -105,4 +111,4 @@ for _ in $(seq 30); do
     (exec 3<>"/dev/tcp/127.0.0.1/$smtp_port") 2>/dev/null && break
   sleep 1
 done
-echo "Stalwart is ready: IMAP on $imap_port, SMTP submission on $smtp_port, JMAP on http://127.0.0.1:$http_port"
+echo "Stalwart is ready: IMAP on $imap_port, SMTP submission on $smtp_port, ManageSieve on $sieve_port, JMAP on http://127.0.0.1:$http_port"

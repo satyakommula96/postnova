@@ -19,6 +19,9 @@
 //!   cargo test -p mail-core --test greenmail -- --ignored
 //! ```
 //!
+//! With `MAIL_TEST_SIEVE_PORT` set (Stalwart: 34190) server-side filters are
+//! tested too, over ManageSieve at that port without TLS.
+//!
 //! Other settings: `MAIL_TEST_HOST` (or `GREENMAIL_HOST`), `MAIL_TEST_IMAP_PORT`
 //! (3143) and `MAIL_TEST_SMTP_PORT` (3025).
 
@@ -84,6 +87,13 @@ fn config() -> AccountConfig {
             port: port("MAIL_TEST_IMAP_PORT", "3143"),
             security: Security::None,
         },
+        sieve: std::env::var("MAIL_TEST_SIEVE_PORT")
+            .ok()
+            .map(|p| ServerConfig {
+                host: host.clone(),
+                port: p.parse().expect("MAIL_TEST_SIEVE_PORT"),
+                security: Security::None,
+            }),
         smtp: ServerConfig {
             host,
             port: port("MAIL_TEST_SMTP_PORT", "3025"),
@@ -908,4 +918,64 @@ async fn blocked_senders_mail_goes_to_junk() {
     // Unblocked, their mail stays in the inbox again.
     s.unblock_sender(&me()).unwrap();
     assert!(s.blocked_senders().unwrap().is_empty());
+}
+
+/// Blocking a sender writes Postnova's Sieve script on the server, which
+/// then files their mail in Junk by itself: another client, without the
+/// app's own rule, finds it there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Stalwart server"]
+async fn blocked_senders_are_filtered_on_the_server() {
+    if std::env::var_os("MAIL_TEST_SIEVE_PORT").is_none() {
+        return;
+    }
+    mailbox("sieve");
+    let (s, a) = new_service().await;
+    s.block_sender(&me()).await.unwrap();
+    let results = s.sync_filters().await;
+    assert!(
+        matches!(results[..], [(_, Ok(mail_core::sieve::Installed::Active))]),
+        "the script is active: {results:?}"
+    );
+
+    let subject = uniq("filtered by the server");
+    s.send(a, to_me_named(&subject, "x")).await.unwrap();
+    let (other, b) = new_service().await;
+    let mut in_junk = false;
+    for _ in 0..20 {
+        other.sync_account(b).await.unwrap();
+        let junk = other
+            .folders(b)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.role == Some(FolderRole::Junk))
+            .expect("a Junk folder");
+        if other
+            .messages(junk.id, 200)
+            .unwrap()
+            .iter()
+            .any(|m| m.subject == subject)
+        {
+            in_junk = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(in_junk, "the server filed it in Junk");
+    assert!(find_in_inbox(&other, b, &subject).await.is_none());
+
+    // Unblocking empties the script: mail reaches the inbox again.
+    s.unblock_sender(&me()).unwrap();
+    s.sync_filters().await;
+    let subject = uniq("let through again");
+    s.send(a, to_me_named(&subject, "x")).await.unwrap();
+    let mut arrived = false;
+    for _ in 0..20 {
+        if find_in_inbox(&other, b, &subject).await.is_some() {
+            arrived = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(arrived, "unblocked mail reaches the inbox");
 }

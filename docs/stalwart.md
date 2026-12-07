@@ -119,15 +119,29 @@ back-references.
   `subject:`, `has:attachment`, `before:`…), which map almost one to one.
 - Exit: every action in the app works on a JMAP account. The Stalwart test suite covers them.
 
-## Stage 4: server-side filters with Sieve (medium)
+## Stage 4: server-side filters with Sieve (medium) 🚧
 
-- JMAP Sieve (RFC 9661) when the account is JMAP; ManageSieve (RFC 5804) for IMAP accounts on
-  servers that offer it (Stalwart, Dovecot, Fastmail, mailbox.org…).
-- First use: **Block sender** writes a Sieve rule, so blocked mail goes to Junk even when
-  Postnova is closed or another device fetches it first. The local rule stays for servers
-  without Sieve.
+Done for IMAP accounts (ManageSieve, RFC 5804, `mail-core/src/sieve.rs`):
+
+- **Block sender** writes Postnova's own script, `postnova`, on the account's ManageSieve
+  server (the incoming server's host on port 4190, STARTTLS; `AccountConfig::sieve` overrides
+  it). The script files mail from blocked addresses and domains in Junk, with
+  `:specialuse "\Junk"` where the server knows that extension. Unblocking rewrites it.
+- It is made active only when no other script is: a script the user wrote elsewhere is
+  never replaced.
+- While Postnova's script is active, the server does the blocking, even with Postnova closed
+  or another device fetching first, and the app's own rule leaves that account alone. The
+  app's rule stays for servers without ManageSieve (Gmail, Outlook, Yahoo, iCloud, Fastmail…,
+  which are not even asked) and for accounts with a script of the user's.
+- Each run brings every account's script up to date once, at its first sync.
+- Tested against Stalwart in CI: a fresh client without the app's rule finds blocked mail in
+  Junk, and unblocked mail in the inbox again.
+
+Next:
+
+- JMAP accounts: the same script through JMAP Sieve (RFC 9661, `SieveScript/set`).
 - Later: a small rules editor (from / subject / list contains X → move, label, mark read),
-  saved as a Sieve script Postnova owns, without touching scripts the user wrote elsewhere.
+  saved in the same script.
 
 ## Stage 5: contacts over CardDAV (medium)
 

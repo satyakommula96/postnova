@@ -322,6 +322,8 @@ pub enum Message {
     /// Send this sender's mail to Junk, now and from now on.
     BlockSender(String),
     UnblockSender(String),
+    /// The servers' filters have the blocked senders.
+    FiltersSynced,
     SenderBlocked(String, Result<usize, String>),
     /// Write a new message to this address.
     ComposeTo(String),

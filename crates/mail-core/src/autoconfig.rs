@@ -300,6 +300,7 @@ pub fn parse_autoconfig(xml: &str, name: &str, email: &str) -> Option<Discovered
     Some(Discovered {
         config: AccountConfig {
             protocol: Default::default(),
+            sieve: None,
             auth: Default::default(),
             signature: String::new(),
             label: String::new(),
@@ -392,6 +393,7 @@ async fn srv(resolver: &TokioResolver, name: &str, email: &str) -> Option<Accoun
     };
     Some(AccountConfig {
         protocol: Default::default(),
+        sieve: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
@@ -431,6 +433,7 @@ async fn probe(name: &str, email: &str, domain: &str) -> Option<AccountConfig> {
     let (imap, smtp) = tokio::join!(imap, smtp);
     Some(AccountConfig {
         protocol: Default::default(),
+        sieve: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
