@@ -11,12 +11,15 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 5;
 
 fn builder() -> Option<reqwest::ClientBuilder> {
+    Some(bare_builder()?.timeout(TIMEOUT))
+}
+
+fn bare_builder() -> Option<reqwest::ClientBuilder> {
     let mut tls = (*crate::tls::config().ok()?).clone();
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Some(
         reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
-            .timeout(TIMEOUT)
             .user_agent("cosmic-ext-postnova"),
     )
 }
@@ -35,6 +38,18 @@ pub fn dav_client(timeout: Duration) -> Option<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()
+}
+
+/// For an account's own mail server (JMAP): `timeout` for each request
+/// as a whole, or none for a stream of events that stays open.
+pub fn server_client(timeout: Option<Duration>) -> Option<reqwest::Client> {
+    let builder = bare_builder()?.connect_timeout(TIMEOUT);
+    match timeout {
+        Some(t) => builder.timeout(t),
+        None => builder.read_timeout(Duration::from_secs(5 * 60)),
+    }
+    .build()
+    .ok()
 }
 
 /// For what an email makes the app fetch (its remote images, a sender's

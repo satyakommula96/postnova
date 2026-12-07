@@ -322,6 +322,8 @@ pub enum Message {
     /// Send this sender's mail to Junk, now and from now on.
     BlockSender(String),
     UnblockSender(String),
+    /// The servers' filters have the blocked senders.
+    FiltersSynced,
     SenderBlocked(String, Result<usize, String>),
     /// Write a new message to this address.
     ComposeTo(String),
@@ -359,7 +361,8 @@ pub enum Message {
     Form(add_account::Msg),
     /// Debounce finished for lookup generation `u64`.
     StartLookup(u64),
-    Discovered(u64, mail_core::autoconfig::Discovered),
+    /// Boxed: the settings found are large.
+    Discovered(u64, Box<mail_core::autoconfig::Discovered>),
     SubmitAccount,
     AccountAdded(Result<Account, String>),
     EditAccount(AccountId),
