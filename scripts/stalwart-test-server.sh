@@ -28,6 +28,7 @@ chmod -R a+rX "$etc"
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker run -d --name "$name" \
   -e STALWART_RECOVERY_ADMIN="$admin" \
+  -e STALWART_PUBLIC_URL="http://127.0.0.1:$http_port" \
   -v "$etc:/etc/stalwart" \
   -p "$imap_port:143" -p "$smtp_port:587" -p "$http_port:8080" \
   "$image" >/dev/null
@@ -77,8 +78,11 @@ jmap "[
   [\"x:Domain/set\", {\"accountId\":\"$account\", \"create\":{\"d\":{\"name\":\"example.org\"}}}, \"4\"]
 ]" >/dev/null
 
-# The tests send hundreds of messages from one address within seconds; the
-# default rate limits would refuse them.
+# The tests send hundreds of messages from one address within seconds, and
+# make thousands of JMAP requests; the default rate limits would refuse them.
+jmap "[[\"x:Http/set\", {\"accountId\":\"$account\", \"update\":{\"singleton\":
+  {\"rateLimitAuthenticated\":null, \"rateLimitAnonymous\":null}}}, \"0\"]]" >/dev/null
+
 throttles=$(jmap "[[\"x:MtaInboundThrottle/query\", {\"accountId\":\"$account\"}, \"0\"]]" |
   grep -o '"ids":\[[^]]*\]' | grep -o '"[a-z0-9]*"' | grep -v '"ids"' | tr -d '"')
 update=""

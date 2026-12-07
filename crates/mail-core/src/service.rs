@@ -515,7 +515,9 @@ impl MailService {
             }
         }
         let credential = self.credential(account).await?;
-        Connection::connect(&account.config, &credential).await
+        let mut connection = Connection::connect(&account.config, &credential).await?;
+        connection.attach(self.db.clone(), account.id);
+        Ok(connection)
     }
 
     /// The password, or a fresh OAuth access token (refreshed and saved
