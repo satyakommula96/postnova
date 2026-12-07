@@ -977,4 +977,24 @@ async fn address_book_contacts_are_suggested() {
     other.request("DELETE", &card, None, None).await.unwrap();
     s.sync_contacts(a).await.unwrap();
     assert!(s.contacts(&tag, 5).unwrap().is_empty());
+
+    // Editing the account (the form has no CardDAV field) keeps the setting.
+    let account = s
+        .accounts()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == a)
+        .unwrap();
+    let mut edited = config();
+    edited.carddav = None;
+    s.update_account(a, edited, None, account.color)
+        .await
+        .unwrap();
+    let account = s
+        .accounts()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == a)
+        .unwrap();
+    assert_eq!(account.config.carddav.as_deref(), Some(start.as_str()));
 }

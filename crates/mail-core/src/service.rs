@@ -485,6 +485,8 @@ impl MailService {
         config.auth = current.config.auth.clone();
         config.protocol = current.config.protocol;
         config.signature = current.config.signature.clone();
+        // Not on the form: kept as they were.
+        config.carddav = current.config.carddav.clone();
         let password = password.filter(|p| !p.is_empty() && !config.auth.is_oauth());
         let login_changed = config.imap != current.config.imap
             || config.username != current.config.username
