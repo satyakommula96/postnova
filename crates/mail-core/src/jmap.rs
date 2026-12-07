@@ -75,6 +75,13 @@ pub struct Jmap {
     cache: Option<(Arc<Mutex<Db>>, AccountId)>,
 }
 
+/// The web origin of a server (`https://host[:port]`).
+pub fn origin(server: &ServerConfig) -> String {
+    session_url(server)
+        .trim_end_matches("/.well-known/jmap")
+        .to_owned()
+}
+
 /// Where the JMAP session resource of an account lives: the account's
 /// incoming server, at `/.well-known/jmap`.
 pub fn session_url(server: &ServerConfig) -> String {

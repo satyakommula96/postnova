@@ -190,11 +190,12 @@ much of Stalwart already works.
 
 ## Open questions
 
-- **OAuth:** Stalwart's documentation says mail applications can get a client id from its
-  registration endpoint without any credentials, following the OAuth profile for open public
-  clients (draft-ietf-mailmaint-oauth-public), and that its discovery document advertises it.
-  So Postnova could offer OAuth sign-in to any Stalwart server with no client ID in the build.
-  Not tried yet: the endpoint and the discovery document need checking against the test server.
+- **OAuth:** ✅ answered. Stalwart publishes its OAuth server's metadata (RFC 8414) with an open
+  registration endpoint (RFC 7591), PKCE and a mail scope. When adding an account, Postnova
+  looks for such a server on the JMAP server (or `https://<incoming host>`), signs in on the
+  server's own page by default, and registers itself at the first sign-in; the client ID it
+  gets is kept for refreshing. Tested end to end against Stalwart over JMAP (OAuth over IMAP
+  needs TLS, which the test server lacks).
 - **JMAP for Calendars / Contacts:** use them instead of CalDAV/CardDAV on JMAP accounts once
   they are stable, or stay with DAV for every server? DAV covers far more providers.
 - **POP3:** not planned; IMAP or JMAP is available wherever POP3 is.

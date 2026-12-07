@@ -920,3 +920,79 @@ async fn blocked_senders_mail_goes_to_junk() {
     s.unblock_sender(&me()).unwrap();
     assert!(s.blocked_senders().unwrap().is_empty());
 }
+
+/// Browser sign-in with a JMAP server's own OAuth server, which lets the
+/// app register itself (Stalwart): found from the server, registered at
+/// the first sign-in, and the token reads and sends mail. Stalwart's own
+/// sign-in API stands in for the browser.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Stalwart server"]
+async fn sign_in_with_the_servers_own_oauth() {
+    let mut cfg = config();
+    if cfg.protocol != Protocol::Jmap {
+        return; // OAuth over IMAP needs TLS, which the test server lacks.
+    }
+    mailbox("oauth");
+    cfg = config();
+    let origin = mail_core::jmap::origin(&cfg.imap);
+    let provider = mail_core::oauth::discover(&origin)
+        .await
+        .expect("the server publishes a self-registering OAuth server");
+    assert!(provider.client_id.is_empty());
+    cfg.auth = mail_core::config::Auth::Custom(provider);
+
+    let (password_login, origin2) = (me(), origin.clone());
+    let browser = move |url: &str| {
+        // What the user does on the server's sign-in page.
+        let query = url.split_once('?').unwrap().1.to_owned();
+        tokio::spawn(async move {
+            let http = mail_core::http::client().unwrap();
+            let answer = http
+                .post(format!("{origin2}/api/auth"))
+                .header("Content-Type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "type": "authCode",
+                        "accountName": password_login,
+                        "accountSecret": "secret",
+                        "query": query,
+                        "consent": true,
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+            let back = answer["location"].as_str().expect("a redirect").to_owned();
+            // The browser follows the redirect to the app.
+            http.get(back).send().await.unwrap();
+        });
+    };
+    let secrets = Arc::new(MemoryStore::default());
+    let service = MailService::with_db(Db::in_memory().unwrap(), secrets.clone());
+    let account = service.add_oauth_account(cfg, browser).await.unwrap();
+    let mail_core::config::Auth::Custom(saved) = &account.config.auth else {
+        panic!("custom sign-in");
+    };
+    assert!(!saved.client_id.is_empty(), "the client ID is kept");
+    // The kept client ID refreshes the sign-in.
+    use mail_core::secrets::SecretStore;
+    let tokens = mail_core::oauth::Tokens::from_secret(&secrets.get(account.id).unwrap()).unwrap();
+    let fresh = mail_core::oauth::refresh(saved, &tokens).await.unwrap();
+    assert_ne!(fresh.access_token, tokens.access_token);
+
+    let subject = uniq("signed in with OAuth");
+    service
+        .send(account.id, to_me_named(&subject, "x"))
+        .await
+        .unwrap();
+    assert!(
+        find_in_inbox(&service, account.id, &subject)
+            .await
+            .is_some()
+    );
+}

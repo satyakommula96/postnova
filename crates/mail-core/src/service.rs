@@ -541,11 +541,15 @@ impl MailService {
     /// gets the provider's sign-in page URL.
     pub async fn add_oauth_account(
         &self,
-        config: AccountConfig,
+        mut config: AccountConfig,
         open_browser: impl FnOnce(&str) + Send,
     ) -> Result<Account> {
-        let provider = config.auth.provider().map_err(Error::Auth)?;
-        let tokens = crate::oauth::sign_in(&provider, &config.email, open_browser).await?;
+        let mut provider = config.auth.provider().map_err(Error::Auth)?;
+        let tokens = crate::oauth::sign_in(&mut provider, &config.email, open_browser).await?;
+        // A client ID the server just gave is needed for refreshing.
+        if let crate::config::Auth::Custom(saved) = &mut config.auth {
+            saved.client_id = provider.client_id.clone();
+        }
         let credential = Credential::Token(tokens.access_token.clone());
         Connection::connect(&config, &credential)
             .await?

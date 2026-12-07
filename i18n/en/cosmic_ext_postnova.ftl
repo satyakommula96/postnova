@@ -68,6 +68,7 @@ lookup-found-domain = Found settings published by your provider.
 lookup-hosted = Your mail is hosted by { $host }; using its settings.
 lookup-dns = Found settings in your domain's DNS records.
 lookup-probe = Found servers that accept connections; check them below.
+sign-in-on-server = You sign in on { $server }'s own page; Postnova never sees your password.
 lookup-jmap = The server speaks JMAP, which Postnova will use.
 lookup-guess = Could not find settings automatically. Please check the servers below.
 delete-folder = Delete…

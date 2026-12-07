@@ -51,6 +51,9 @@ pub struct Discovered {
     pub oauth_only: bool,
     /// A JMAP server for the account, if one answered.
     pub jmap: Option<ServerConfig>,
+    /// The mail server's own OAuth server, which lets the app register
+    /// itself: browser sign-in without a built-in client ID.
+    pub oauth: Option<crate::oauth::Provider>,
 }
 
 /// Looks up settings for `email`. Never fails: the last resort is a guess.
@@ -61,6 +64,11 @@ pub async fn discover(name: &str, email: &str) -> Discovered {
         && let Some(domain) = domain_of(email)
     {
         found.jmap = find_jmap(&domain, &found.config.imap.host).await;
+        let origin = match &found.jmap {
+            Some(jmap) => crate::jmap::origin(jmap),
+            None => format!("https://{}", found.config.imap.host),
+        };
+        found.oauth = crate::oauth::discover(&origin).await;
     }
     tracing::info!(
         imap = found.config.imap.host,
@@ -83,6 +91,7 @@ async fn discover_inner(name: &str, email: &str) -> Discovered {
         source,
         oauth_only: false,
         jmap: None,
+        oauth: None,
     };
 
     if let Some(preset) = config::preset_for_email(email) {
@@ -145,6 +154,7 @@ fn guess(name: &str, email: &str) -> Discovered {
         source: Source::Guess,
         oauth_only: false,
         jmap: None,
+        oauth: None,
     }
 }
 
@@ -330,6 +340,7 @@ pub fn parse_autoconfig(xml: &str, name: &str, email: &str) -> Option<Discovered
         source: Source::Provider(provider),
         oauth_only: imap_oauth || smtp_oauth,
         jmap: None,
+        oauth: None,
     })
 }
 
