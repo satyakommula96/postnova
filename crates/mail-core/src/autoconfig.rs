@@ -12,6 +12,10 @@
 //! 5. DNS SRV records (RFC 6186);
 //! 6. probing common host names and ports;
 //! 7. a plain guess of `imap.<domain>` / `smtp.<domain>`.
+//!
+//! Beside them, a JMAP server is looked for (except for the presets): the
+//! `_jmap._tcp` SRV record, then `/.well-known/jmap` on the incoming server
+//! and on the domain.
 
 use std::time::Duration;
 
@@ -45,15 +49,23 @@ pub struct Discovered {
     pub source: Source,
     /// The provider only offers OAuth sign-in, which passwords cannot use.
     pub oauth_only: bool,
+    /// A JMAP server for the account, if one answered.
+    pub jmap: Option<ServerConfig>,
 }
 
 /// Looks up settings for `email`. Never fails: the last resort is a guess.
 pub async fn discover(name: &str, email: &str) -> Discovered {
     let started = std::time::Instant::now();
-    let found = discover_inner(name, email).await;
+    let mut found = discover_inner(name, email).await;
+    if !matches!(found.source, Source::Preset(_))
+        && let Some(domain) = domain_of(email)
+    {
+        found.jmap = find_jmap(&domain, &found.config.imap.host).await;
+    }
     tracing::info!(
         imap = found.config.imap.host,
         smtp = found.config.smtp.host,
+        jmap = found.jmap.as_ref().map(|j| j.host.as_str()),
         source = ?found.source,
         oauth_only = found.oauth_only,
         ms = started.elapsed().as_millis() as u64,
@@ -70,6 +82,7 @@ async fn discover_inner(name: &str, email: &str) -> Discovered {
         config,
         source,
         oauth_only: false,
+        jmap: None,
     };
 
     if let Some(preset) = config::preset_for_email(email) {
@@ -131,6 +144,7 @@ fn guess(name: &str, email: &str) -> Discovered {
         config: config::guess_config(name, email),
         source: Source::Guess,
         oauth_only: false,
+        jmap: None,
     }
 }
 
@@ -315,6 +329,7 @@ pub fn parse_autoconfig(xml: &str, name: &str, email: &str) -> Option<Discovered
         },
         source: Source::Provider(provider),
         oauth_only: imap_oauth || smtp_oauth,
+        jmap: None,
     })
 }
 
@@ -355,6 +370,84 @@ async fn mx_domain(resolver: &TokioResolver, domain: &str) -> Option<String> {
 fn registrable_domain(host: &str) -> Option<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     psl::domain_str(&host).map(str::to_owned)
+}
+
+// ---- JMAP ------------------------------------------------------------------
+
+/// A JMAP server for the domain: its SRV record, the incoming server or the
+/// domain itself, whichever answers first in that order.
+async fn find_jmap(domain: &str, imap_host: &str) -> Option<ServerConfig> {
+    let https = |host: &str, port| ServerConfig {
+        host: host.trim_end_matches('.').to_owned(),
+        port,
+        security: Security::Tls,
+    };
+    let mut candidates = Vec::new();
+    if let Some(resolver) = TokioResolver::builder_tokio()
+        .ok()
+        .and_then(|b| b.build().ok())
+        && let Ok(answer) = resolver
+            .lookup(format!("_jmap._tcp.{domain}."), RecordType::SRV)
+            .await
+        && let Some(srv) = answer
+            .answers()
+            .iter()
+            .filter_map(|r| match &r.data {
+                RData::SRV(s) if !s.target.is_root() => Some(s),
+                _ => None,
+            })
+            .min_by_key(|s| s.priority)
+    {
+        candidates.push(https(&srv.target.to_ascii(), srv.port));
+    }
+    for host in [imap_host, domain] {
+        let server = https(host, 443);
+        if !host.is_empty() && !candidates.contains(&server) {
+            candidates.push(server);
+        }
+    }
+    let answers = futures::future::join_all(candidates.iter().map(probe_jmap)).await;
+    candidates
+        .into_iter()
+        .zip(answers)
+        .find_map(|(server, jmap)| jmap.then_some(server))
+}
+
+/// Whether `server` answers like a JMAP server at `/.well-known/jmap`.
+pub async fn probe_jmap(server: &ServerConfig) -> bool {
+    let Some(http) = http_client() else {
+        return false;
+    };
+    let url = crate::jmap::session_url(server);
+    let answer = async {
+        let response = tokio::time::timeout(PROBE_TIMEOUT, http.get(&url).send())
+            .await
+            .ok()?
+            .ok()?;
+        let status = response.status().as_u16();
+        let challenge = response
+            .headers()
+            .contains_key(reqwest::header::WWW_AUTHENTICATE);
+        let body = tokio::time::timeout(PROBE_TIMEOUT, response.bytes())
+            .await
+            .ok()?
+            .ok()?;
+        Some((status, answers_like_jmap(status, challenge, &body)))
+    }
+    .await;
+    tracing::debug!(host = server.host, ?answer, "JMAP probe");
+    answer.is_some_and(|(_, jmap)| jmap)
+}
+
+/// Whether an unauthenticated request for the JMAP session got what a JMAP
+/// server answers: a login challenge, or (open servers) a session.
+fn answers_like_jmap(status: u16, challenge: bool, body: &[u8]) -> bool {
+    match status {
+        401 => challenge,
+        200 => serde_json::from_slice::<serde_json::Value>(body)
+            .is_ok_and(|v| v.get("apiUrl").is_some() && v.get("capabilities").is_some()),
+        _ => false,
+    }
 }
 
 async fn srv(resolver: &TokioResolver, name: &str, email: &str) -> Option<AccountConfig> {
@@ -571,5 +664,18 @@ mod tests {
         let d = discover("Ada", "someone@golang.org").await;
         assert_eq!(d.source, Source::MailHost("google.com".into()), "{d:?}");
         assert_eq!(d.config.imap.host, "imap.gmail.com");
+    }
+
+    #[test]
+    fn what_a_jmap_server_answers() {
+        assert!(answers_like_jmap(401, true, b""));
+        assert!(!answers_like_jmap(401, false, b""));
+        assert!(answers_like_jmap(
+            200,
+            false,
+            br#"{"capabilities":{},"apiUrl":"https://h/jmap/"}"#
+        ));
+        assert!(!answers_like_jmap(200, false, b"<html>"));
+        assert!(!answers_like_jmap(404, true, b""));
     }
 }
