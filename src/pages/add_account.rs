@@ -490,6 +490,7 @@ impl Form {
         };
         Ok(AccountConfig {
             protocol: self.protocol,
+            sieve: None,
             signature: String::new(),
             label: self.label.trim().to_owned(),
             name: name.into(),

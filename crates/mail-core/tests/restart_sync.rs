@@ -29,6 +29,7 @@ async fn a_restart_stops_a_stuck_sync() {
     };
     let config = AccountConfig {
         protocol: Default::default(),
+        sieve: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),

@@ -85,6 +85,10 @@ pub struct AccountConfig {
     /// Accounts saved before this existed are IMAP accounts.
     #[serde(default)]
     pub protocol: Protocol,
+    /// The ManageSieve server for server-side filters; by default the
+    /// incoming server's host on port 4190.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sieve: Option<ServerConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +215,7 @@ impl Preset {
         };
         AccountConfig {
             protocol: Default::default(),
+            sieve: None,
             auth: Default::default(),
             signature: String::new(),
             label: String::new(),
@@ -228,6 +233,7 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
     AccountConfig {
         protocol: Default::default(),
+        sieve: None,
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),
