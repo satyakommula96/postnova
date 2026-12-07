@@ -7,14 +7,14 @@
 //!
 //! Syncing writes what it finds straight into the cache ([`Db`]).
 //!
-//! Only IMAP exists so far. Code not yet moved behind these methods (IDLE,
-//! drafts, server search) reaches the IMAP session through
-//! [`Connection::imap`] meanwhile.
+//! Only IMAP exists so far.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
+use crate::config::AccountConfig;
 use crate::db::{Db, FolderState};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::imap::{self, Session};
 use crate::models::{Folder, FolderRole};
 
@@ -39,17 +39,41 @@ impl Flag {
     }
 }
 
+pub use crate::imap::Credential;
+
+/// What a wait for changes ended with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Something changed in the watched folder.
+    Changed,
+    /// Nothing happened in the time given.
+    Quiet,
+}
+
 /// A logged-in connection to one account's server.
 pub enum Connection {
     Imap(Session),
 }
 
 impl Connection {
-    /// The IMAP session, for code not yet moved behind this type.
-    pub fn imap(&mut self) -> &mut Session {
-        match self {
-            Self::Imap(session) => session,
-        }
+    /// Logs in.
+    pub async fn connect(config: &AccountConfig, credential: &Credential) -> Result<Self> {
+        Ok(Self::Imap(
+            imap::connect(&config.imap, &config.username, credential).await?,
+        ))
+    }
+
+    /// Logs in with a chosen silence limit: how long the server may say
+    /// nothing before the connection is taken for dead. `None` for a
+    /// connection that waits for changes, which is silent by design.
+    pub async fn connect_with(
+        config: &AccountConfig,
+        credential: &Credential,
+        silence: Option<Duration>,
+    ) -> Result<Self> {
+        Ok(Self::Imap(
+            imap::connect_with(&config.imap, &config.username, credential, silence).await?,
+        ))
     }
 
     /// Checks the connection still answers.
@@ -201,4 +225,101 @@ impl Connection {
             Self::Imap(session) => imap::backfill(session, db, folder, batch).await,
         }
     }
+
+    /// Finds messages on the server matching a search (with the app's
+    /// operators) in one folder, and caches up to `limit` of those not
+    /// downloaded yet. Returns how many were added.
+    pub async fn search(
+        &mut self,
+        db: &Mutex<Db>,
+        folder: &Folder,
+        query: &str,
+        limit: usize,
+    ) -> Result<usize> {
+        match self {
+            Self::Imap(session) => imap::search_and_cache(session, db, folder, query, limit).await,
+        }
+    }
+
+    // ---- drafts ----------------------------------------------------------
+
+    /// Saves a draft into the Drafts folder.
+    pub async fn save_draft(&mut self, drafts: &str, raw: &[u8]) -> Result<()> {
+        match self {
+            Self::Imap(session) => {
+                imap::append_flagged(session, drafts, "(\\Draft \\Seen)", raw).await
+            }
+        }
+    }
+
+    /// Deletes the messages of a folder with this Message-ID (without angle
+    /// brackets): an earlier save of the same draft. Returns how many.
+    pub async fn delete_by_message_id(&mut self, folder: &str, message_id: &str) -> Result<usize> {
+        match self {
+            Self::Imap(session) => imap::delete_by_message_id(session, folder, message_id).await,
+        }
+    }
+
+    // ---- push ------------------------------------------------------------
+
+    /// Whether the server tells about changes as they happen (IMAP IDLE);
+    /// without it the caller polls.
+    pub async fn supports_push(&mut self) -> Result<bool> {
+        match self {
+            Self::Imap(session) => imap::has_capability(session, "IDLE").await,
+        }
+    }
+
+    /// Chooses the folder [`Self::wait_for_change`] watches.
+    pub async fn watch(&mut self, folder: &str) -> Result<()> {
+        match self {
+            Self::Imap(session) => {
+                session.select(folder).await?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits until the watched folder changes or `refresh` passes. Each
+    /// command to the server must answer within `command_timeout`. The
+    /// connection is handed back for the next wait.
+    pub async fn wait_for_change(
+        self,
+        refresh: Duration,
+        command_timeout: Duration,
+    ) -> Result<(Self, Change)> {
+        use async_imap::extensions::idle::IdleResponse;
+        match self {
+            Self::Imap(session) => {
+                let mut idle = session.idle();
+                timed(command_timeout, idle.init()).await?;
+                let response = {
+                    let (wait, _stop) = idle.wait_with_timeout(refresh);
+                    wait.await?
+                };
+                let mut session = timed(command_timeout, idle.done()).await?;
+                imap::drain(&mut session);
+                let change = match response {
+                    IdleResponse::NewData(_) => Change::Changed,
+                    IdleResponse::Timeout => Change::Quiet,
+                    // The stream ended: the server closed the connection.
+                    IdleResponse::ManualInterrupt => {
+                        return Err(Error::Io(std::io::ErrorKind::ConnectionAborted.into()));
+                    }
+                };
+                Ok((Self::Imap(session), change))
+            }
+        }
+    }
+}
+
+/// `fut`, failing with [`Error::Timeout`] if it takes longer than `limit`.
+async fn timed<T, E: Into<Error>>(
+    limit: Duration,
+    fut: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    tokio::time::timeout(limit, fut)
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(Into::into)
 }
