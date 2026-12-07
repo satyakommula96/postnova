@@ -120,12 +120,15 @@ Next:
 - **Labels:** a JMAP email can be in several mailboxes (`mailboxIds`); show the extra ones as
   label chips, as for Gmail.
 
-## Stage 3: JMAP sending (small)
+## Stage 3: JMAP sending (small) ✅
 
-- Sending: `Email/import` + `EmailSubmission/set` with `onSuccessUpdateEmail` (move to Sent,
-  drop `$draft`). No SMTP connection; one login covers everything. The offline outbox and
-  send later keep working, because they sit above the backend.
-- Exit: a JMAP account needs no SMTP settings.
+- Sending: upload, `Email/import` into Sent (marked read), then `EmailSubmission/set` with the
+  identity for the From address (or for its domain) and the envelope's recipients, Bcc
+  included, in one request. A submission the server refuses deletes the copy again. Without
+  a Sent folder the copy goes to the inbox and is deleted once submitted. No SMTP connection;
+  one login covers everything. The offline outbox and send later work as before: the outbox
+  tests also run with the JMAP server unreachable.
+- A JMAP account needs no SMTP settings.
 
 ## Stage 4: server-side filters with Sieve (medium)
 
