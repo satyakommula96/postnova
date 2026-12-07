@@ -73,10 +73,10 @@ database is keyed by IMAP ids (`UNIQUE (folder_id, uid)`, `uid_validity`, `uid_n
   A migration fills them from existing rows, so nothing has to download again.
 - `AccountConfig` gets a `protocol` field (`Imap` by default, so old accounts load unchanged).
 - Done in steps, each its own PR:
-  1. 🚧 `backend::Connection` (IMAP only): the session pool, fetching messages, flags,
+  1. ✅ `backend::Connection` (IMAP only): the session pool, fetching messages, flags,
      moves, deletes, folder list/create/delete and saving to Sent go through it. Sync, IDLE
      and drafts still reach the IMAP session through `Connection::imap()`.
-  2. Sync (folder state, quick and full sync, older mail, prefetch) behind `Connection`.
+  2. ✅ Sync (folder state, quick and full sync, older mail, prefetch) behind `Connection`.
   3. Push (IDLE), drafts, server search and login checks; `Connection::imap()` goes away.
   4. `AccountConfig::protocol`, and the database columns JMAP needs.
 - Exit: the IMAP and GreenMail/Stalwart tests pass unchanged; no user-visible difference.

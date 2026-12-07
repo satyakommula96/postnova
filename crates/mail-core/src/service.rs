@@ -15,7 +15,7 @@ use crate::config::AccountConfig;
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::events::Event;
-use crate::imap::{self, Session};
+use crate::imap;
 
 /// How long deleting a folder may take; Gmail is slow with large labels.
 const DELETE_FOLDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -680,13 +680,13 @@ impl MailService {
             .iter()
             .partition(|f| f.role == Some(FolderRole::Inbox));
         let mut session = self.session(&account).await?;
-        let condstore = self.has_condstore(id, session.imap()).await;
+        let condstore = self.has_condstore(id, &mut session).await;
         let mut full: Vec<&Folder> = Vec::new();
         let mut result = Ok(());
         for folder in inboxes.iter().chain(&rest) {
             match within(
                 COMMAND_TIMEOUT,
-                self.quick_sync(session.imap(), id, folder, condstore),
+                self.quick_sync(&mut session, id, folder, condstore),
             )
             .await
             {
@@ -694,7 +694,7 @@ impl MailService {
                 Ok(false) if folder.role == Some(FolderRole::Inbox) => {
                     result = within(
                         FOLDER_TIMEOUT,
-                        self.full_sync(session.imap(), id, folder, condstore),
+                        self.full_sync(&mut session, id, folder, condstore),
                     )
                     .await;
                     if let Err(e) = &result {
@@ -755,10 +755,10 @@ impl MailService {
         };
         let started = Instant::now();
         let mut session = self.session(&account).await?;
-        let condstore = self.has_condstore(id, session.imap()).await;
+        let condstore = self.has_condstore(id, &mut session).await;
         let result = match within(
             COMMAND_TIMEOUT,
-            self.quick_sync(session.imap(), id, &inbox, condstore),
+            self.quick_sync(&mut session, id, &inbox, condstore),
         )
         .await
         {
@@ -766,7 +766,7 @@ impl MailService {
             Ok(false) => {
                 within(
                     FOLDER_TIMEOUT,
-                    self.full_sync(session.imap(), id, &inbox, condstore),
+                    self.full_sync(&mut session, id, &inbox, condstore),
                 )
                 .await
             }
@@ -782,13 +782,11 @@ impl MailService {
         result
     }
 
-    async fn has_condstore(&self, id: AccountId, session: &mut Session) -> bool {
+    async fn has_condstore(&self, id: AccountId, session: &mut Connection) -> bool {
         if let Some(known) = self.condstore.lock().unwrap().get(&id) {
             return *known;
         }
-        let supported = imap::has_capability(session, "CONDSTORE")
-            .await
-            .unwrap_or(false);
+        let supported = session.tracks_changes().await.unwrap_or(false);
         self.condstore.lock().unwrap().insert(id, supported);
         supported
     }
@@ -826,7 +824,7 @@ impl MailService {
 
     /// Part of a folder's older mail, when asked for; Junk and Trash are
     /// left alone.
-    async fn backfill(&self, session: &mut Session, account: AccountId, folder: &Folder) {
+    async fn backfill(&self, session: &mut Connection, account: AccountId, folder: &Folder) {
         const BATCH: u32 = 500;
         const BATCHES_PER_SYNC: usize = 10;
         if !self.full_history.load(std::sync::atomic::Ordering::Relaxed)
@@ -836,7 +834,7 @@ impl MailService {
         }
         let mut fetched_any = false;
         for _ in 0..BATCHES_PER_SYNC {
-            match imap::backfill(session, &self.db, folder, BATCH).await {
+            match session.download_older(&self.db, folder, BATCH).await {
                 Ok((fetched, have, total)) => {
                     if fetched == 0 {
                         break;
@@ -1138,7 +1136,7 @@ impl MailService {
         for folder in folders {
             result = within(
                 FOLDER_TIMEOUT,
-                self.full_sync(session.imap(), account.id, folder, condstore),
+                self.full_sync(&mut session, account.id, folder, condstore),
             )
             .await;
             if let Err(e) = &result {
@@ -1161,7 +1159,7 @@ impl MailService {
     /// differ, which CHANGEDSINCE fetches cheaply.
     async fn quick_sync(
         &self,
-        session: &mut Session,
+        session: &mut Connection,
         account: AccountId,
         folder: &Folder,
         condstore: bool,
@@ -1169,7 +1167,7 @@ impl MailService {
         if !condstore {
             return Ok(false);
         }
-        let now = imap::status(session, &folder.path, condstore).await?;
+        let now = session.folder_state(folder, condstore).await?;
         let before = self.db.lock().unwrap().folder_state(folder.id)?;
         let Some(since) = before.modseq else {
             return Ok(false);
@@ -1181,7 +1179,7 @@ impl MailService {
             return Ok(false);
         }
         if now.modseq != Some(since) {
-            let changed = imap::sync_flags_since(session, &self.db, folder, since).await?;
+            let changed = session.sync_changes_since(&self.db, folder, since).await?;
             if changed > 0 {
                 self.emit(Event::MailboxChanged(account));
             }
@@ -1210,12 +1208,12 @@ impl MailService {
     /// Full sync, then records the server state for the next quick check.
     async fn full_sync(
         &self,
-        session: &mut Session,
+        session: &mut Connection,
         account: AccountId,
         folder: &Folder,
         condstore: bool,
     ) -> Result<()> {
-        let now = imap::status(session, &folder.path, condstore).await?;
+        let now = session.folder_state(folder, condstore).await?;
         let since = self.db.lock().unwrap().folder_state(folder.id)?.modseq;
         // With CONDSTORE only the newest messages' flags are re-read; flag
         // changes to older ones since the last sync come from CHANGEDSINCE.
@@ -1223,7 +1221,7 @@ impl MailService {
         self.sync_one(session, account, folder, changes_since.is_some())
             .await?;
         if let Some(since) = changes_since
-            && imap::sync_flags_since(session, &self.db, folder, since).await? > 0
+            && session.sync_changes_since(&self.db, folder, since).await? > 0
         {
             self.emit(Event::MailboxChanged(account));
         }
@@ -1234,7 +1232,7 @@ impl MailService {
 
     async fn sync_one(
         &self,
-        session: &mut Session,
+        session: &mut Connection,
         account: AccountId,
         folder: &Folder,
         recent_flags: bool,
@@ -1243,7 +1241,7 @@ impl MailService {
         // download, not new mail. An empty folder that was synced before
         // still announces its first arrival.
         let first_sync = self.db.lock().unwrap().uid_validity(folder.id)?.is_none();
-        let new = imap::sync_folder(session, &self.db, folder, recent_flags).await?;
+        let new = session.sync_folder(&self.db, folder, recent_flags).await?;
         if new > 0 {
             self.emit(Event::MailboxChanged(account));
         }
@@ -1295,7 +1293,7 @@ impl MailService {
         Ok(())
     }
 
-    async fn prefetch(&self, session: &mut Session, folder: &Folder) {
+    async fn prefetch(&self, session: &mut Connection, folder: &Folder) {
         let Ok(missing) = self
             .db
             .lock()
@@ -1308,7 +1306,7 @@ impl MailService {
             return;
         }
         let uids: Vec<u32> = missing.iter().map(|(_, uid)| *uid).collect();
-        match imap::fetch_raw_many(session, &folder.path, &uids).await {
+        match session.fetch_raw_many(&folder.path, &uids).await {
             Ok(bodies) => {
                 for (uid, raw) in bodies {
                     if let Some((id, _)) = missing.iter().find(|(_, u)| *u == uid) {
