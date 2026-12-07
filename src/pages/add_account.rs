@@ -87,6 +87,8 @@ pub struct Form {
     jmap_security: usize,
     /// The lookup found a JMAP server.
     jmap_found: bool,
+    /// The lookup found the server's own OAuth server.
+    found_oauth: Option<Provider>,
     security_labels: Vec<String>,
     sign_in: SignIn,
     /// The sign-in method was chosen by hand; stop changing it automatically.
@@ -128,6 +130,7 @@ impl Default for Form {
             jmap_port: "443".into(),
             jmap_security: 0,
             jmap_found: false,
+            found_oauth: None,
             security_labels: vec![
                 fl!("security-tls"),
                 fl!("security-starttls"),
@@ -213,6 +216,7 @@ impl Form {
                     self.fill_servers();
                     self.jmap_found = false;
                     self.protocol = Protocol::Imap;
+                    self.found_oauth = None;
                 }
             }
             Msg::Password(v) => self.password = v,
@@ -263,6 +267,8 @@ impl Form {
         let builtin = Builtin::for_imap_host(&self.imap_host);
         self.sign_in = match builtin.map(Builtin::provider) {
             Some(Ok(_)) => SignIn::Browser,
+            // The server signs in on its own page.
+            None if self.found_oauth.is_some() => SignIn::Browser,
             _ => SignIn::Password,
         };
     }
@@ -278,6 +284,7 @@ impl Form {
         }
         match (self.sign_in, Builtin::for_imap_host(&self.imap_host)) {
             (SignIn::Browser, Some(b)) => fl!("sign-in-with", provider = b.label()),
+            (SignIn::Browser, None) if self.found_oauth.is_some() => fl!("sign-in-in-browser"),
             (SignIn::Browser, None) => fl!("sign-in-in-browser"),
             (SignIn::Password, _) => fl!("connect"),
         }
@@ -334,6 +341,7 @@ impl Form {
         self.smtp_security = index(c.smtp.security);
         // JMAP when the server offers it: one connection does everything.
         self.jmap_found = d.jmap.is_some();
+        self.found_oauth = d.oauth;
         if let Some(j) = d.jmap {
             self.jmap_host = j.host;
             self.jmap_port = j.port.to_string();
@@ -416,6 +424,12 @@ impl Form {
                         Builtin::Microsoft => Auth::Microsoft,
                     }
                 }
+                // The server's own sign-in, unless endpoints were typed.
+                None if let (Some(found), true) =
+                    (&self.found_oauth, self.oauth_auth_url.trim().is_empty()) =>
+                {
+                    Auth::Custom(found.clone())
+                }
                 None => {
                     let (auth_url, token_url, client_id) = (
                         self.oauth_auth_url.trim(),
@@ -439,6 +453,7 @@ impl Form {
                             .collect(),
                         client_id: client_id.into(),
                         client_secret: None,
+                        registration_url: None,
                     })
                 }
             },
@@ -552,6 +567,12 @@ impl Form {
         }
         if let Some(status) = self.lookup_status() {
             account = account.add(widget::text::caption(status));
+        }
+        if let (Some(oauth), true) = (&self.found_oauth, self.uses_browser()) {
+            account = account.add(widget::text::caption(fl!(
+                "sign-in-on-server",
+                server = oauth.name.as_str()
+            )));
         }
         if let (Some(hint), false) = (hint, self.uses_browser()) {
             account = account.add(widget::text::caption(hint));
@@ -668,6 +689,7 @@ impl Form {
             }
             if self.uses_browser()
                 && self.editing.is_none()
+                && self.found_oauth.is_none()
                 && Builtin::for_imap_host(&self.imap_host).is_none()
             {
                 column = column.push(
@@ -778,6 +800,7 @@ mod tests {
                 port: 443,
                 security: Security::Tls,
             }),
+            oauth: None,
         };
         Form::apply(&mut form, found.clone());
         let config = form.config().unwrap();
@@ -809,5 +832,36 @@ mod tests {
         let config = form.config().unwrap();
         assert_eq!(config.protocol, Protocol::Jmap);
         assert_eq!(config.imap, account.config.imap);
+    }
+
+    #[test]
+    fn a_server_with_its_own_sign_in_is_signed_in_with() {
+        let mut form = Form::default();
+        form.update(Msg::Email("ada@example.org".into()));
+        let provider = Provider {
+            name: "mail.example.org".into(),
+            auth_url: "https://mail.example.org/login".into(),
+            token_url: "https://mail.example.org/auth/token".into(),
+            scopes: vec!["urn:ietf:params:oauth:scope:mail".into()],
+            client_id: String::new(),
+            client_secret: None,
+            registration_url: Some("https://mail.example.org/auth/register".into()),
+        };
+        Form::apply(
+            &mut form,
+            mail_core::autoconfig::Discovered {
+                config: config::guess_config("Ada", "ada@example.org"),
+                source: Source::Srv,
+                oauth_only: false,
+                jmap: None,
+                oauth: Some(provider.clone()),
+            },
+        );
+        assert!(form.uses_browser(), "browser sign-in by default");
+        assert_eq!(form.config().unwrap().auth, Auth::Custom(provider));
+        // A password still works when chosen.
+        form.update(Msg::SignIn(0));
+        form.update(Msg::Password("secret".into()));
+        assert_eq!(form.config().unwrap().auth, Auth::Password);
     }
 }

@@ -18,7 +18,7 @@ imap_port=${IMAP_PORT:-3143}
 smtp_port=${SMTP_PORT:-3025}
 http_port=${HTTP_PORT:-18080}
 admin=admin:test-admin-password
-users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking)
+users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking oauth)
 
 # Settings live in Stalwart's data store; the config file only names it.
 etc=$(mktemp -d)
