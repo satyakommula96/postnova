@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
+use crate::backend::{Connection, Flag};
 use crate::config::AccountConfig;
 use crate::db::Db;
 use crate::error::{Error, Result};
@@ -52,7 +53,7 @@ const RECONNECT_MIN: Duration = Duration::from_secs(5);
 const RECONNECT_MAX: Duration = Duration::from_secs(5 * 60);
 
 /// Idle sessions per account, with when each was last used.
-type SessionPool = HashMap<AccountId, Vec<(Session, Instant)>>;
+type SessionPool = HashMap<AccountId, Vec<(Connection, Instant)>>;
 
 /// Where [`MailService::move_messages`] puts messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +203,7 @@ impl MailService {
             };
             let mut result = Ok(());
             for folder in &folders {
-                match imap::search_and_cache(&mut session, &self.db, folder, query, PER_FOLDER)
+                match imap::search_and_cache(session.imap(), &self.db, folder, query, PER_FOLDER)
                     .await
                 {
                     Ok(n) => added += n,
@@ -483,7 +484,7 @@ impl MailService {
 
     /// A logged-in session: reused from the pool when one is alive,
     /// otherwise a new login. Give it back with [`Self::release`].
-    async fn session(&self, account: &Account) -> Result<Session> {
+    async fn session(&self, account: &Account) -> Result<Connection> {
         loop {
             let pooled = self
                 .pool
@@ -512,7 +513,9 @@ impl MailService {
             }
         }
         let credential = self.credential(account).await?;
-        imap::connect(&account.config.imap, &account.config.username, &credential).await
+        imap::connect(&account.config.imap, &account.config.username, &credential)
+            .await
+            .map(Connection::Imap)
     }
 
     /// The password, or a fresh OAuth access token (refreshed and saved
@@ -563,7 +566,7 @@ impl MailService {
 
     /// Returns a session to the pool. Sessions that saw a network or protocol
     /// failure are dropped instead, since their state is unknown.
-    fn release<T>(&self, account: AccountId, session: Session, result: &Result<T>) {
+    fn release<T>(&self, account: AccountId, session: Connection, result: &Result<T>) {
         let healthy = match result {
             Ok(_) => true,
             Err(Error::Imap(
@@ -657,7 +660,7 @@ impl MailService {
         );
         let mut session = self.session(&account).await?;
 
-        let remote = imap::list_folders(&mut session).await;
+        let remote = session.list_folders().await;
         let remote = match remote {
             Ok(r) => {
                 self.release(id, session, &Ok(()));
@@ -677,13 +680,13 @@ impl MailService {
             .iter()
             .partition(|f| f.role == Some(FolderRole::Inbox));
         let mut session = self.session(&account).await?;
-        let condstore = self.has_condstore(id, &mut session).await;
+        let condstore = self.has_condstore(id, session.imap()).await;
         let mut full: Vec<&Folder> = Vec::new();
         let mut result = Ok(());
         for folder in inboxes.iter().chain(&rest) {
             match within(
                 COMMAND_TIMEOUT,
-                self.quick_sync(&mut session, id, folder, condstore),
+                self.quick_sync(session.imap(), id, folder, condstore),
             )
             .await
             {
@@ -691,7 +694,7 @@ impl MailService {
                 Ok(false) if folder.role == Some(FolderRole::Inbox) => {
                     result = within(
                         FOLDER_TIMEOUT,
-                        self.full_sync(&mut session, id, folder, condstore),
+                        self.full_sync(session.imap(), id, folder, condstore),
                     )
                     .await;
                     if let Err(e) = &result {
@@ -752,10 +755,10 @@ impl MailService {
         };
         let started = Instant::now();
         let mut session = self.session(&account).await?;
-        let condstore = self.has_condstore(id, &mut session).await;
+        let condstore = self.has_condstore(id, session.imap()).await;
         let result = match within(
             COMMAND_TIMEOUT,
-            self.quick_sync(&mut session, id, &inbox, condstore),
+            self.quick_sync(session.imap(), id, &inbox, condstore),
         )
         .await
         {
@@ -763,7 +766,7 @@ impl MailService {
             Ok(false) => {
                 within(
                     FOLDER_TIMEOUT,
-                    self.full_sync(&mut session, id, &inbox, condstore),
+                    self.full_sync(session.imap(), id, &inbox, condstore),
                 )
                 .await
             }
@@ -1135,7 +1138,7 @@ impl MailService {
         for folder in folders {
             result = within(
                 FOLDER_TIMEOUT,
-                self.full_sync(&mut session, account.id, folder, condstore),
+                self.full_sync(session.imap(), account.id, folder, condstore),
             )
             .await;
             if let Err(e) = &result {
@@ -1345,7 +1348,7 @@ impl MailService {
         }
         let (account, folder, uid) = self.locate(id)?;
         let mut session = self.session(&account).await?;
-        let raw = imap::fetch_raw(&mut session, &folder.path, uid).await;
+        let raw = session.fetch_raw(&folder.path, uid).await;
         self.release(account.id, session, &raw);
         self.store_body(id, &raw?)
     }
@@ -1372,7 +1375,7 @@ impl MailService {
             let Ok(mut session) = self.session(&account).await else {
                 continue;
             };
-            let result = imap::fetch_raw_many(&mut session, &folder.path, &uids).await;
+            let result = session.fetch_raw_many(&folder.path, &uids).await;
             self.release(account.id, session, &result);
             let Ok(raws) = result else { continue };
             let by_uid: HashMap<u32, MessageId> = {
@@ -1396,7 +1399,7 @@ impl MailService {
     }
 
     pub async fn set_unread(&self, id: MessageId, unread: bool) -> Result<()> {
-        self.set_flag(id, "\\Seen", !unread, |db| db.set_unread(id, unread))
+        self.set_flag(id, Flag::Seen, !unread, |db| db.set_unread(id, unread))
             .await
     }
 
@@ -1421,8 +1424,9 @@ impl MailService {
         for ((account, folder), uids) in groups {
             let (account, folder) = self.account_folder(account, folder)?;
             let mut session = self.session(&account).await?;
-            let stored =
-                imap::store_flags(&mut session, &folder.path, &uids, "\\Seen", !unread).await;
+            let stored = session
+                .set_flag(&folder.path, &uids, Flag::Seen, !unread)
+                .await;
             self.release(account.id, session, &stored);
             if let Err(e) = stored {
                 tracing::warn!(folder = folder.path, "could not store flags: {e}");
@@ -1433,7 +1437,7 @@ impl MailService {
     }
 
     pub async fn set_flagged(&self, id: MessageId, flagged: bool) -> Result<()> {
-        self.set_flag(id, "\\Flagged", flagged, |db| db.set_flagged(id, flagged))
+        self.set_flag(id, Flag::Flagged, flagged, |db| db.set_flagged(id, flagged))
             .await
     }
 
@@ -1453,7 +1457,7 @@ impl MailService {
         };
         for id in ids {
             let result = self
-                .set_flag(id, "\\Answered", true, |db| db.set_answered(id, true))
+                .set_flag(id, Flag::Answered, true, |db| db.set_answered(id, true))
                 .await;
             if let Err(e) = result {
                 tracing::warn!("could not mark the message replied: {e}");
@@ -1465,7 +1469,7 @@ impl MailService {
     async fn set_flag(
         &self,
         id: MessageId,
-        flag: &str,
+        flag: Flag,
         on: bool,
         local: impl FnOnce(&Db) -> Result<()>,
     ) -> Result<()> {
@@ -1473,7 +1477,7 @@ impl MailService {
         let (account, folder, uid) = self.locate(id)?;
         self.emit(Event::MailboxChanged(account.id));
         let mut session = self.session(&account).await?;
-        let result = imap::store_flag(&mut session, &folder.path, uid, flag, on).await;
+        let result = session.set_flag(&folder.path, &[uid], flag, on).await;
         self.release(account.id, session, &result);
         result
     }
@@ -1509,7 +1513,7 @@ impl MailService {
         // a timed-out delete may have gone through, and a folder that is
         // already gone needs no deleting.
         let mut session = self.session(&account).await?;
-        let listed = imap::list_folders(&mut session).await;
+        let listed = session.list_folders().await;
         self.release(account.id, session, &listed);
         let remote = listed?;
         let gone = !remote.iter().any(|(path, _, _)| *path == folder.path);
@@ -1555,9 +1559,11 @@ impl MailService {
             let mut session = self.session(&account).await?;
             let result = match trash {
                 Some(trash) if trash.id != folder.id => {
-                    imap::move_uids(&mut session, &folder.path, &uids, &trash.path).await
+                    session
+                        .move_messages(&folder.path, &uids, &trash.path)
+                        .await
                 }
-                _ => imap::delete_uids(&mut session, &folder.path, &uids).await,
+                _ => session.delete_messages(&folder.path, &uids).await,
             };
             self.release(account.id, session, &result);
             result?;
@@ -1574,7 +1580,7 @@ impl MailService {
 
     async fn move_group(
         &self,
-        session: &mut Session,
+        session: &mut Connection,
         account: &Account,
         folder: &Folder,
         uids: &[u32],
@@ -1599,7 +1605,7 @@ impl MailService {
             Some(t) => t.path,
             // Gmail archives by removing the Inbox label; the message stays in All Mail.
             None if dest == Destination::Archive && is_gmail(account) => {
-                return imap::delete_uids(session, &folder.path, uids).await;
+                return session.delete_messages(&folder.path, uids).await;
             }
             // Archive and Junk are made when the server has neither.
             None if matches!(dest, Destination::Archive | Destination::Junk) => {
@@ -1608,8 +1614,8 @@ impl MailService {
                 } else {
                     "Junk"
                 };
-                imap::create_folder(session, name).await?;
-                let remote = imap::list_folders(session).await?;
+                session.create_folder(name).await?;
+                let remote = session.list_folders().await?;
                 self.db
                     .lock()
                     .unwrap()
@@ -1621,7 +1627,7 @@ impl MailService {
         if target == folder.path {
             return Ok(());
         }
-        imap::move_uids(session, &folder.path, uids, &target).await
+        session.move_messages(&folder.path, uids, &target).await
     }
 
     /// Groups message ids by (account, folder) with their UIDs.
@@ -1763,15 +1769,15 @@ impl MailService {
         let message = smtp::build_draft(&account.config, out, draft_id)?;
         let mut session = self.session(&account).await?;
         let result = async {
-            imap::delete_by_message_id(&mut session, &drafts.path, draft_id).await?;
+            imap::delete_by_message_id(session.imap(), &drafts.path, draft_id).await?;
             imap::append_flagged(
-                &mut session,
+                session.imap(),
                 &drafts.path,
                 "(\\Draft \\Seen)",
                 &message.formatted(),
             )
             .await?;
-            imap::sync_folder(&mut session, &self.db, &drafts, false).await
+            imap::sync_folder(session.imap(), &self.db, &drafts, false).await
         }
         .await;
         self.release(account.id, session, &result);
@@ -1794,8 +1800,8 @@ impl MailService {
         };
         let mut session = self.session(&account).await?;
         let result = async {
-            imap::delete_by_message_id(&mut session, &drafts.path, draft_id).await?;
-            imap::sync_folder(&mut session, &self.db, &drafts, false).await
+            imap::delete_by_message_id(session.imap(), &drafts.path, draft_id).await?;
+            imap::sync_folder(session.imap(), &self.db, &drafts, false).await
         }
         .await;
         self.release(account.id, session, &result);
@@ -1845,7 +1851,7 @@ impl MailService {
         if let Some(sent) = sent {
             let result = async {
                 let mut session = self.session(&account).await?;
-                let result = imap::append(&mut session, &sent.path, &message.formatted()).await;
+                let result = session.append(&sent.path, &message.formatted()).await;
                 self.release(account.id, session, &result);
                 result
             }
