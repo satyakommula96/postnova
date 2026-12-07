@@ -72,6 +72,7 @@ fn config() -> AccountConfig {
         MAILBOX.with(std::cell::Cell::get).into()
     };
     AccountConfig {
+        protocol: Default::default(),
         auth: Default::default(),
         signature: String::new(),
         label: String::new(),

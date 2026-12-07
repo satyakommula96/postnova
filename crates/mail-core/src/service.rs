@@ -421,6 +421,7 @@ impl MailService {
     ) -> Result<Account> {
         let current = self.db.lock().unwrap().account(id)?;
         config.auth = current.config.auth.clone();
+        config.protocol = current.config.protocol;
         config.signature = current.config.signature.clone();
         let password = password.filter(|p| !p.is_empty() && !config.auth.is_oauth());
         let login_changed = config.imap != current.config.imap
