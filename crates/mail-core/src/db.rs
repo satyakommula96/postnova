@@ -178,6 +178,11 @@ ALTER TABLE address_book ADD COLUMN photo BLOB;
 UPDATE address_book SET etag = NULL;
 DELETE FROM address_book_sync;
 "#,
+    r#"
+-- Deleting a message looked through every reference of every message to
+-- remove its own (minutes for a large account being removed).
+CREATE INDEX refs_by_message ON refs (message_id);
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
@@ -1664,6 +1669,25 @@ mod tests {
             labels: vec![],
             remote_id: None,
         }
+    }
+
+    #[test]
+    fn a_message_finds_its_references_by_index() {
+        // Removing an account deletes each of its messages' references;
+        // without the index each one looked through all of them.
+        let db = Db::in_memory().unwrap();
+        let plan: Vec<String> = db
+            .conn
+            .prepare("EXPLAIN QUERY PLAN DELETE FROM refs WHERE message_id = 1")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|p| p.contains("refs_by_message")),
+            "{plan:?}"
+        );
     }
 
     #[test]
