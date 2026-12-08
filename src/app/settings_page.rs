@@ -261,8 +261,16 @@ impl App {
                 |section, account| {
                     section.add(widget::settings::flex_item(
                         format!("{} — {}", account.title(), account.config.email),
-                        widget::button::standard(fl!("edit"))
-                            .on_press(Message::EditAccount(account.id)),
+                        widget::row::with_children(vec![
+                            widget::button::standard(fl!("edit"))
+                                .on_press(Message::EditAccount(account.id))
+                                .into(),
+                            // Asks first, in the same dialog as the sidebar.
+                            widget::button::destructive(fl!("remove-account"))
+                                .on_press(Message::AskRemoveAccount(account.id))
+                                .into(),
+                        ])
+                        .spacing(spacing.space_xs),
                     ))
                 },
             )
