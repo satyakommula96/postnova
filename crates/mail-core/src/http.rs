@@ -60,6 +60,9 @@ pub fn server_client(timeout: Option<Duration>) -> Option<reqwest::Client> {
 /// the URL itself and redirects to either are all refused.
 pub fn public_client() -> Option<reqwest::Client> {
     builder()?
+        // A proxy would look the name up itself, past `PublicResolver`:
+        // an intranet name in an email would be fetched by the proxy.
+        .no_proxy()
         .dns_resolver(Arc::new(PublicResolver))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= MAX_REDIRECTS {
