@@ -175,14 +175,14 @@ Done (`mail-core/src/dav.rs`, shared with CalDAV later, and `carddav.rs`):
 
 - The providers' own servers: Fastmail, iCloud, Yahoo and Mailbox.org accounts (found by
   their incoming server, so custom domains hosted there too) use the provider's CardDAV and
-  CalDAV addresses with the mail login (an app password). Gmail is left out: Google's servers
-  need OAuth permissions Postnova does not ask for.
+  CalDAV addresses with the mail login (an app password). Google accounts signed in through
+  the browser use Google's CardDAV and CalDAV servers with the same sign-in (see
+  `docs/oauth.md`); Gmail with an app password keeps mail only.
 - Photos on the cards (embedded ones only; links to pictures elsewhere are not followed) are
   shown in place of the sender's initials, before sender logos.
 
 Next:
 
-- Gmail's address book and calendar, if Postnova asks Google for those permissions.
 - JMAP Contacts for JMAP accounts once the spec and Stalwart's support settle.
 
 ## Stage 6: calendars over CalDAV (large) ✅ first step

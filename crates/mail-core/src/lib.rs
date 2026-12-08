@@ -24,6 +24,7 @@ pub mod links;
 pub mod models;
 pub mod oauth;
 pub mod parse;
+pub mod recurrence;
 pub mod search;
 pub mod secrets;
 pub mod service;

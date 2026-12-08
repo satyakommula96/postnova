@@ -126,7 +126,10 @@ impl Builtin {
                 name: "Google".into(),
                 auth_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
                 token_url: "https://oauth2.googleapis.com/token".into(),
-                scopes: vec!["https://mail.google.com/".into()],
+                // Mail, and the address book and calendars over CardDAV and
+                // CalDAV (the project needs the CardDAV and CalDAV APIs
+                // turned on).
+                scopes: GOOGLE_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
                 client_id,
                 client_secret,
                 registration_url: None,
@@ -262,6 +265,13 @@ pub async fn sign_in(
 
 /// What the app asks a mail server's OAuth server for: mail, and to stay
 /// signed in.
+/// What Google sign-in asks for.
+pub const GOOGLE_SCOPES: &[&str] = &[
+    "https://mail.google.com/",
+    "https://www.googleapis.com/auth/carddav",
+    "https://www.googleapis.com/auth/calendar",
+];
+
 const MAIL_SCOPES: &[&str] = &["urn:ietf:params:oauth:scope:mail", "offline_access"];
 
 /// Finds the OAuth server of a mail server at `origin` (`https://host` or

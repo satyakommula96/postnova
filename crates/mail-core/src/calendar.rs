@@ -91,6 +91,18 @@ pub struct Invite {
     /// `STATUS:CANCELLED`: the event (or this occurrence) is off.
     #[serde(default)]
     pub cancelled: bool,
+    /// The RRULE of a recurring event, as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrule: Option<String>,
+    /// Occurrences left out of a recurring event (EXDATE).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exdates: Vec<When>,
+    /// Which occurrence of a recurring event this one replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence_id: Option<When>,
+    /// The first occurrence as written, for working out the others.
+    #[serde(skip)]
+    anchor: Option<Anchor>,
     /// The ORGANIZER line as received, repeated in replies.
     organizer_line: Option<String>,
     /// DTSTART and DTEND lines and the time zones they use, repeated in
@@ -151,12 +163,17 @@ impl Invite {
             organizer: None,
             attendees: Vec::new(),
             cancelled: false,
+            rrule: None,
+            exdates: Vec::new(),
+            recurrence_id: None,
+            anchor: None,
             organizer_line: None,
             time_lines: Vec::new(),
             source: String::new(),
         };
         let mut depth = 0;
         let mut used_zones: Vec<String> = Vec::new();
+        let mut duration = None;
         for line in &lines[begin + 1..] {
             match line.name.as_str() {
                 "BEGIN" => depth += 1,
@@ -172,10 +189,24 @@ impl Invite {
                 }
                 "DESCRIPTION" => invite.description = Some(unescape(&line.value)),
                 "STATUS" => invite.cancelled = line.value.trim().eq_ignore_ascii_case("CANCELLED"),
+                "RRULE" => invite.rrule = Some(line.value.trim().to_owned()),
+                "EXDATE" => {
+                    // Several, comma-separated, sharing the line's TZID.
+                    for value in line.value.split(',') {
+                        let one = Line {
+                            value: value.trim().to_owned(),
+                            ..line.clone()
+                        };
+                        invite.exdates.extend(time(&one, &zones));
+                    }
+                }
+                "RECURRENCE-ID" => invite.recurrence_id = time(line, &zones),
+                "DURATION" => duration = parse_duration(&line.value),
                 "DTSTART" | "DTEND" => {
                     let when = time(line, &zones);
                     if line.name == "DTSTART" {
                         invite.start = when;
+                        invite.anchor = anchor(line, &zones);
                     } else {
                         invite.end = when;
                     }
@@ -198,6 +229,16 @@ impl Invite {
                 }
                 _ => {}
             }
+        }
+        // An end given as a length.
+        if invite.end.is_none()
+            && let (Some(start), Some(length)) = (invite.start, duration)
+        {
+            invite.end = Some(match start {
+                When::At(t) => When::At(t + length),
+                When::Unzoned(t) => When::Unzoned(t + length),
+                When::Day(d) => When::Day(d + length),
+            });
         }
         // The time zone definitions the times refer to.
         for tz in used_zones {
@@ -349,6 +390,154 @@ fn with_params(raw: &str, changes: &[(&str, Option<&str>)]) -> String {
     out + value
 }
 
+impl Invite {
+    /// The starts of a recurring event's occurrences from `from` to `to`
+    /// (its RRULE, less its EXDATEs), worked out here for servers that
+    /// send the rule rather than the occurrences. Occurrences replaced by
+    /// another event (RECURRENCE-ID) are for the caller to leave out.
+    /// `None` for an event that does not recur, or a rule not understood.
+    pub fn occurrences(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<Vec<When>> {
+        let rule = crate::recurrence::Rule::parse(self.rrule.as_deref()?)?;
+        let anchor = self.anchor.as_ref()?;
+        let first = anchor.date();
+        // A day either side: zones move occurrences across midnight.
+        let last = (to + chrono::Duration::days(1)).date_naive();
+        let until = rule.until.as_deref().and_then(|u| {
+            let line = Line {
+                name: "UNTIL".into(),
+                params: Vec::new(),
+                value: u.to_owned(),
+                raw: String::new(),
+            };
+            time(&line, &[]).map(|w| instant(&w))
+        });
+        let past_until = |date: NaiveDate| until.is_some_and(|u| instant(&anchor.on(date)) > u);
+        let excluded: Vec<DateTime<Utc>> = self.exdates.iter().map(instant).collect();
+        let earliest = from - chrono::Duration::days(1);
+        Some(
+            rule.dates(first, last, past_until)
+                .into_iter()
+                .filter(|d| *d >= earliest.date_naive())
+                .map(|d| anchor.on(d))
+                .filter(|w| !excluded.contains(&instant(w)))
+                .collect(),
+        )
+    }
+}
+
+/// An event's first occurrence as written: its date and time in its own
+/// zone, to place the others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Anchor {
+    /// A whole day.
+    Day(NaiveDate),
+    /// A time in UTC.
+    Utc(NaiveDateTime),
+    /// A time in a zone the event describes.
+    Zoned(NaiveDateTime, Box<Zone>),
+    /// A time without a known zone: shown as written.
+    Floating(NaiveDateTime),
+}
+
+impl Anchor {
+    fn date(&self) -> NaiveDate {
+        match self {
+            Self::Day(d) => *d,
+            Self::Utc(t) | Self::Zoned(t, _) | Self::Floating(t) => t.date(),
+        }
+    }
+
+    /// The occurrence on `date`, at the first one's time of day.
+    fn on(&self, date: NaiveDate) -> When {
+        match self {
+            Self::Day(_) => When::Day(date),
+            Self::Utc(t) => When::At(Utc.from_utc_datetime(&date.and_time(t.time()))),
+            Self::Zoned(t, zone) => {
+                let local = date.and_time(t.time());
+                zone.offset(local)
+                    .and_then(|o| o.from_local_datetime(&local).single())
+                    .map_or(When::Unzoned(local), |at| When::At(at.with_timezone(&Utc)))
+            }
+            Self::Floating(t) => When::Unzoned(date.and_time(t.time())),
+        }
+    }
+}
+
+fn anchor(line: &Line, zones: &[Zone]) -> Option<Anchor> {
+    let value = line.value.trim();
+    if line
+        .param("VALUE")
+        .is_some_and(|v| v.eq_ignore_ascii_case("DATE"))
+        || value.len() == 8
+    {
+        return NaiveDate::parse_from_str(value, "%Y%m%d")
+            .ok()
+            .map(Anchor::Day);
+    }
+    if let Some(utc) = value.strip_suffix('Z') {
+        return NaiveDateTime::parse_from_str(utc, "%Y%m%dT%H%M%S")
+            .ok()
+            .map(Anchor::Utc);
+    }
+    let t = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?;
+    Some(
+        match line
+            .param("TZID")
+            .and_then(|id| zones.iter().find(|z| z.id == id))
+        {
+            Some(zone) => Anchor::Zoned(t, Box::new(zone.clone())),
+            None => Anchor::Floating(t),
+        },
+    )
+}
+
+/// A moment to compare times by: whole days and times without a zone in
+/// the computer's time zone.
+pub fn instant(when: &When) -> DateTime<Utc> {
+    let local = |naive: NaiveDateTime| {
+        Local
+            .from_local_datetime(&naive)
+            .earliest()
+            .map_or_else(|| naive.and_utc(), |t| t.with_timezone(&Utc))
+    };
+    match when {
+        When::At(t) => *t,
+        When::Unzoned(naive) => local(*naive),
+        When::Day(day) => local(day.and_hms_opt(0, 0, 0).unwrap_or_default()),
+    }
+}
+
+/// An iCalendar DURATION (`PT1H30M`, `P1D`, `P2W`); negative ones are
+/// not event lengths and are refused.
+fn parse_duration(s: &str) -> Option<chrono::Duration> {
+    let s = s.trim().strip_prefix('+').unwrap_or(s.trim());
+    let rest = s.strip_prefix('P')?;
+    let mut seconds = 0i64;
+    let mut number = String::new();
+    let mut in_time = false;
+    for c in rest.chars() {
+        match c {
+            '0'..='9' => number.push(c),
+            'T' => in_time = true,
+            unit => {
+                let n: i64 = number.parse().ok()?;
+                number.clear();
+                seconds += n * match (unit, in_time) {
+                    ('W', false) => 7 * 86_400,
+                    ('D', false) => 86_400,
+                    ('H', true) => 3_600,
+                    ('M', true) => 60,
+                    ('S', true) => 1,
+                    _ => return None,
+                };
+            }
+        }
+    }
+    number
+        .is_empty()
+        .then(|| chrono::Duration::seconds(seconds))
+}
+
 /// One content line: name, parameters and value.
 #[derive(Debug, Clone)]
 struct Line {
@@ -462,40 +651,75 @@ fn address(line: &Line) -> Option<Address> {
 }
 
 /// A time zone from the invitation's VTIMEZONE: its standard offset and,
-/// for zones with summer time, the summer offset and the months it starts
-/// and ends in (enough to place meetings; the exact switch day is not
-/// worked out).
-#[derive(Debug, Clone)]
+/// for zones with summer time, the summer offset and when each starts
+/// (from the parts' yearly rules, such as the last Sunday of March).
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Zone {
     id: String,
-    standard: Option<(i32, u32)>,
-    daylight: Option<(i32, u32)>,
+    standard: Option<ZonePart>,
+    daylight: Option<ZonePart>,
+}
+
+/// The STANDARD or DAYLIGHT part of a zone: its offset, and when it
+/// starts each year.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ZonePart {
+    offset: i32,
+    /// The first switch (DTSTART), in the local time before it.
+    start: Option<NaiveDateTime>,
+    /// How it repeats (`FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU`).
+    rule: Option<crate::recurrence::Rule>,
+}
+
+impl ZonePart {
+    /// When this part begins in `year`, local time.
+    fn begins(&self, year: i32) -> Option<NaiveDateTime> {
+        let start = self.start?;
+        let day = match &self.rule {
+            Some(rule) => rule.yearly_date(start.date(), year)?,
+            None => start.date().with_year(year)?,
+        };
+        Some(day.and_time(start.time()))
+    }
 }
 
 impl Zone {
     fn offset(&self, at: NaiveDateTime) -> Option<FixedOffset> {
-        let seconds = match (self.standard, self.daylight) {
-            (Some((std, std_month)), Some((dst, dst_month))) => {
-                let m = at.month();
-                let summer = if dst_month < std_month {
-                    (dst_month..std_month).contains(&m)
-                } else {
-                    m >= dst_month || m < std_month
-                };
-                if summer { dst } else { std }
+        let seconds = match (&self.standard, &self.daylight) {
+            (Some(std), Some(dst)) => {
+                match (dst.begins(at.year()), std.begins(at.year())) {
+                    (Some(summer), Some(winter)) => {
+                        let in_summer = if summer < winter {
+                            at >= summer && at < winter
+                        } else {
+                            // Southern hemisphere: summer spans the new year.
+                            at >= summer || at < winter
+                        };
+                        if in_summer { dst.offset } else { std.offset }
+                    }
+                    _ => std.offset,
+                }
             }
-            (Some((std, _)), None) => std,
-            (None, Some((dst, _))) => dst,
+            (Some(part), None) | (None, Some(part)) => part.offset,
             (None, None) => return None,
         };
         FixedOffset::east_opt(seconds)
     }
 }
 
+/// Daylight or not, the offset, start and rule of a zone part being read.
+type PartDraft = (
+    bool,
+    Option<i32>,
+    Option<NaiveDateTime>,
+    Option<crate::recurrence::Rule>,
+);
+
 fn zones(lines: &[Line]) -> Vec<Zone> {
     let mut zones = Vec::new();
     let mut current: Option<Zone> = None;
-    let mut part: Option<(bool, Option<i32>, Option<u32>)> = None;
+    // Daylight or not, and the part read so far.
+    let mut part: Option<PartDraft> = None;
     for line in lines {
         match (line.name.as_str(), line.value.to_ascii_uppercase().as_str()) {
             ("BEGIN", "VTIMEZONE") => {
@@ -511,8 +735,8 @@ fn zones(lines: &[Line]) -> Vec<Zone> {
                     z.id = line.value.clone();
                 }
             }
-            ("BEGIN", "STANDARD") => part = Some((false, None, None)),
-            ("BEGIN", "DAYLIGHT") => part = Some((true, None, None)),
+            ("BEGIN", "STANDARD") => part = Some((false, None, None, None)),
+            ("BEGIN", "DAYLIGHT") => part = Some((true, None, None, None)),
             ("TZOFFSETTO", _) => {
                 if let Some(p) = &mut part {
                     p.1 = offset_seconds(&line.value);
@@ -520,28 +744,23 @@ fn zones(lines: &[Line]) -> Vec<Zone> {
             }
             ("DTSTART", _) => {
                 if let Some(p) = &mut part {
-                    p.2 = NaiveDateTime::parse_from_str(&line.value, "%Y%m%dT%H%M%S")
-                        .ok()
-                        .map(|t| t.month());
+                    p.2 = NaiveDateTime::parse_from_str(line.value.trim(), "%Y%m%dT%H%M%S").ok();
                 }
             }
             ("RRULE", _) => {
-                // BYMONTH= is the month of the switch.
-                if let Some(p) = &mut part
-                    && let Some(month) = line
-                        .value
-                        .split(';')
-                        .find_map(|r| r.strip_prefix("BYMONTH="))
-                        .and_then(|m| m.parse().ok())
-                {
-                    p.2 = Some(month);
+                if let Some(p) = &mut part {
+                    p.3 = crate::recurrence::Rule::parse(&line.value);
                 }
             }
             ("END", "STANDARD" | "DAYLIGHT") => {
-                if let (Some(z), Some((daylight, Some(offset), month))) =
+                if let (Some(z), Some((daylight, Some(offset), start, rule))) =
                     (&mut current, part.take())
                 {
-                    let value = Some((offset, month.unwrap_or(1)));
+                    let value = Some(ZonePart {
+                        offset,
+                        start,
+                        rule,
+                    });
                     if daylight {
                         z.daylight = value;
                     } else {
@@ -729,6 +948,51 @@ END:VCALENDAR\r
         assert_eq!(back.start, i.start);
         assert_eq!(back.attendees[0].status, PartStat::Tentative);
         assert_eq!(back.method, Method::Other);
+    }
+
+    #[test]
+    fn a_weekly_meeting_keeps_its_time_across_summer_time() {
+        let zone = "BEGIN:VTIMEZONE\nTZID:Berlin\nBEGIN:DAYLIGHT\nTZOFFSETTO:+0200\nDTSTART:19700329T020000\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\nEND:DAYLIGHT\nBEGIN:STANDARD\nTZOFFSETTO:+0100\nDTSTART:19701025T030000\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\nEND:STANDARD\nEND:VTIMEZONE\n";
+        // Mondays at 09:00 Berlin time, an hour long.
+        let event = Invite::parse(&format!(
+            "{zone}BEGIN:VEVENT\nUID:w\nDTSTART;TZID=Berlin:20260216T090000\nDURATION:PT1H\nRRULE:FREQ=WEEKLY;UNTIL=20260420T235959Z\nEXDATE;TZID=Berlin:20260309T090000\nEND:VEVENT\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            event.end,
+            Some(When::At(
+                Utc.with_ymd_and_hms(2026, 2, 16, 9, 0, 0).unwrap()
+            )),
+            "DURATION gives the end"
+        );
+        let at = |m, d, h| When::At(Utc.with_ymd_and_hms(2026, m, d, h, 0, 0).unwrap());
+        let got = event
+            .occurrences(
+                Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap(),
+                Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap(),
+            )
+            .unwrap();
+        // 08:00 UTC in winter, 07:00 UTC from the last Sunday of March
+        // (the 29th); 9 March left out; none after UNTIL.
+        assert_eq!(
+            got,
+            [
+                at(3, 2, 8),
+                at(3, 16, 8),
+                at(3, 23, 8),
+                at(3, 30, 7),
+                at(4, 6, 7),
+                at(4, 13, 7),
+                at(4, 20, 7)
+            ]
+        );
+        // An event that does not recur has no occurrences to work out.
+        assert!(
+            Invite::parse("BEGIN:VEVENT\nUID:x\nDTSTART:20260101T090000Z\nEND:VEVENT\n")
+                .unwrap()
+                .occurrences(Utc::now(), Utc::now())
+                .is_none()
+        );
     }
 
     #[test]

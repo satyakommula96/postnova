@@ -215,11 +215,15 @@ pub async fn sync(
         Ok((_, found)) => (found, token.is_none()),
         // An expired or unknown token: list everything again.
         Err(Error::Dav(400 | 403 | 409 | 412)) if token.is_some() => {
-            let (_, found) = dav
-                .multistatus("REPORT", book, "1", sync_body(None))
-                .await?;
-            (found, true)
+            match dav.multistatus("REPORT", book, "1", sync_body(None)).await {
+                Ok((_, found)) => (found, true),
+                Err(Error::Dav(_)) => (list(dav, book).await?, true),
+                Err(e) => return Err(e),
+            }
         }
+        // No sync-collection without a token (Google asks for a listing
+        // first): list the book, and take its token for next time.
+        Err(Error::Dav(400 | 403 | 405 | 501)) => (list(dav, book).await?, true),
         Err(e) => return Err(e),
     };
     let book_path = book.path().trim_end_matches('/');
@@ -253,6 +257,27 @@ pub async fn sync(
         changes.kept = unchanged;
     }
     Ok(changes)
+}
+
+const PROP_LIST: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:sync-token/></d:prop></d:propfind>"#;
+
+/// Every card of a book with its etag, and the book's sync token, from a
+/// plain listing.
+async fn list(dav: &Dav, book: &Url) -> Result<dav::Multistatus> {
+    let (_, mut found) = dav
+        .multistatus("PROPFIND", book, "1", PROP_LIST.into())
+        .await?;
+    // The token is a property of the book itself here.
+    let book_path = book.path().trim_end_matches('/');
+    let token = found.responses.iter().find_map(|r| {
+        let href = dav::resolve(book, &r.href).ok()?;
+        (href.path().trim_end_matches('/') == book_path)
+            .then(|| r.prop("sync-token").map(|t| t.text.trim().to_owned()))
+            .flatten()
+    });
+    found.sync_token = found.sync_token.or(token).filter(|t| !t.is_empty());
+    Ok(found)
 }
 
 async fn multiget(dav: &Dav, book: &Url, hrefs: &[String]) -> Result<Vec<Card>> {
@@ -291,6 +316,46 @@ async fn multiget(dav: &Dav, book: &Url, hrefs: &[String]) -> Result<Vec<Card>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::Credential;
+    use crate::dav::serve;
+
+    #[tokio::test]
+    async fn a_book_without_a_first_sync_is_listed() {
+        let book = serve("/book/", |method, body| match method {
+            // Like Google: no sync-collection without a token.
+            "REPORT" if body.contains("sync-collection") => (403, String::new()),
+            "PROPFIND" => (
+                207,
+                r#"<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/book/</d:href><d:propstat><d:prop><d:sync-token>tok-1</d:sync-token></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/book/ada.vcf</d:href><d:propstat><d:prop><d:getetag>"1"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/book/kept.vcf</d:href><d:propstat><d:prop><d:getetag>"7"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#
+                    .into(),
+            ),
+            "REPORT" => (
+                207,
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
+<d:response><d:href>/book/ada.vcf</d:href><d:propstat><d:prop><d:getetag>"1"</d:getetag><c:address-data>BEGIN:VCARD
+FN:Ada Lovelace
+EMAIL:ada@example.net
+END:VCARD
+</c:address-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#
+                    .into(),
+            ),
+            _ => (405, String::new()),
+        })
+        .await;
+        let dav = Dav::new("me", &Credential::Token("t".into())).unwrap();
+        let known = |href: &str| (href == "/book/kept.vcf").then(|| "\"7\"".to_owned());
+        let changes = sync(&dav, &book, None, known).await.unwrap();
+        assert!(changes.full);
+        assert_eq!(changes.token.as_deref(), Some("tok-1"));
+        assert_eq!(changes.kept, ["/book/kept.vcf"]);
+        assert_eq!(changes.cards.len(), 1);
+        assert_eq!(changes.cards[0].emails, ["ada@example.net"]);
+    }
 
     #[test]
     fn names_and_addresses_from_a_vcard() {
