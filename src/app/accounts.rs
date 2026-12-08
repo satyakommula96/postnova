@@ -34,7 +34,9 @@ impl App {
         if let add_account::Msg::OpenLink(url) = msg {
             return self.on_open_link(url.to_owned());
         }
-        if let add_account::Msg::Provider(builtin) = msg {
+        if let add_account::Msg::Choose(choice) = msg
+            && let Some(builtin) = choice.browser()
+        {
             let Ok(service) = self.service.clone() else {
                 return Task::none();
             };
@@ -161,7 +163,11 @@ impl App {
                 tracing::warn!("adding account failed: {e}");
                 if let Some(form) = &mut self.form {
                     form.busy = false;
-                    form.provider_sign_in = None;
+                    // A failed browser sign-in goes back to the buttons;
+                    // an app-password form stays to be corrected.
+                    if form.choice.and_then(add_account::Choice::browser).is_some() {
+                        form.choice = None;
+                    }
                     form.error = Some(e);
                 }
             }

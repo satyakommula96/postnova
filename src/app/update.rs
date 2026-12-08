@@ -594,6 +594,10 @@ impl App {
             Message::OpenAddAccount => {
                 self.form = Some(Form::default());
             }
+            Message::OpenAddAccountWith(choice) => {
+                self.form = Some(Form::default());
+                return self.on_form(add_account::Msg::Choose(choice));
+            }
             Message::EditAccount(id) => {
                 if let Some(account) = self.accounts.iter().find(|a| a.id == id) {
                     self.form = Some(Form::for_account(account));

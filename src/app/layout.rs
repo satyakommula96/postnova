@@ -70,11 +70,23 @@ fn welcome_view<'a>() -> Element<'a, Message> {
     .width(Length::Fill)
     .class(cosmic::theme::Container::Card);
 
-    let add = widget::button::suggested(fl!("add-account"))
-        .leading_icon(widget::icon::from_name("list-add-symbolic"))
-        .on_press(Message::OpenAddAccount);
+    // The big providers first; any other address below.
+    let add = widget::column::with_capacity(3)
+        .spacing(spacing.space_s)
+        .width(Length::Fill)
+        .push(add_account::choice_buttons(
+            Message::OpenAddAccountWith,
+            true,
+        ))
+        .push(add_account::divider_with(fl!("or")))
+        .push(
+            widget::button::suggested(fl!("other-email-account"))
+                .leading_icon(widget::icon::from_name("list-add-symbolic"))
+                .width(Length::Fill)
+                .on_press(Message::OpenAddAccount),
+        );
 
-    let content = widget::column::with_capacity(6)
+    let content = widget::column::with_capacity(8)
         .spacing(spacing.space_s)
         .align_x(Alignment::Center)
         .max_width(440.0)

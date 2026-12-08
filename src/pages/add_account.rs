@@ -44,9 +44,114 @@ pub enum Msg {
     Color([u8; 3]),
     /// Opens the provider's page for making an app password.
     OpenLink(&'static str),
-    /// Sign in with Google or Microsoft straight away; the address comes
-    /// back with the sign-in.
-    Provider(Builtin),
+    /// One of the "Continue with …" buttons: browser sign-in straight away
+    /// where this build can, otherwise the provider's app-password form.
+    Choose(Choice),
+    /// Back from a provider's form to the choice of providers.
+    Back,
+}
+
+/// The big providers, offered as buttons before the address form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Google,
+    Microsoft,
+    Yahoo,
+    ICloud,
+}
+
+impl Choice {
+    const ALL: [Choice; 4] = [
+        Choice::Google,
+        Choice::Microsoft,
+        Choice::Yahoo,
+        Choice::ICloud,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Choice::Google => "Google",
+            Choice::Microsoft => "Microsoft",
+            Choice::Yahoo => "Yahoo",
+            Choice::ICloud => "iCloud",
+        }
+    }
+
+    fn logo(self) -> &'static [u8] {
+        match self {
+            Choice::Google => include_bytes!("../../resources/icons/providers/google.svg"),
+            Choice::Microsoft => include_bytes!("../../resources/icons/providers/microsoft.svg"),
+            Choice::Yahoo => include_bytes!("../../resources/icons/providers/yahoo.svg"),
+            Choice::ICloud => include_bytes!("../../resources/icons/providers/icloud.svg"),
+        }
+    }
+
+    /// The provider's servers.
+    fn preset(self) -> Option<&'static config::Preset> {
+        config::preset_for_server(match self {
+            Choice::Google => "imap.gmail.com",
+            Choice::Microsoft => "outlook.office365.com",
+            Choice::Yahoo => "imap.mail.yahoo.com",
+            Choice::ICloud => "imap.mail.me.com",
+        })
+    }
+
+    /// Browser sign-in, when this build has the provider's client ID.
+    /// Yahoo and Apple let other mail apps in only with app passwords.
+    pub fn browser(self) -> Option<Builtin> {
+        match self {
+            Choice::Google => Some(Builtin::Google),
+            Choice::Microsoft => Some(Builtin::Microsoft),
+            Choice::Yahoo | Choice::ICloud => None,
+        }
+        .filter(|b| b.provider().is_ok())
+    }
+
+    /// Microsoft has no app passwords: without its sign-in, no button.
+    fn offered(self) -> bool {
+        self != Choice::Microsoft || self.browser().is_some()
+    }
+}
+
+/// The "Continue with …" buttons, full width, for the welcome screen and
+/// the account form.
+pub fn choice_buttons<'a, M: Clone + 'a>(
+    on_choose: impl Fn(Choice) -> M,
+    enabled: bool,
+) -> Element<'a, M> {
+    let spacing = cosmic::theme::spacing();
+    let buttons = Choice::ALL.into_iter().filter(|c| c.offered()).map(|c| {
+        let content = widget::row::with_capacity(2)
+            .spacing(spacing.space_xs)
+            .align_y(cosmic::iced::Alignment::Center)
+            .push(widget::icon(widget::icon::from_svg_bytes(c.logo())).size(18))
+            .push(widget::text::body(fl!(
+                "continue-with",
+                provider = c.label()
+            )));
+        widget::button::custom(widget::container(content).center_x(Length::Fill))
+            .class(cosmic::theme::Button::Standard)
+            .padding([spacing.space_xs, spacing.space_s])
+            .width(Length::Fill)
+            .on_press_maybe(enabled.then(|| on_choose(c)))
+            .into()
+    });
+    widget::column::with_children(buttons)
+        .spacing(spacing.space_xs)
+        .width(Length::Fill)
+        .into()
+}
+
+/// A line with a word in the middle ("or").
+pub fn divider_with<'a, M: 'a>(word: String) -> Element<'a, M> {
+    let spacing = cosmic::theme::spacing();
+    widget::row::with_capacity(3)
+        .spacing(spacing.space_s)
+        .align_y(cosmic::iced::Alignment::Center)
+        .push(widget::divider::horizontal::default().width(Length::Fill))
+        .push(widget::text::caption(word))
+        .push(widget::divider::horizontal::default().width(Length::Fill))
+        .into()
 }
 
 /// How to sign in, as offered in the form.
@@ -102,8 +207,8 @@ pub struct Form {
     oauth_client_id: String,
     oauth_scopes: String,
     pub busy: bool,
-    /// Signing in from a provider button.
-    pub provider_sign_in: Option<Builtin>,
+    /// The provider picked with a "Continue with …" button.
+    pub choice: Option<Choice>,
     pub error: Option<String>,
     /// The account being edited; `None` when adding one.
     pub editing: Option<AccountId>,
@@ -149,7 +254,7 @@ impl Default for Form {
             oauth_client_id: String::new(),
             oauth_scopes: String::new(),
             busy: false,
-            provider_sign_in: None,
+            choice: None,
             error: None,
             editing: None,
             label: String::new(),
@@ -260,7 +365,28 @@ impl Form {
             Msg::Label(v) => self.label = v,
             Msg::Color(c) => self.color = c,
             Msg::OpenLink(_) => {}
-            Msg::Provider(b) => self.provider_sign_in = Some(b),
+            Msg::Choose(c) => {
+                self.choice = Some(c);
+                // Browser sign-in needs nothing more from the form.
+                if c.browser().is_none()
+                    && let Some(preset) = c.preset()
+                {
+                    let index = |s: Security| SECURITY.iter().position(|x| *x == s).unwrap_or(0);
+                    let c = preset.config("", "");
+                    self.imap_host = c.imap.host;
+                    self.imap_port = c.imap.port.to_string();
+                    self.imap_security = index(c.imap.security);
+                    self.smtp_host = c.smtp.host;
+                    self.smtp_port = c.smtp.port.to_string();
+                    self.smtp_security = index(c.smtp.security);
+                    self.protocol = Protocol::Imap;
+                    // The provider is known: no lookup, and an app password.
+                    self.edited_servers = true;
+                    self.sign_in = SignIn::Password;
+                    self.chose_sign_in = true;
+                }
+            }
+            Msg::Back => *self = Self::default(),
         }
         self.default_sign_in();
     }
@@ -286,15 +412,19 @@ impl Form {
 
     /// Busy with a sign-in in the browser.
     pub fn waiting_for_browser(&self) -> bool {
-        self.busy && (self.uses_browser() || self.provider_sign_in.is_some())
+        self.busy && (self.uses_browser() || self.choice.and_then(Choice::browser).is_some())
     }
 
-    /// The providers this build can sign in with, for their buttons.
-    fn provider_buttons() -> Vec<Builtin> {
-        [Builtin::Google, Builtin::Microsoft]
-            .into_iter()
-            .filter(|b| b.provider().is_ok())
-            .collect()
+    /// The provider picked whose form asks for an app password.
+    fn app_password_choice(&self) -> Option<Choice> {
+        self.choice.filter(|c| c.browser().is_none())
+    }
+
+    /// The provider's preset: the one picked, else the address's.
+    fn preset(&self) -> Option<&'static config::Preset> {
+        self.app_password_choice()
+            .and_then(Choice::preset)
+            .or_else(|| config::preset_for_email(&self.email))
     }
 
     /// Label for the connect button.
@@ -412,7 +542,7 @@ impl Form {
     /// for a provider that wants an app password says so, instead of the
     /// server's raw answer.
     pub fn describe_error(&self, error: &mail_core::Error) -> String {
-        match (error, config::preset_for_email(&self.email)) {
+        match (error, self.preset()) {
             (mail_core::Error::Auth(_), Some(preset))
                 if !self.uses_browser() && preset.app_password_url.is_some() =>
             {
@@ -530,20 +660,17 @@ impl Form {
 
     pub fn view(&self) -> Element<'_, Msg> {
         let spacing = cosmic::theme::spacing();
-        let preset = config::preset_for_email(&self.email);
+        if let Some(choice) = self.app_password_choice() {
+            return self.app_password_view(choice);
+        }
+        let preset = self.preset();
         let hint = preset.and_then(|p| p.hint);
 
         let mut column = widget::column::with_capacity(6).spacing(spacing.space_m);
-        let providers = Self::provider_buttons();
-        if self.editing.is_none() && !providers.is_empty() {
-            let buttons = providers.into_iter().map(|b| {
-                widget::button::standard(fl!("sign-in-with", provider = b.label()))
-                    .on_press_maybe((!self.busy).then_some(Msg::Provider(b)))
-                    .into()
-            });
+        if self.editing.is_none() {
             column = column
-                .push(widget::row::with_children(buttons).spacing(spacing.space_s))
-                .push(widget::text::caption(fl!("or-add-with-address")));
+                .push(choice_buttons(Msg::Choose, !self.busy))
+                .push(divider_with(fl!("or-other-account")));
         }
 
         let mut account = settings::section();
@@ -754,6 +881,66 @@ impl Form {
         column.into()
     }
 
+    /// A provider that takes an app password: its name, the address and
+    /// the app password, and where to make one.
+    fn app_password_view(&self, choice: Choice) -> Element<'_, Msg> {
+        let spacing = cosmic::theme::spacing();
+        let preset = choice.preset();
+        let header = widget::row::with_capacity(3)
+            .spacing(spacing.space_xs)
+            .align_y(cosmic::iced::Alignment::Center)
+            .push(
+                widget::button::icon(widget::icon::from_name("go-previous-symbolic"))
+                    .tooltip(fl!("back"))
+                    .on_press_maybe((!self.busy).then_some(Msg::Back)),
+            )
+            .push(widget::icon(widget::icon::from_svg_bytes(choice.logo())).size(24))
+            .push(widget::text::title4(choice.label()));
+        let mut account = settings::section()
+            .add(settings::item_row(vec![
+                widget::text_input(fl!("your-name"), &self.name)
+                    .on_input(Msg::Name)
+                    .width(Length::Fill)
+                    .into(),
+            ]))
+            .add(settings::item_row(vec![
+                widget::text_input(fl!("email-address"), &self.email)
+                    .on_input(Msg::Email)
+                    .width(Length::Fill)
+                    .into(),
+            ]))
+            .add(settings::item_row(vec![
+                widget::secure_input(
+                    fl!("app-password"),
+                    &self.password,
+                    Some(Msg::TogglePassword),
+                    self.hide_password,
+                )
+                .on_input(Msg::Password)
+                .width(Length::Fill)
+                .into(),
+            ]));
+        account = account.add(widget::text::caption(fl!(
+            "app-password-why",
+            provider = choice.label()
+        )));
+        if let Some(url) = preset.and_then(|p| p.app_password_url) {
+            account = account.add(settings::item_row(vec![
+                widget::button::link(fl!("create-app-password"))
+                    .on_press(Msg::OpenLink(url))
+                    .into(),
+            ]));
+        }
+        let mut column = widget::column::with_capacity(3)
+            .spacing(spacing.space_m)
+            .push(header)
+            .push(account);
+        if let Some(error) = &self.error {
+            column = column.push(widget::warning(error.as_str()));
+        }
+        column.into()
+    }
+
     /// A row of colour dots to pick the account's colour from.
     fn swatches(&self) -> Element<'_, Msg> {
         let dots = ACCOUNT_COLORS.iter().map(|&[r, g, b]| {
@@ -868,13 +1055,23 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_button_waits_for_the_browser() {
+    fn an_app_password_provider_is_set_up_from_its_button() {
         let mut form = Form::default();
+        form.update(Msg::Choose(Choice::ICloud));
+        // A custom domain hosted at iCloud: the button says where.
+        form.update(Msg::Email("ada@lovelace.example".into()));
+        assert!(!form.wants_lookup(), "the servers are known");
+        form.update(Msg::Password("abcd-efgh-ijkl-mnop".into()));
+        let config = form.config().unwrap();
+        assert_eq!(config.imap.host, "imap.mail.me.com");
+        assert_eq!(config.smtp.host, "smtp.mail.me.com");
+        assert_eq!(config.username, "ada@lovelace.example");
+        assert_eq!(config.auth, Auth::Password);
         assert!(!form.waiting_for_browser());
-        form.update(Msg::Provider(Builtin::Google));
-        form.busy = true;
-        assert!(form.waiting_for_browser());
-        assert!(!form.uses_browser(), "the form itself is left as it was");
+        // Back to the buttons, forgetting what was typed.
+        form.update(Msg::Back);
+        assert_eq!(form.choice, None);
+        assert!(form.email.is_empty());
     }
 
     #[test]

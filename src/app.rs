@@ -370,6 +370,8 @@ pub enum Message {
     SetUnread(MessageId, bool),
     SetFlagged(MessageId, bool),
     OpenAddAccount,
+    /// The welcome screen's "Continue with …" buttons.
+    OpenAddAccountWith(add_account::Choice),
     CloseDrawer,
     Form(add_account::Msg),
     /// Debounce finished for lookup generation `u64`.
