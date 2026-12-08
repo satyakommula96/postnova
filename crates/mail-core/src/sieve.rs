@@ -55,7 +55,12 @@ pub fn script(blocked: &[String], junk: &str, special_use: bool) -> String {
         "# Written by Postnova: mail from senders blocked there goes to Junk.\n\
          # Postnova replaces this script whenever its blocked senders change.\n",
     );
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    // A lone CR or LF is not allowed in a Sieve string, and the server
+    // would refuse the whole script: control characters are dropped.
+    let quote = |s: &str| {
+        let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+        format!("\"{}\"", clean.replace('\\', "\\\\").replace('"', "\\\""))
+    };
     let list = |items: &[&str]| {
         let quoted: Vec<String> = items.iter().map(|s| quote(s)).collect();
         format!("[{}]", quoted.join(", "))
@@ -358,6 +363,15 @@ mod tests {
                 .lines()
                 .all(|l| l.starts_with('#'))
         );
+    }
+
+    #[test]
+    fn line_breaks_in_a_blocked_sender_are_dropped() {
+        let blocked = vec!["a\r\nb@x.org".to_owned(), "@bad\n.example".to_owned()];
+        let s = script(&blocked, "Junk", true);
+        assert!(s.contains("[\"ab@x.org\"]"), "{s}");
+        assert!(s.contains("[\"bad.example\"]"), "{s}");
+        assert!(!s.contains('\r'));
     }
 
     #[test]
