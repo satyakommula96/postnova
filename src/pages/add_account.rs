@@ -44,6 +44,9 @@ pub enum Msg {
     Color([u8; 3]),
     /// Opens the provider's page for making an app password.
     OpenLink(&'static str),
+    /// Sign in with Google or Microsoft straight away; the address comes
+    /// back with the sign-in.
+    Provider(Builtin),
 }
 
 /// How to sign in, as offered in the form.
@@ -99,6 +102,8 @@ pub struct Form {
     oauth_client_id: String,
     oauth_scopes: String,
     pub busy: bool,
+    /// Signing in from a provider button.
+    pub provider_sign_in: Option<Builtin>,
     pub error: Option<String>,
     /// The account being edited; `None` when adding one.
     pub editing: Option<AccountId>,
@@ -144,6 +149,7 @@ impl Default for Form {
             oauth_client_id: String::new(),
             oauth_scopes: String::new(),
             busy: false,
+            provider_sign_in: None,
             error: None,
             editing: None,
             label: String::new(),
@@ -254,6 +260,7 @@ impl Form {
             Msg::Label(v) => self.label = v,
             Msg::Color(c) => self.color = c,
             Msg::OpenLink(_) => {}
+            Msg::Provider(b) => self.provider_sign_in = Some(b),
         }
         self.default_sign_in();
     }
@@ -275,6 +282,19 @@ impl Form {
 
     pub fn uses_browser(&self) -> bool {
         self.sign_in == SignIn::Browser
+    }
+
+    /// Busy with a sign-in in the browser.
+    pub fn waiting_for_browser(&self) -> bool {
+        self.busy && (self.uses_browser() || self.provider_sign_in.is_some())
+    }
+
+    /// The providers this build can sign in with, for their buttons.
+    fn provider_buttons() -> Vec<Builtin> {
+        [Builtin::Google, Builtin::Microsoft]
+            .into_iter()
+            .filter(|b| b.provider().is_ok())
+            .collect()
     }
 
     /// Label for the connect button.
@@ -513,6 +533,19 @@ impl Form {
         let preset = config::preset_for_email(&self.email);
         let hint = preset.and_then(|p| p.hint);
 
+        let mut column = widget::column::with_capacity(6).spacing(spacing.space_m);
+        let providers = Self::provider_buttons();
+        if self.editing.is_none() && !providers.is_empty() {
+            let buttons = providers.into_iter().map(|b| {
+                widget::button::standard(fl!("sign-in-with", provider = b.label()))
+                    .on_press_maybe((!self.busy).then_some(Msg::Provider(b)))
+                    .into()
+            });
+            column = column
+                .push(widget::row::with_children(buttons).spacing(spacing.space_s))
+                .push(widget::text::caption(fl!("or-add-with-address")));
+        }
+
         let mut account = settings::section();
         if self.editing.is_some() {
             account = account
@@ -599,17 +632,14 @@ impl Form {
             account = account.add(widget::warning(fl!("lookup-oauth-only")));
         }
 
-        let mut column = widget::column::with_capacity(4)
-            .spacing(spacing.space_m)
-            .push(account)
-            .push(
-                widget::button::text(if self.advanced {
-                    fl!("hide-server-settings")
-                } else {
-                    fl!("server-settings")
-                })
-                .on_press(Msg::ToggleAdvanced),
-            );
+        column = column.push(account).push(
+            widget::button::text(if self.advanced {
+                fl!("hide-server-settings")
+            } else {
+                fl!("server-settings")
+            })
+            .on_press(Msg::ToggleAdvanced),
+        );
 
         if self.advanced {
             let input = |value: &'_ str, msg: fn(String) -> Msg| {
@@ -835,6 +865,16 @@ mod tests {
         let config = form.config().unwrap();
         assert_eq!(config.protocol, Protocol::Jmap);
         assert_eq!(config.imap, account.config.imap);
+    }
+
+    #[test]
+    fn a_provider_button_waits_for_the_browser() {
+        let mut form = Form::default();
+        assert!(!form.waiting_for_browser());
+        form.update(Msg::Provider(Builtin::Google));
+        form.busy = true;
+        assert!(form.waiting_for_browser());
+        assert!(!form.uses_browser(), "the form itself is left as it was");
     }
 
     #[test]

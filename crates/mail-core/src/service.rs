@@ -735,6 +735,62 @@ impl MailService {
         if let crate::config::Auth::Custom(saved) = &mut config.auth {
             saved.client_id = provider.client_id.clone();
         }
+        self.save_oauth_account(config, tokens, &provider.name)
+            .await
+    }
+
+    /// Adds a Google or Microsoft account from the sign-in alone: the
+    /// person picks the account on the provider's page, and its address
+    /// and name come back with the sign-in.
+    pub async fn add_provider_account(
+        &self,
+        builtin: crate::oauth::Builtin,
+        open_browser: impl FnOnce(&str) + Send,
+    ) -> Result<Account> {
+        use crate::config::Auth;
+        use crate::oauth::Builtin;
+        let mut provider = builtin.provider().map_err(Error::Auth)?;
+        let (tokens, identity) = crate::oauth::sign_in_as(&mut provider, "", open_browser).await?;
+        let identity = identity.ok_or_else(|| {
+            Error::Auth(format!(
+                "{} did not say which address signed in",
+                provider.name
+            ))
+        })?;
+        // The address was not typed, so it may be one already here (with a
+        // password, say).
+        let taken = self
+            .db
+            .lock()
+            .unwrap()
+            .accounts()?
+            .iter()
+            .any(|a| a.config.email.eq_ignore_ascii_case(&identity.email));
+        if taken {
+            return Err(Error::Message(format!(
+                "{} is already in Postnova. Remove it first to sign in with {} instead.",
+                identity.email, provider.name
+            )));
+        }
+        let (host, auth) = match builtin {
+            Builtin::Google => ("imap.gmail.com", Auth::Google),
+            Builtin::Microsoft => ("outlook.office365.com", Auth::Microsoft),
+        };
+        let preset = crate::config::preset_for_server(host).ok_or(Error::NotFound("preset"))?;
+        let name = identity.name.as_deref().unwrap_or(&identity.email);
+        let mut config = preset.config(name, &identity.email);
+        config.auth = auth;
+        self.save_oauth_account(config, tokens, &provider.name)
+            .await
+    }
+
+    /// Checks the login with fresh tokens, then saves the account and them.
+    async fn save_oauth_account(
+        &self,
+        config: AccountConfig,
+        tokens: crate::oauth::Tokens,
+        provider: &str,
+    ) -> Result<Account> {
         let credential = Credential::Token(tokens.access_token.clone());
         Connection::connect(&config, &credential)
             .await?
@@ -745,7 +801,7 @@ impl MailService {
         tracing::info!(
             account = account.id,
             host = config.imap.host,
-            provider = provider.name,
+            provider,
             "account added"
         );
         if let Err(e) = self.secrets.set(account.id, &tokens.to_secret()) {
