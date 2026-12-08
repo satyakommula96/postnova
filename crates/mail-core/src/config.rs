@@ -132,7 +132,7 @@ pub const PRESETS: &[Preset] = &[
         mail_hosts: &["outlook.com"],
         imap: ("outlook.office365.com", 993, Security::Tls),
         smtp: ("smtp.office365.com", 587, Security::StartTls),
-        hint: Some("Microsoft accounts need Microsoft sign-in, which is coming soon."),
+        hint: Some("Microsoft accounts sign in on Microsoft's own page."),
         oauth_only: true,
         app_password_url: None,
         carddav: None,

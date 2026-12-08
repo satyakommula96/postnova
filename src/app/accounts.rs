@@ -34,6 +34,26 @@ impl App {
         if let add_account::Msg::OpenLink(url) = msg {
             return self.on_open_link(url.to_owned());
         }
+        if let add_account::Msg::Provider(builtin) = msg {
+            let Ok(service) = self.service.clone() else {
+                return Task::none();
+            };
+            form.update(msg);
+            form.busy = true;
+            return cosmic::task::future(async move {
+                let open = |url: &str| {
+                    if let Err(e) = open::that_detached(url) {
+                        tracing::warn!("could not open the browser: {e}");
+                    }
+                };
+                Message::AccountAdded(
+                    service
+                        .add_provider_account(builtin, open)
+                        .await
+                        .map_err(|e| e.to_string()),
+                )
+            });
+        }
         let email_changed = matches!(msg, add_account::Msg::Email(_));
         form.update(msg);
         if email_changed && form.wants_lookup() {
@@ -141,6 +161,7 @@ impl App {
                 tracing::warn!("adding account failed: {e}");
                 if let Some(form) = &mut self.form {
                     form.busy = false;
+                    form.provider_sign_in = None;
                     form.error = Some(e);
                 }
             }

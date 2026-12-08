@@ -142,6 +142,10 @@ impl Builtin {
                     "https://outlook.office.com/IMAP.AccessAsUser.All".into(),
                     "https://outlook.office.com/SMTP.Send".into(),
                     "offline_access".into(),
+                    // Who signed in, to fill in the account without asking.
+                    "openid".into(),
+                    "email".into(),
+                    "profile".into(),
                 ],
                 client_id,
                 client_secret,
@@ -192,6 +196,44 @@ struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: Option<i64>,
+    /// With the `openid` scope: who signed in.
+    id_token: Option<String>,
+}
+
+/// Who signed in, from the sign-in's ID token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub email: String,
+    pub name: Option<String>,
+}
+
+impl Identity {
+    /// Reads the address and name from an OpenID Connect ID token. The
+    /// signature is not checked: the token came straight from the
+    /// provider's token endpoint over HTTPS, and it only fills in the
+    /// form. The mail server checks the access token itself.
+    pub fn from_id_token(token: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Claims {
+            email: Option<String>,
+            /// Microsoft: the sign-in name, normally the address.
+            preferred_username: Option<String>,
+            name: Option<String>,
+        }
+        let payload = token.split('.').nth(1)?;
+        let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+        let claims: Claims = serde_json::from_slice(&bytes).ok()?;
+        let email = claims
+            .email
+            .into_iter()
+            .chain(claims.preferred_username)
+            .map(|e| e.trim().to_owned())
+            .find(|e| e.contains('@'))?;
+        Some(Self {
+            email,
+            name: claims.name.filter(|n| !n.trim().is_empty()),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -211,6 +253,17 @@ pub async fn sign_in(
     login_hint: &str,
     open_browser: impl FnOnce(&str),
 ) -> Result<Tokens> {
+    Ok(sign_in_as(provider, login_hint, open_browser).await?.0)
+}
+
+/// [`sign_in`], also giving who signed in when the provider says (the
+/// `openid` and `email` scopes). An empty `login_hint` lets the person
+/// pick the account on the provider's page.
+pub async fn sign_in_as(
+    provider: &mut Provider,
+    login_hint: &str,
+    open_browser: impl FnOnce(&str),
+) -> Result<(Tokens, Option<Identity>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let redirect_uri = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
     if provider.client_id.is_empty()
@@ -235,8 +288,10 @@ pub async fn sign_in(
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("access_type", "offline")
-        .append_pair("prompt", "consent")
-        .append_pair("login_hint", login_hint);
+        .append_pair("prompt", "consent");
+    if !login_hint.is_empty() {
+        url.query_pairs_mut().append_pair("login_hint", login_hint);
+    }
     tracing::info!(provider = provider.name, "opening browser for sign-in");
     open_browser(url.as_str());
 
@@ -254,19 +309,26 @@ pub async fn sign_in(
     if let Some(secret) = &provider.client_secret {
         form.push(("client_secret", secret.clone()));
     }
-    let tokens = token_request(provider, &form, None).await?;
+    let (tokens, id_token) = token_request_with_id(provider, &form, None).await?;
     tracing::info!(
         provider = provider.name,
         has_refresh = tokens.refresh_token.is_some(),
         "signed in"
     );
-    Ok(tokens)
+    Ok((
+        tokens,
+        id_token.as_deref().and_then(Identity::from_id_token),
+    ))
 }
 
 /// What the app asks a mail server's OAuth server for: mail, and to stay
 /// signed in.
 /// What Google sign-in asks for.
 pub const GOOGLE_SCOPES: &[&str] = &[
+    // Who signed in, to fill in the account without asking.
+    "openid",
+    "email",
+    "profile",
     "https://mail.google.com/",
     "https://www.googleapis.com/auth/carddav",
     "https://www.googleapis.com/auth/calendar",
@@ -423,6 +485,15 @@ async fn token_request(
     form: &[(&str, String)],
     keep_refresh: Option<String>,
 ) -> Result<Tokens> {
+    Ok(token_request_with_id(provider, form, keep_refresh).await?.0)
+}
+
+/// [`token_request`], also giving the ID token if there is one.
+async fn token_request_with_id(
+    provider: &Provider,
+    form: &[(&str, String)],
+    keep_refresh: Option<String>,
+) -> Result<(Tokens, Option<String>)> {
     let http = crate::http::client().ok_or_else(|| Error::Tls("could not set up HTTPS".into()))?;
     let body = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(form)
@@ -450,14 +521,15 @@ async fn token_request(
     }
     let parsed: TokenResponse = serde_json::from_str(&body)
         .map_err(|e| Error::Auth(format!("unexpected token response: {e}")))?;
-    Ok(Tokens {
+    let tokens = Tokens {
         access_token: parsed.access_token,
         // Providers may omit the refresh token on refresh; keep the old one.
         refresh_token: parsed.refresh_token.or(keep_refresh),
         expires_at: parsed
             .expires_in
             .map(|s| Utc::now() + chrono::TimeDelta::seconds(s)),
-    })
+    };
+    Ok((tokens, parsed.id_token))
 }
 
 /// Accepts connections until one carries the redirect with our `state`.
@@ -562,6 +634,31 @@ mod tests {
     }
 
     #[test]
+    fn who_signed_in_from_the_id_token() {
+        let token = |claims: &str| format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(claims));
+        assert_eq!(
+            Identity::from_id_token(&token(
+                r#"{"email":"ada@example.org","name":"Ada Lovelace","sub":"1"}"#
+            )),
+            Some(Identity {
+                email: "ada@example.org".into(),
+                name: Some("Ada Lovelace".into()),
+            })
+        );
+        // Microsoft work accounts may give only the sign-in name.
+        assert_eq!(
+            Identity::from_id_token(&token(r#"{"preferred_username":"bob@contoso.example"}"#))
+                .map(|i| i.email),
+            Some("bob@contoso.example".into())
+        );
+        assert_eq!(
+            Identity::from_id_token(&token(r#"{"preferred_username":"bob"}"#)),
+            None
+        );
+        assert_eq!(Identity::from_id_token("not a token"), None);
+    }
+
+    #[test]
     fn xoauth2_format() {
         assert_eq!(
             xoauth2("a@b.c", "tok"),
@@ -629,6 +726,68 @@ mod tests {
         let code = wait_for_code(&listener, "good").await.unwrap();
         assert_eq!(code, "the-code");
         client.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn signing_in_says_who_signed_in() {
+        let token_url = crate::dav::serve("/token", |method, body| {
+            assert_eq!(method, "POST");
+            assert!(body.contains("code=the-code"), "{body}");
+            let claims = URL_SAFE_NO_PAD.encode(r#"{"email":"ada@example.org","name":"Ada"}"#);
+            (
+                200,
+                format!(
+                    r#"{{"access_token":"at","refresh_token":"rt","expires_in":3600,"id_token":"e30.{claims}.sig"}}"#
+                ),
+            )
+        })
+        .await;
+        let mut provider = Provider {
+            name: "Test".into(),
+            auth_url: "https://login.example.org/authorize".into(),
+            token_url: token_url.to_string(),
+            scopes: vec!["openid".into(), "email".into()],
+            client_id: "app".into(),
+            client_secret: None,
+            registration_url: None,
+        };
+        // The browser: the person signs in, and the page sends them back.
+        let browser = |url: &str| {
+            let url = url::Url::parse(url).unwrap();
+            let pairs: Vec<_> = url.query_pairs().into_owned().collect();
+            let get = |k: &str| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            assert_eq!(get("login_hint"), None, "the account is picked on the page");
+            let back = format!(
+                "{}?state={}&code=the-code",
+                get("redirect_uri").unwrap(),
+                get("state").unwrap()
+            );
+            tokio::spawn(async move {
+                let back = url::Url::parse(&back).unwrap();
+                let mut s = tokio::net::TcpStream::connect((
+                    back.host_str().unwrap(),
+                    back.port().unwrap(),
+                ))
+                .await
+                .unwrap();
+                let target = format!("{}?{}", back.path(), back.query().unwrap());
+                s.write_all(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                let mut out = String::new();
+                let _ = s.read_to_string(&mut out).await;
+            });
+        };
+        let (tokens, identity) = sign_in_as(&mut provider, "", browser).await.unwrap();
+        assert_eq!(tokens.access_token, "at");
+        assert_eq!(tokens.refresh_token.as_deref(), Some("rt"));
+        assert_eq!(
+            identity,
+            Some(Identity {
+                email: "ada@example.org".into(),
+                name: Some("Ada".into()),
+            })
+        );
     }
 
     #[test]

@@ -409,7 +409,7 @@ fn key_cap<'a>(text: String) -> Element<'a, Message> {
 
 /// Adding or editing an account, as a centred dialog.
 fn account_form_dialog(form: &Form) -> Element<'_, Message> {
-    let connect = if form.busy && form.uses_browser() {
+    let connect = if form.waiting_for_browser() {
         widget::button::suggested(fl!("waiting-for-browser"))
     } else if form.busy {
         widget::button::suggested(fl!("connecting"))

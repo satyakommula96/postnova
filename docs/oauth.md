@@ -10,6 +10,11 @@ environment, or baked in at **build time** from the same variables.
 | `POSTNOVA_GOOGLE_CLIENT_SECRET` | Gmail (Google requires it even for desktop apps; it is not secret) |
 | `POSTNOVA_MICROSOFT_CLIENT_ID` | Outlook.com / Microsoft 365 |
 
+With one set, *Add account* shows a **Sign in with Google** (or Microsoft)
+button: you pick the account on the provider's page, and the address and
+name come back with the sign-in (the `openid email profile` scopes), so
+nothing needs typing. Typing the address works too.
+
 Without them, Gmail falls back to an app password and Microsoft accounts
 cannot be added.
 
@@ -18,7 +23,8 @@ cannot be added.
 1. Google Cloud Console → APIs & Services → Library: enable the **CardDAV API**
    and the **CalDAV API** (for contacts and the calendar; mail needs neither).
 2. APIs & Services → Credentials → *Create OAuth client ID* → **Desktop app**.
-3. OAuth consent screen: add the scopes `https://mail.google.com/`,
+3. OAuth consent screen: add the scopes `openid`, `email`, `profile`,
+   `https://mail.google.com/`,
    `https://www.googleapis.com/auth/carddav` and
    `https://www.googleapis.com/auth/calendar`. While the app is in *Testing*,
    add your Google account as a test user; for a Google Workspace domain, an
@@ -37,7 +43,8 @@ Google's consent screen.
 2. Authentication → Add a platform → **Mobile and desktop applications** →
    redirect URI `http://localhost`. Allow public client flows.
 3. API permissions → *Office 365 Exchange Online* (or "APIs my organization uses")
-   → delegated `IMAP.AccessAsUser.All`, `SMTP.Send`, plus `offline_access`.
+   → delegated `IMAP.AccessAsUser.All`, `SMTP.Send`, plus `offline_access`,
+   and from Microsoft Graph `openid`, `email` and `profile`.
 
 ## Other servers
 
