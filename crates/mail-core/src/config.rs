@@ -119,6 +119,10 @@ pub struct Preset {
     /// are found. `None`: none Postnova can use with the mail login.
     pub carddav: Option<&'static str>,
     pub caldav: Option<&'static str>,
+    /// The address books and calendars take only the provider's own
+    /// sign-in (OAuth), not the mail password. `{email}` in their
+    /// addresses stands for the account's address.
+    pub dav_needs_oauth: bool,
 }
 
 pub const PRESETS: &[Preset] = &[
@@ -133,6 +137,7 @@ pub const PRESETS: &[Preset] = &[
         app_password_url: None,
         carddav: None,
         caldav: None,
+        dav_needs_oauth: false,
     },
     Preset {
         label: "Zoho Mail",
@@ -145,6 +150,7 @@ pub const PRESETS: &[Preset] = &[
         app_password_url: None,
         carddav: None,
         caldav: None,
+        dav_needs_oauth: false,
     },
     Preset {
         label: "Gmail",
@@ -155,8 +161,10 @@ pub const PRESETS: &[Preset] = &[
         hint: Some("Gmail needs an app password, not your usual Google password."),
         oauth_only: false,
         app_password_url: Some("https://myaccount.google.com/apppasswords"),
-        carddav: None,
-        caldav: None,
+        carddav: Some("https://www.googleapis.com/.well-known/carddav"),
+        // The principal of the primary calendar, whose ID is the address.
+        caldav: Some("https://apidata.googleusercontent.com/caldav/v2/{email}/user"),
+        dav_needs_oauth: true,
     },
     Preset {
         label: "Fastmail",
@@ -169,6 +177,7 @@ pub const PRESETS: &[Preset] = &[
         app_password_url: None,
         carddav: Some("https://carddav.fastmail.com/.well-known/carddav"),
         caldav: Some("https://caldav.fastmail.com/.well-known/caldav"),
+        dav_needs_oauth: false,
     },
     Preset {
         label: "iCloud",
@@ -181,6 +190,7 @@ pub const PRESETS: &[Preset] = &[
         app_password_url: Some("https://account.apple.com/account/manage"),
         carddav: Some("https://contacts.icloud.com/.well-known/carddav"),
         caldav: Some("https://caldav.icloud.com/.well-known/caldav"),
+        dav_needs_oauth: false,
     },
     Preset {
         label: "Yahoo",
@@ -193,6 +203,7 @@ pub const PRESETS: &[Preset] = &[
         app_password_url: Some("https://login.yahoo.com/account/security"),
         carddav: Some("https://carddav.address.yahoo.com/.well-known/carddav"),
         caldav: Some("https://caldav.calendar.yahoo.com/.well-known/caldav"),
+        dav_needs_oauth: false,
     },
     Preset {
         label: "Mailbox.org",
@@ -205,6 +216,7 @@ pub const PRESETS: &[Preset] = &[
         app_password_url: None,
         carddav: Some("https://dav.mailbox.org/.well-known/carddav"),
         caldav: Some("https://dav.mailbox.org/.well-known/caldav"),
+        dav_needs_oauth: false,
     },
     Preset {
         label: "Proton Mail Bridge",
@@ -217,6 +229,7 @@ pub const PRESETS: &[Preset] = &[
         app_password_url: None,
         carddav: None,
         caldav: None,
+        dav_needs_oauth: false,
     },
 ];
 

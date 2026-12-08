@@ -407,11 +407,18 @@ pub fn account_start(
     }
     match crate::config::preset_for_server(&config.imap.host) {
         Some(preset) => {
+            if preset.dav_needs_oauth && !config.auth.is_oauth() {
+                return None;
+            }
             let url = match service {
                 Service::CardDav => preset.carddav,
                 Service::CalDav => preset.caldav,
-            };
-            url.map(|url| start_url(Some(url), "", service.name()))
+            }?;
+            // The address as one path segment (`@` and all kept safe).
+            let email: String =
+                url::form_urlencoded::byte_serialize(config.email.trim().as_bytes()).collect();
+            let url = url.replace("{email}", &email);
+            Some(start_url(Some(&url), "", service.name()))
         }
         None => Some(start_url(None, &origin(config), service.name())),
     }
@@ -524,5 +531,53 @@ END:VCARD
                 .as_str(),
             "http://127.0.0.1:18080/dav/card/"
         );
+    }
+}
+
+#[cfg(test)]
+pub use test_server::serve;
+
+#[cfg(test)]
+mod test_server {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use url::Url;
+
+    /// For tests: a one-request-per-connection HTTP server: `answer` gets the method
+    /// and body and gives the status and body.
+    pub async fn serve(path: &str, answer: fn(&str, &str) -> (u16, String)) -> Url {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut read = Vec::new();
+                let mut buf = [0; 4096];
+                let (head, body) = loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    read.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&read).into_owned();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if read.len() >= end + 4 + length {
+                            break (text[..end].to_owned(), text[end + 4..].to_owned());
+                        }
+                    }
+                };
+                let method = head.split(' ').next().unwrap_or_default();
+                let (status, reply) = answer(method, &body);
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap()
     }
 }

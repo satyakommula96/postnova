@@ -5,7 +5,7 @@
 //! into their calendar or taking it out again, and the events of the days
 //! ahead for the agenda (recurring ones expanded by the server).
 
-use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use url::Url;
 
 use crate::calendar::{Invite, When};
@@ -205,29 +205,24 @@ impl AgendaItem {
 }
 
 fn moment(when: &When) -> DateTime<Utc> {
-    let local = |naive: chrono::NaiveDateTime| {
-        Local
-            .from_local_datetime(&naive)
-            .earliest()
-            .map_or_else(|| naive.and_utc(), |t| t.with_timezone(&Utc))
-    };
-    match when {
-        When::At(t) => *t,
-        When::Unzoned(naive) => local(*naive),
-        When::Day(day) => local(day.and_hms_opt(0, 0, 0).unwrap_or_default()),
-    }
+    crate::calendar::instant(when)
 }
 
 fn utc_stamp(t: DateTime<Utc>) -> String {
     t.format("%Y%m%dT%H%M%SZ").to_string()
 }
 
-fn range_body(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
+fn range_body(from: DateTime<Utc>, to: DateTime<Utc>, expand: bool) -> String {
     let (from, to) = (utc_stamp(from), utc_stamp(to));
+    let data = if expand {
+        format!(r#"<c:calendar-data><c:expand start="{from}" end="{to}"/></c:calendar-data>"#)
+    } else {
+        "<c:calendar-data/>".to_owned()
+    };
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
-  <d:prop><c:calendar-data><c:expand start="{from}" end="{to}"/></c:calendar-data></d:prop>
+  <d:prop>{data}</d:prop>
   <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">
     <c:time-range start="{from}" end="{to}"/>
   </c:comp-filter></c:comp-filter></c:filter>
@@ -247,9 +242,20 @@ pub async fn events_between(
 ) -> Result<Vec<AgendaItem>> {
     let mut items = Vec::new();
     for calendar in calendars {
-        let (_, found) = dav
-            .multistatus("REPORT", calendar, "1", range_body(from, to))
-            .await?;
+        let found = match dav
+            .multistatus("REPORT", calendar, "1", range_body(from, to, true))
+            .await
+        {
+            Ok((_, found)) => found,
+            // A server that refuses to expand: ask for the events as they
+            // are; their rules are worked out here.
+            Err(Error::Dav(400 | 403 | 415 | 422 | 501)) => {
+                dav.multistatus("REPORT", calendar, "1", range_body(from, to, false))
+                    .await?
+                    .1
+            }
+            Err(e) => return Err(e),
+        };
         for r in &found.responses {
             if let Some(data) = r.prop("calendar-data") {
                 items.extend(agenda_items(account, &data.text, from, to));
@@ -267,26 +273,68 @@ fn agenda_items(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> Vec<AgendaItem> {
-    Invite::events(ics)
+    let events = Invite::events(ics);
+    // Occurrences replaced by an event of their own (moved, or cancelled).
+    let replaced: Vec<(String, DateTime<Utc>)> = events
+        .iter()
+        .filter_map(|e| Some((e.uid.clone(), moment(e.recurrence_id.as_ref()?))))
+        .collect();
+    let mut items = Vec::new();
+    for e in events {
+        let Some(start) = e.start else {
+            continue;
+        };
+        let item = |start: When, end: Option<When>| AgendaItem {
+            account,
+            uid: e.uid.clone(),
+            summary: e.summary.clone(),
+            location: e.location.clone(),
+            start,
+            end,
+        };
+        // A server that did not expand a recurring event sends its rule:
+        // the occurrences are worked out here.
+        let occurrences = if e.recurrence_id.is_none() {
+            e.occurrences(from, to)
+        } else {
+            None
+        };
+        match occurrences {
+            Some(starts) => {
+                let length = e.end.map(|end| moment(&end) - moment(&start));
+                for at in starts {
+                    if replaced.contains(&(e.uid.clone(), moment(&at))) {
+                        continue;
+                    }
+                    let end = length.map(|l| shift(&at, l));
+                    if !e.cancelled {
+                        items.push(item(at, end));
+                    }
+                }
+            }
+            None if !e.cancelled => items.push(item(start, e.end)),
+            None => {}
+        }
+    }
+    let mut items: Vec<AgendaItem> = items
         .into_iter()
-        .filter(|e| !e.cancelled)
-        .filter_map(|e| {
-            Some(AgendaItem {
-                account,
-                uid: e.uid,
-                summary: e.summary,
-                location: e.location,
-                start: e.start?,
-                end: e.end,
-            })
-        })
-        // A server that did not expand gives the first occurrence of a
-        // recurring event, which may be outside the days asked for.
         .filter(|i| {
             let (start, end) = i.span();
             start < to && (end > from || (start == end && start >= from))
         })
-        .collect()
+        .collect();
+    items.sort_by_key(|i| (i.span().0, i.summary.clone()));
+    items
+}
+
+/// `when` moved on by `length`, keeping its kind.
+fn shift(when: &When, length: Duration) -> When {
+    match when {
+        When::At(t) => When::At(*t + length),
+        When::Unzoned(t) => When::Unzoned(*t + length),
+        // Whole days: by whole days.
+        When::Day(d) => When::Day(*d + Duration::days(length.num_days().max(1))),
+    }
 }
 
 /// The days an agenda item is on, within `days` (whole-day events can
@@ -313,6 +361,68 @@ pub fn days_of(item: &AgendaItem, days: &[NaiveDate]) -> Vec<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
+
+    #[tokio::test]
+    async fn a_calendar_that_will_not_expand_is_asked_again() {
+        let calendar = crate::dav::serve("/cal/", |_, body| {
+            if body.contains("expand") {
+                return (403, String::new());
+            }
+            let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nSUMMARY:Weekly\r\n\
+                DTSTART:20261201T090000Z\r\nDTEND:20261201T100000Z\r\n\
+                RRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+            (
+                207,
+                format!(
+                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/w.ics</d:href><d:propstat><d:prop><c:calendar-data>{ics}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+                ),
+            )
+        })
+        .await;
+        let dav = Dav::new("me", &crate::backend::Credential::Token("t".into())).unwrap();
+        let from = Utc.with_ymd_and_hms(2026, 12, 7, 0, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap();
+        let items = events_between(&dav, 1, &[calendar], from, to)
+            .await
+            .unwrap();
+        let starts: Vec<_> = items.iter().map(|i| i.span().0).collect();
+        assert_eq!(
+            starts,
+            [
+                Utc.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap(),
+                Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn rules_the_server_did_not_expand() {
+        let at = |m, d, h, min| Utc.with_ymd_and_hms(2026, m, d, h, min, 0).unwrap();
+        // Daily at 09:00 UTC from 1 December; the 8th moved to 15:00, the
+        // 9th cancelled, the 10th left out (EXDATE).
+        let ics = "BEGIN:VCALENDAR\r\n\
+            BEGIN:VEVENT\r\nUID:s\r\nSUMMARY:Standup\r\nDTSTART:20261201T090000Z\r\n\
+            DURATION:PT15M\r\nRRULE:FREQ=DAILY\r\nEXDATE:20261210T090000Z\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:s\r\nSUMMARY:Standup (moved)\r\nRECURRENCE-ID:20261208T090000Z\r\n\
+            DTSTART:20261208T150000Z\r\nDTEND:20261208T151500Z\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:s\r\nSUMMARY:Standup\r\nRECURRENCE-ID:20261209T090000Z\r\n\
+            DTSTART:20261209T090000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        let items = agenda_items(1, ics, at(12, 7, 0, 0), at(12, 12, 0, 0));
+        let got: Vec<_> = items
+            .iter()
+            .map(|i| (i.summary.as_str(), i.span().0, i.span().1))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Standup", at(12, 7, 9, 0), at(12, 7, 9, 15)),
+                ("Standup (moved)", at(12, 8, 15, 0), at(12, 8, 15, 15)),
+                ("Standup", at(12, 11, 9, 0), at(12, 11, 9, 15)),
+            ]
+        );
+    }
 
     #[test]
     fn file_names_are_safe() {

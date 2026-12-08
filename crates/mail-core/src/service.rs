@@ -241,7 +241,9 @@ impl MailService {
         let start = start?;
         let credential = self.credential(&account).await?;
         let dav = crate::dav::Dav::new(&config.username, &credential)?;
-        let books = crate::carddav::address_books(&dav, &start).await?;
+        let books = crate::carddav::address_books(&dav, &start)
+            .await
+            .map_err(|e| dav_denied(&account, e))?;
         let mut changed = 0;
         for book in &books {
             let path = book.path().to_owned();
@@ -1951,7 +1953,9 @@ impl MailService {
         let start = start?;
         let credential = self.credential(account).await?;
         let dav = crate::dav::Dav::new(&config.username, &credential)?;
-        let calendars = crate::caldav::calendars(&dav, &start).await?;
+        let calendars = crate::caldav::calendars(&dav, &start)
+            .await
+            .map_err(|e| dav_denied(account, e))?;
         Ok(Some((dav, calendars)))
     }
 
@@ -2198,4 +2202,16 @@ async fn within<T, E: Into<Error>>(
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(Into::into)
+}
+
+/// A sign-in that does not cover contacts or calendar (the boxes were left
+/// unticked on the consent screen, or the token predates them) is refused;
+/// say what to do about it rather than give a bare status code.
+fn dav_denied(account: &Account, e: Error) -> Error {
+    match e {
+        Error::Dav(403) if account.config.auth.is_oauth() => {
+            Error::Auth("no access to contacts or calendar: sign in again and allow both".into())
+        }
+        e => e,
+    }
 }
