@@ -183,6 +183,12 @@ DELETE FROM address_book_sync;
 -- remove its own (minutes for a large account being removed).
 CREATE INDEX refs_by_message ON refs (message_id);
 "#,
+    r#"
+-- Photos the cards only link to (Google's) are downloaded now: the cached
+-- cards are read again to get them.
+UPDATE address_book SET etag = NULL;
+DELETE FROM address_book_sync;
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
