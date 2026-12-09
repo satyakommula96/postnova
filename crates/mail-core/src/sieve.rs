@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Server-side filters: the Sieve script (RFC 5228) Postnova keeps on the
-//! mail server, and a small ManageSieve client (RFC 5804) to put it there
-//! for IMAP accounts. JMAP accounts use JMAP Sieve (see `jmap.rs`).
+//! mail server, and a small ManageSieve client (RFC 5804) to put it there.
 //!
 //! The script is Postnova's own, named [`SCRIPT_NAME`]. It is made active
 //! only when no other script is: one the user wrote elsewhere is never

@@ -48,7 +48,7 @@ Google's consent screen.
 
 ## Other servers
 
-For servers with their own OAuth (e.g. Stalwart), pick *Sign in with → Browser*
+For any other server with OAuth sign-in, pick *Sign in with → Browser*
 in the account form and fill in the authorization URL, token URL, client ID
 and scopes under *Server settings*.
 

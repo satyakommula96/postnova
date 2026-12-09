@@ -456,9 +456,6 @@ impl MailService {
         account: &Account,
         blocked: &[String],
     ) -> Result<crate::sieve::Installed> {
-        if account.config.protocol != crate::config::Protocol::Imap {
-            return Err(Error::Message("filters over JMAP come later".into()));
-        }
         // The big providers offer no ManageSieve; no need to ask.
         if account.config.sieve.is_none()
             && crate::config::preset_for_email(&account.config.email)
@@ -602,7 +599,6 @@ impl MailService {
     ) -> Result<Account> {
         let current = self.db.lock().unwrap().account(id)?;
         config.auth = current.config.auth.clone();
-        config.protocol = current.config.protocol;
         config.sieve = current.config.sieve.clone();
         config.signature = current.config.signature.clone();
         // Not on the form: kept as they were.
@@ -700,9 +696,7 @@ impl MailService {
             }
         }
         let credential = self.credential(account).await?;
-        let mut connection = Connection::connect(&account.config, &credential).await?;
-        connection.attach(self.db.clone(), account.id);
-        Ok(connection)
+        Connection::connect(&account.config, &credential).await
     }
 
     /// The password, or a fresh OAuth access token (refreshed and saved
@@ -726,15 +720,11 @@ impl MailService {
     /// gets the provider's sign-in page URL.
     pub async fn add_oauth_account(
         &self,
-        mut config: AccountConfig,
+        config: AccountConfig,
         open_browser: impl FnOnce(&str) + Send,
     ) -> Result<Account> {
-        let mut provider = config.auth.provider().map_err(Error::Auth)?;
-        let tokens = crate::oauth::sign_in(&mut provider, &config.email, open_browser).await?;
-        // A client ID the server just gave is needed for refreshing.
-        if let crate::config::Auth::Custom(saved) = &mut config.auth {
-            saved.client_id = provider.client_id.clone();
-        }
+        let provider = config.auth.provider().map_err(Error::Auth)?;
+        let tokens = crate::oauth::sign_in(&provider, &config.email, open_browser).await?;
         self.save_oauth_account(config, tokens, &provider.name)
             .await
     }
@@ -749,8 +739,8 @@ impl MailService {
     ) -> Result<Account> {
         use crate::config::Auth;
         use crate::oauth::Builtin;
-        let mut provider = builtin.provider().map_err(Error::Auth)?;
-        let (tokens, identity) = crate::oauth::sign_in_as(&mut provider, "", open_browser).await?;
+        let provider = builtin.provider().map_err(Error::Auth)?;
+        let (tokens, identity) = crate::oauth::sign_in_as(&provider, "", open_browser).await?;
         let identity = identity.ok_or_else(|| {
             Error::Auth(format!(
                 "{} did not say which address signed in",
@@ -2186,22 +2176,7 @@ impl MailService {
             recipients = out.to.len() + out.cc.len() + out.bcc.len(),
             "sending message"
         );
-        let sent = self
-            .db
-            .lock()
-            .unwrap()
-            .folder_by_role(account.id, FolderRole::Sent)?;
-        if account.config.protocol == crate::config::Protocol::Jmap {
-            // One request sends it and files the copy in Sent.
-            let mut session = self.session(&account).await?;
-            let result = session
-                .send(&message, sent.as_ref().map(|f| f.path.as_str()))
-                .await;
-            self.release(account.id, session, &result);
-            result?;
-        } else {
-            smtp::send(&account.config, &credential, &message).await?;
-        }
+        smtp::send(&account.config, &credential, &message).await?;
         if let Some(original) = &out.in_reply_to {
             self.mark_answered(account.id, original).await;
         }
@@ -2211,13 +2186,15 @@ impl MailService {
             tracing::warn!("sent, but the draft was not removed: {e}");
         }
 
-        // Gmail files sent mail itself, and so does sending over JMAP;
-        // elsewhere the client must.
-        if account.config.smtp.host.ends_with("gmail.com")
-            || account.config.protocol == crate::config::Protocol::Jmap
-        {
+        // Gmail files sent mail itself; elsewhere the client must.
+        if account.config.smtp.host.ends_with("gmail.com") {
             return Ok(());
         }
+        let sent = self
+            .db
+            .lock()
+            .unwrap()
+            .folder_by_role(account.id, FolderRole::Sent)?;
         if let Some(sent) = sent {
             let result = async {
                 let mut session = self.session(&account).await?;

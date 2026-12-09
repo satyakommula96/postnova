@@ -28,7 +28,6 @@ async fn a_restart_stops_a_stuck_sync() {
         security: Security::None,
     };
     let config = AccountConfig {
-        protocol: Default::default(),
         carddav: None,
         caldav: None,
         sieve: None,

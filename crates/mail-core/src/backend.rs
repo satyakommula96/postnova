@@ -1,24 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A logged-in connection to an account's server, whatever protocol it
-//! speaks. [`MailService`](crate::MailService) pools these and asks them to
-//! fetch, flag, move and delete messages in terms of folders and message
-//! UIDs, so the same service code can drive IMAP today and JMAP later.
+//! A logged-in IMAP connection to an account's server.
+//! [`MailService`](crate::MailService) pools these and asks them to fetch,
+//! flag, move and delete messages in terms of folders and message UIDs.
 //!
-//! Syncing writes what it finds straight into the cache ([`Db`]).
-//!
-//! IMAP and JMAP. IMAP accounts send over SMTP, JMAP accounts through
-//! the connection.
+//! Syncing writes what it finds straight into the cache ([`Db`]). Mail is
+//! sent over SMTP, not through this connection.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::config::{AccountConfig, Protocol};
+use crate::config::AccountConfig;
 use crate::db::{Db, FolderState};
 use crate::error::{Error, Result};
 use crate::imap::{self, Session};
-use crate::jmap::Jmap;
-use crate::models::{AccountId, Folder, FolderRole};
+use crate::models::{Folder, FolderRole};
 
 /// A message flag the app sets on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,14 +35,6 @@ impl Flag {
             Self::Answered => "\\Answered",
         }
     }
-
-    fn jmap(self) -> &'static str {
-        match self {
-            Self::Seen => "$seen",
-            Self::Flagged => "$flagged",
-            Self::Answered => "$answered",
-        }
-    }
 }
 
 pub use crate::imap::Credential;
@@ -61,20 +49,14 @@ pub enum Change {
 }
 
 /// A logged-in connection to one account's server.
-pub enum Connection {
-    Imap(Session),
-    Jmap(Jmap),
-}
+pub struct Connection(Session);
 
 impl Connection {
     /// Logs in.
     pub async fn connect(config: &AccountConfig, credential: &Credential) -> Result<Self> {
-        Ok(match config.protocol {
-            Protocol::Imap => {
-                Self::Imap(imap::connect(&config.imap, &config.username, credential).await?)
-            }
-            Protocol::Jmap => Self::Jmap(Jmap::connect(config, credential).await?),
-        })
+        Ok(Self(
+            imap::connect(&config.imap, &config.username, credential).await?,
+        ))
     }
 
     /// Logs in with a chosen silence limit: how long the server may say
@@ -85,48 +67,24 @@ impl Connection {
         credential: &Credential,
         silence: Option<Duration>,
     ) -> Result<Self> {
-        Ok(match config.protocol {
-            Protocol::Imap => Self::Imap(
-                imap::connect_with(&config.imap, &config.username, credential, silence).await?,
-            ),
-            // Requests have their own time limits.
-            Protocol::Jmap => Self::Jmap(Jmap::connect(config, credential).await?),
-        })
-    }
-
-    /// Gives the connection the cache it syncs into, to look up the
-    /// server's ids of cached messages (JMAP).
-    pub fn attach(&mut self, db: Arc<Mutex<Db>>, account: AccountId) {
-        if let Self::Jmap(jmap) = self {
-            jmap.attach(db, account);
-        }
+        Ok(Self(
+            imap::connect_with(&config.imap, &config.username, credential, silence).await?,
+        ))
     }
 
     /// Checks the connection still answers.
     pub async fn noop(&mut self) -> Result<()> {
-        match self {
-            Self::Imap(session) => Ok(session.noop().await?),
-            // Each request is its own; nothing stays open to check.
-            Self::Jmap(_) => Ok(()),
-        }
+        Ok(self.0.noop().await?)
     }
 
     /// Ends the session politely; errors do not matter any more.
     pub async fn logout(mut self) {
-        match &mut self {
-            Self::Imap(session) => {
-                let _ = session.logout().await;
-            }
-            Self::Jmap(_) => {}
-        }
+        let _ = self.0.logout().await;
     }
 
     /// One whole message (RFC 5322 bytes).
     pub async fn fetch_raw(&mut self, folder: &str, uid: u32) -> Result<Vec<u8>> {
-        match self {
-            Self::Imap(session) => imap::fetch_raw(session, folder, uid).await,
-            Self::Jmap(jmap) => jmap.fetch_raw(folder, uid).await,
-        }
+        imap::fetch_raw(&mut self.0, folder, uid).await
     }
 
     /// Several whole messages in one request, by UID. Very large messages
@@ -136,10 +94,7 @@ impl Connection {
         folder: &str,
         uids: &[u32],
     ) -> Result<Vec<(u32, Vec<u8>)>> {
-        match self {
-            Self::Imap(session) => imap::fetch_raw_many(session, folder, uids).await,
-            Self::Jmap(jmap) => jmap.fetch_raw_many(folder, uids).await,
-        }
+        imap::fetch_raw_many(&mut self.0, folder, uids).await
     }
 
     /// Sets or clears a flag on messages of one folder.
@@ -150,56 +105,35 @@ impl Connection {
         flag: Flag,
         on: bool,
     ) -> Result<()> {
-        match self {
-            Self::Imap(session) => imap::store_flags(session, folder, uids, flag.imap(), on).await,
-            Self::Jmap(jmap) => jmap.set_keyword(folder, uids, flag.jmap(), on).await,
-        }
+        imap::store_flags(&mut self.0, folder, uids, flag.imap(), on).await
     }
 
     /// Moves messages from one folder to another.
     pub async fn move_messages(&mut self, from: &str, uids: &[u32], to: &str) -> Result<()> {
-        match self {
-            Self::Imap(session) => imap::move_uids(session, from, uids, to).await,
-            Self::Jmap(jmap) => jmap.move_messages(from, uids, to).await,
-        }
+        imap::move_uids(&mut self.0, from, uids, to).await
     }
 
     /// Deletes messages for good.
     pub async fn delete_messages(&mut self, folder: &str, uids: &[u32]) -> Result<()> {
-        match self {
-            Self::Imap(session) => imap::delete_uids(session, folder, uids).await,
-            Self::Jmap(jmap) => jmap.delete_messages(folder, uids).await,
-        }
+        imap::delete_uids(&mut self.0, folder, uids).await
     }
 
     /// The account's folders: path, display name and role.
     pub async fn list_folders(&mut self) -> Result<Vec<(String, String, Option<FolderRole>)>> {
-        match self {
-            Self::Imap(session) => imap::list_folders(session).await,
-            Self::Jmap(jmap) => jmap.list_folders().await,
-        }
+        imap::list_folders(&mut self.0).await
     }
 
     pub async fn create_folder(&mut self, path: &str) -> Result<()> {
-        match self {
-            Self::Imap(session) => imap::create_folder(session, path).await,
-            Self::Jmap(jmap) => jmap.create_folder(path).await,
-        }
+        imap::create_folder(&mut self.0, path).await
     }
 
     pub async fn delete_folder(&mut self, path: &str) -> Result<()> {
-        match self {
-            Self::Imap(session) => imap::delete_folder(session, path).await,
-            Self::Jmap(jmap) => jmap.delete_folder(path).await,
-        }
+        imap::delete_folder(&mut self.0, path).await
     }
 
     /// Saves a message into a folder, marked read (e.g. a copy in Sent).
     pub async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<()> {
-        match self {
-            Self::Imap(session) => imap::append(session, folder, raw).await,
-            Self::Jmap(jmap) => jmap.import(folder, raw, &["$seen"]).await,
-        }
+        imap::append(&mut self.0, folder, raw).await
     }
 
     // ---- sync ------------------------------------------------------------
@@ -207,10 +141,7 @@ impl Connection {
     /// Whether the server can say which flags changed since a point
     /// (IMAP CONDSTORE), which makes checking a folder cheap.
     pub async fn tracks_changes(&mut self) -> Result<bool> {
-        match self {
-            Self::Imap(session) => imap::has_capability(session, "CONDSTORE").await,
-            Self::Jmap(_) => Ok(false),
-        }
+        imap::has_capability(&mut self.0, "CONDSTORE").await
     }
 
     /// The folder's state on the server (next UID, message count, and the
@@ -220,10 +151,7 @@ impl Connection {
         folder: &Folder,
         tracks_changes: bool,
     ) -> Result<FolderState> {
-        match self {
-            Self::Imap(session) => imap::status(session, &folder.path, tracks_changes).await,
-            Self::Jmap(jmap) => jmap.folder_state(folder).await,
-        }
+        imap::status(&mut self.0, &folder.path, tracks_changes).await
     }
 
     /// Brings the cache's copy of the folder up to date: new messages'
@@ -235,10 +163,7 @@ impl Connection {
         folder: &Folder,
         recent_flags: bool,
     ) -> Result<usize> {
-        match self {
-            Self::Imap(session) => imap::sync_folder(session, db, folder, recent_flags).await,
-            Self::Jmap(jmap) => jmap.sync_folder(db, folder, recent_flags).await,
-        }
+        imap::sync_folder(&mut self.0, db, folder, recent_flags).await
     }
 
     /// Applies the flag changes made since the change marker `since`.
@@ -249,11 +174,7 @@ impl Connection {
         folder: &Folder,
         since: u64,
     ) -> Result<usize> {
-        match self {
-            Self::Imap(session) => imap::sync_flags_since(session, db, folder, since).await,
-            // Never asked: JMAP does not offer `tracks_changes`.
-            Self::Jmap(jmap) => jmap.sync_folder(db, folder, false).await.map(|_| 0),
-        }
+        imap::sync_flags_since(&mut self.0, db, folder, since).await
     }
 
     /// Downloads up to `batch` more of the folder's older headers. Returns
@@ -264,10 +185,7 @@ impl Connection {
         folder: &Folder,
         batch: u32,
     ) -> Result<(usize, u32, u32)> {
-        match self {
-            Self::Imap(session) => imap::backfill(session, db, folder, batch).await,
-            Self::Jmap(jmap) => jmap.download_older(db, folder, batch).await,
-        }
+        imap::backfill(&mut self.0, db, folder, batch).await
     }
 
     /// Finds messages on the server matching a search (with the app's
@@ -280,56 +198,20 @@ impl Connection {
         query: &str,
         limit: usize,
     ) -> Result<usize> {
-        match self {
-            Self::Imap(session) => imap::search_and_cache(session, db, folder, query, limit).await,
-            Self::Jmap(jmap) => jmap.search(db, folder, query, limit).await,
-        }
+        imap::search_and_cache(&mut self.0, db, folder, query, limit).await
     }
 
     // ---- drafts ----------------------------------------------------------
 
     /// Saves a draft into the Drafts folder.
     pub async fn save_draft(&mut self, drafts: &str, raw: &[u8]) -> Result<()> {
-        match self {
-            Self::Imap(session) => {
-                imap::append_flagged(session, drafts, "(\\Draft \\Seen)", raw).await
-            }
-            Self::Jmap(jmap) => jmap.import(drafts, raw, &["$draft", "$seen"]).await,
-        }
+        imap::append_flagged(&mut self.0, drafts, "(\\Draft \\Seen)", raw).await
     }
 
     /// Deletes the messages of a folder with this Message-ID (without angle
     /// brackets): an earlier save of the same draft. Returns how many.
     pub async fn delete_by_message_id(&mut self, folder: &str, message_id: &str) -> Result<usize> {
-        match self {
-            Self::Imap(session) => imap::delete_by_message_id(session, folder, message_id).await,
-            Self::Jmap(jmap) => jmap.delete_by_message_id(folder, message_id).await,
-        }
-    }
-
-    // ---- sending ---------------------------------------------------------
-
-    /// Whether messages are sent through this connection (JMAP) rather
-    /// than over SMTP.
-    pub fn sends(&self) -> bool {
-        matches!(self, Self::Jmap(_))
-    }
-
-    /// Sends a message and files a copy in `sent` (the Sent folder's
-    /// path). Only where [`Self::sends`].
-    pub async fn send(&mut self, message: &lettre::Message, sent: Option<&str>) -> Result<()> {
-        match self {
-            Self::Imap(_) => Err(Error::Message("IMAP does not send mail".into())),
-            Self::Jmap(jmap) => {
-                let envelope = message.envelope();
-                let from = envelope
-                    .from()
-                    .map(ToString::to_string)
-                    .ok_or_else(|| Error::Message("the message has no sender".into()))?;
-                let to: Vec<String> = envelope.to().iter().map(ToString::to_string).collect();
-                jmap.send(&message.formatted(), &from, &to, sent).await
-            }
-        }
+        imap::delete_by_message_id(&mut self.0, folder, message_id).await
     }
 
     // ---- push ------------------------------------------------------------
@@ -337,22 +219,13 @@ impl Connection {
     /// Whether the server tells about changes as they happen (IMAP IDLE);
     /// without it the caller polls.
     pub async fn supports_push(&mut self) -> Result<bool> {
-        match self {
-            Self::Imap(session) => imap::has_capability(session, "IDLE").await,
-            Self::Jmap(jmap) => Ok(jmap.supports_push()),
-        }
+        imap::has_capability(&mut self.0, "IDLE").await
     }
 
     /// Chooses the folder [`Self::wait_for_change`] watches.
     pub async fn watch(&mut self, folder: &str) -> Result<()> {
-        match self {
-            Self::Imap(session) => {
-                session.select(folder).await?;
-                Ok(())
-            }
-            // The event stream covers the whole account.
-            Self::Jmap(_) => Ok(()),
-        }
+        self.0.select(folder).await?;
+        Ok(())
     }
 
     /// Waits until the watched folder changes or `refresh` passes. Each
@@ -364,35 +237,23 @@ impl Connection {
         command_timeout: Duration,
     ) -> Result<(Self, Change)> {
         use async_imap::extensions::idle::IdleResponse;
-        match self {
-            Self::Imap(session) => {
-                let mut idle = session.idle();
-                timed(command_timeout, idle.init()).await?;
-                let response = {
-                    let (wait, _stop) = idle.wait_with_timeout(refresh);
-                    wait.await?
-                };
-                let mut session = timed(command_timeout, idle.done()).await?;
-                imap::drain(&mut session);
-                let change = match response {
-                    IdleResponse::NewData(_) => Change::Changed,
-                    IdleResponse::Timeout => Change::Quiet,
-                    // The stream ended: the server closed the connection.
-                    IdleResponse::ManualInterrupt => {
-                        return Err(Error::Io(std::io::ErrorKind::ConnectionAborted.into()));
-                    }
-                };
-                Ok((Self::Imap(session), change))
+        let mut idle = self.0.idle();
+        timed(command_timeout, idle.init()).await?;
+        let response = {
+            let (wait, _stop) = idle.wait_with_timeout(refresh);
+            wait.await?
+        };
+        let mut session = timed(command_timeout, idle.done()).await?;
+        imap::drain(&mut session);
+        let change = match response {
+            IdleResponse::NewData(_) => Change::Changed,
+            IdleResponse::Timeout => Change::Quiet,
+            // The stream ended: the server closed the connection.
+            IdleResponse::ManualInterrupt => {
+                return Err(Error::Io(std::io::ErrorKind::ConnectionAborted.into()));
             }
-            Self::Jmap(jmap) => {
-                let change = if jmap.wait_for_change(refresh, command_timeout).await? {
-                    Change::Changed
-                } else {
-                    Change::Quiet
-                };
-                Ok((Self::Jmap(jmap), change))
-            }
-        }
+        };
+        Ok((Self(session), change))
     }
 }
 

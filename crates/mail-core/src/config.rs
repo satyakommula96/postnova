@@ -21,19 +21,6 @@ pub struct ServerConfig {
     pub security: Security,
 }
 
-/// How the app talks to the account's server.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Protocol {
-    /// IMAP to read, SMTP to send: every account so far.
-    #[default]
-    Imap,
-    /// JMAP (RFC 8620/8621) for everything, sending included, at
-    /// `/.well-known/jmap` on the incoming server (`imap`); `smtp` is not
-    /// used.
-    Jmap,
-}
-
 /// How the account signs in to its servers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Auth {
@@ -82,9 +69,6 @@ pub struct AccountConfig {
     /// display name is used when empty.
     #[serde(default)]
     pub label: String,
-    /// Accounts saved before this existed are IMAP accounts.
-    #[serde(default)]
-    pub protocol: Protocol,
     /// Where to look for address books (CardDAV); by default
     /// `/.well-known/carddav` on the account's server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,7 +247,6 @@ impl Preset {
             security,
         };
         AccountConfig {
-            protocol: Default::default(),
             carddav: None,
             caldav: None,
             sieve: None,
@@ -283,7 +266,6 @@ impl Preset {
 pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
     AccountConfig {
-        protocol: Default::default(),
         carddav: None,
         caldav: None,
         sieve: None,
@@ -311,13 +293,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accounts_saved_before_protocols_are_imap() {
-        let mut saved = serde_json::to_value(guess_config("Ada", "ada@example.org")).unwrap();
-        saved.as_object_mut().unwrap().remove("protocol");
+    fn accounts_saved_with_a_protocol_still_load() {
+        // Accounts saved while Postnova also spoke JMAP carry a "protocol"
+        // field; it is ignored now that every account uses IMAP and SMTP.
+        let fresh = guess_config("Ada", "ada@example.org");
+        let mut saved = serde_json::to_value(&fresh).unwrap();
+        saved["protocol"] = "imap".into();
         let config: AccountConfig = serde_json::from_value(saved).unwrap();
-        assert_eq!(config.protocol, Protocol::Imap);
-        let jmap = serde_json::to_value(Protocol::Jmap).unwrap();
-        assert_eq!(jmap, "jmap");
+        assert_eq!(config, fresh);
     }
 
     #[test]

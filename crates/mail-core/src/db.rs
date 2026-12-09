@@ -235,8 +235,6 @@ pub struct NewMessage {
     pub has_attachments: bool,
     /// Gmail labels (user labels only).
     pub labels: Vec<String>,
-    /// The server's id for it on JMAP accounts.
-    pub remote_id: Option<String>,
 }
 
 /// A message's IMAP flags as the cache keeps them.
@@ -793,8 +791,8 @@ impl Db {
             tx.execute(
                 "INSERT INTO messages
                    (folder_id, uid, message_id, subject, from_addr, to_addr, cc_addr, date, unread, flagged, thread_key,
-                    answered, has_attachments, labels, remote_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    answered, has_attachments, labels)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     folder_id,
                     m.uid,
@@ -810,7 +808,6 @@ impl Db {
                     m.answered,
                     m.has_attachments,
                     to_json(&m.labels),
-                    m.remote_id,
                 ],
             )?;
             let row = tx.last_insert_rowid();
@@ -876,25 +873,6 @@ impl Db {
         }
         tx.commit()?;
         Ok(())
-    }
-
-    /// The smallest cached UID.
-    pub fn min_uid(&self, folder_id: FolderId) -> Result<Option<u32>> {
-        Ok(self.conn.query_row(
-            "SELECT MIN(uid) FROM messages WHERE folder_id = ?1",
-            [folder_id],
-            |r| r.get(0),
-        )?)
-    }
-
-    /// Server ids of the cached messages (JMAP accounts), by UID.
-    pub fn remote_ids(&self, folder_id: FolderId) -> Result<Vec<(u32, String)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT uid, remote_id FROM messages WHERE folder_id = ?1 AND remote_id IS NOT NULL",
-        )?;
-        Ok(stmt
-            .query_map([folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Drops cached messages whose UIDs are not in `keep`.
@@ -1667,7 +1645,6 @@ mod tests {
             answered: false,
             has_attachments: false,
             labels: vec![],
-            remote_id: None,
         }
     }
 

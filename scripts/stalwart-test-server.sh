@@ -9,8 +9,8 @@
 #
 # For tests only: logins without TLS and weak passwords are allowed.
 # Environment: NAME (container, default pn-stalwart), IMAGE, IMAP_PORT (3143),
-# SMTP_PORT (3025), HTTP_PORT (18080, JMAP and administration), SIEVE_PORT
-# (34190, ManageSieve).
+# SMTP_PORT (3025), HTTP_PORT (18080, address books, calendars and
+# administration), SIEVE_PORT (34190, ManageSieve).
 set -euo pipefail
 
 name=${NAME:-pn-stalwart}
@@ -20,7 +20,7 @@ smtp_port=${SMTP_PORT:-3025}
 http_port=${HTTP_PORT:-18080}
 sieve_port=${SIEVE_PORT:-34190}
 admin=admin:test-admin-password
-users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking oauth sieve)
+users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking sieve)
 
 # Settings live in Stalwart's data store; the config file only names it.
 etc=$(mktemp -d)
@@ -45,7 +45,8 @@ wait_ready() {
   exit 1
 }
 
-# Posts JMAP method calls as the administrator; fails on any error.
+# Posts method calls to Stalwart's administration API (which is JMAP) as the
+# administrator; fails on any error.
 jmap() {
   local response
   response=$(curl -sf -u "$admin" -H 'Content-Type: application/json' \
@@ -81,7 +82,7 @@ jmap "[
 ]" >/dev/null
 
 # The tests send hundreds of messages from one address within seconds, and
-# make thousands of JMAP requests; the default rate limits would refuse them.
+# make many HTTP requests; the default rate limits would refuse them.
 jmap "[[\"x:Http/set\", {\"accountId\":\"$account\", \"update\":{\"singleton\":
   {\"rateLimitAuthenticated\":null, \"rateLimitAnonymous\":null}}}, \"0\"]]" >/dev/null
 
@@ -111,4 +112,4 @@ for _ in $(seq 30); do
     (exec 3<>"/dev/tcp/127.0.0.1/$smtp_port") 2>/dev/null && break
   sleep 1
 done
-echo "Stalwart is ready: IMAP on $imap_port, SMTP submission on $smtp_port, ManageSieve on $sieve_port, JMAP on http://127.0.0.1:$http_port"
+echo "Stalwart is ready: IMAP on $imap_port, SMTP submission on $smtp_port, ManageSieve on $sieve_port, address books and calendars on http://127.0.0.1:$http_port"

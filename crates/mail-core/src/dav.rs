@@ -346,18 +346,10 @@ fn http_error(e: reqwest::Error) -> Error {
     }
 }
 
-/// The web origin of the account's server: the JMAP server itself, or the
-/// incoming server's host over HTTPS.
+/// The web origin of the account's server: the incoming server's host over
+/// HTTPS.
 pub fn origin(config: &crate::config::AccountConfig) -> String {
-    use crate::config::{Protocol, Security};
-    let server = &config.imap;
-    match (config.protocol, server.security) {
-        (Protocol::Jmap, Security::None) => format!("http://{}:{}", server.host, server.port),
-        (Protocol::Jmap, _) if server.port != 443 => {
-            format!("https://{}:{}", server.host, server.port)
-        }
-        _ => format!("https://{}", server.host),
-    }
+    format!("https://{}", config.imap.host)
 }
 
 /// Where discovery starts: the account's own setting, or
