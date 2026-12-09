@@ -2095,6 +2095,88 @@ impl MailService {
         Ok(Some((dav, calendars)))
     }
 
+    /// Adds, changes or deletes an event in one of the account's
+    /// calendars. A change is refused (412) when the event changed on the
+    /// server since it was read.
+    pub async fn change_event(&self, account: AccountId, change: EventChange) -> Result<()> {
+        use crate::calendar::edit;
+        let account = self.db.lock().unwrap().account(account)?;
+        let config = &account.config;
+        let credential = self.credential(&account).await?;
+        let dav = crate::dav::Dav::new(&config.username, &credential)?;
+        let now = chrono::Utc::now();
+        let url = |calendar: &str| {
+            url::Url::parse(calendar).map_err(|e| Error::Web(format!("calendar address: {e}")))
+        };
+        let found = |calendar: url::Url, uid: String| {
+            let (dav, account) = (&dav, &account);
+            async move {
+                crate::caldav::find_event(dav, &[calendar], &uid)
+                    .await
+                    .map_err(|e| dav_denied(account, e))?
+                    .ok_or(Error::NotFound("event"))
+            }
+        };
+        let put = |stored: crate::caldav::Stored, ics: String| {
+            let dav = &dav;
+            async move {
+                let mut headers: Vec<(&str, &str)> = Vec::new();
+                if let Some(etag) = stored.etag.as_deref() {
+                    headers.push(("If-Match", etag));
+                }
+                let body = Some(("text/calendar; charset=utf-8", ics));
+                let (_, status, _) = dav.request_with("PUT", &stored.url, &headers, body).await?;
+                if status.is_success() {
+                    Ok(())
+                } else {
+                    Err(Error::Dav(status.as_u16()))
+                }
+            }
+        };
+        match change {
+            EventChange::Create { calendar, draft } => {
+                let uid = edit::new_uid();
+                let ics = edit::new_event(&uid, &draft, now);
+                crate::caldav::put_event(&dav, &[url(&calendar)?], &uid, ics)
+                    .await
+                    .map_err(|e| dav_denied(&account, e))?;
+            }
+            EventChange::Edit {
+                calendar,
+                uid,
+                occurrence,
+                shown,
+                scope,
+                draft,
+            } => {
+                let stored = found(url(&calendar)?, uid.clone()).await?;
+                let ics = edit::edit(&stored.data, &uid, occurrence, &shown, scope, &draft, now)
+                    .ok_or(Error::NotFound("event"))?;
+                put(stored, ics).await?;
+            }
+            EventChange::Delete {
+                calendar,
+                uid,
+                occurrence,
+                scope,
+            } => {
+                let stored = found(url(&calendar)?, uid.clone()).await?;
+                match (occurrence, scope) {
+                    (Some(at), edit::Scope::One) => {
+                        match edit::remove_occurrence(&stored.data, &uid, at, now) {
+                            Some(ics) => put(stored, ics).await?,
+                            // Only this occurrence is in the calendar.
+                            None => crate::caldav::delete(&dav, &stored).await?,
+                        }
+                    }
+                    _ => crate::caldav::delete(&dav, &stored).await?,
+                }
+            }
+        }
+        tracing::info!(account = account.id, "event saved");
+        Ok(())
+    }
+
     /// Every account's calendars, and their events between `from` and `to`
     /// (earliest first), for the calendar view. Accounts whose calendars
     /// cannot be reached are left out; `Err` only when none could be read.
@@ -2148,6 +2230,7 @@ impl MailService {
                         id: c.url.to_string(),
                         name: c.name,
                         color: c.color,
+                        writable: c.writable,
                     }));
                     items.extend(events);
                 }
@@ -2402,6 +2485,32 @@ async fn within<T, E: Into<Error>>(
 /// A sign-in that does not cover contacts or calendar (the boxes were left
 /// unticked on the consent screen, or the token predates them) is refused;
 /// say what to do about it rather than give a bare status code.
+/// A change to a calendar, for [`MailService::change_event`]. Calendars
+/// are given by their URL, as in [`crate::caldav::AgendaItem::calendar`].
+#[derive(Debug, Clone)]
+pub enum EventChange {
+    Create {
+        calendar: String,
+        draft: crate::calendar::edit::Draft,
+    },
+    Edit {
+        calendar: String,
+        uid: String,
+        /// Which occurrence of a recurring event was edited.
+        occurrence: Option<chrono::DateTime<chrono::Utc>>,
+        /// The start it was shown with.
+        shown: crate::calendar::When,
+        scope: crate::calendar::edit::Scope,
+        draft: crate::calendar::edit::Draft,
+    },
+    Delete {
+        calendar: String,
+        uid: String,
+        occurrence: Option<chrono::DateTime<chrono::Utc>>,
+        scope: crate::calendar::edit::Scope,
+    },
+}
+
 fn dav_denied(account: &Account, e: Error) -> Error {
     match e {
         Error::Dav(403) if account.config.auth.is_oauth() => {

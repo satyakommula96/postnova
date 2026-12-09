@@ -159,8 +159,6 @@ struct Outgoing {
     sending: bool,
 }
 
-#[allow(unused_imports)]
-pub(crate) use calendar::CalView;
 pub use calendar::{CalMsg, Section};
 pub use flags::Flags;
 use flags::*;
@@ -173,6 +171,7 @@ mod accounts;
 mod application;
 mod calendar;
 mod compose;
+mod event_form;
 mod flags;
 mod keys;
 mod layout;
@@ -279,6 +278,8 @@ pub enum Drawer {
     Contacts,
     /// The calendar's chosen event.
     Event,
+    /// Adding or changing an event.
+    EventEdit,
 }
 
 /// When a snoozed conversation comes back.

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::Address;
 
+pub mod edit;
+
 /// What the invitation asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Method {

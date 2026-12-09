@@ -14,6 +14,7 @@ use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
 use mail_core::caldav::{AccountCalendar, AgendaItem};
 use mail_core::calendar::PartStat;
+use mail_core::calendar::edit::Scope;
 
 use super::{App, Drawer, Message};
 use crate::fl;
@@ -32,6 +33,7 @@ pub enum CalView {
     #[default]
     Month,
     Week,
+    Day,
 }
 
 /// A month, as the key its events are kept under.
@@ -51,6 +53,12 @@ pub struct CalendarState {
     calendars: Vec<AccountCalendar>,
     /// The event shown in the side panel.
     pub selected: Option<AgendaItem>,
+    /// The event being added or changed.
+    pub form: Option<super::event_form::EventForm>,
+    /// Asking whether to delete the selected event.
+    pub confirm_delete: bool,
+    pub deleting: bool,
+    pub delete_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +80,17 @@ pub enum CalMsg {
     Toggle(String),
     Open(Box<AgendaItem>),
     Refresh,
+    /// A new event: on this day (or the one on show), at this hour (or
+    /// the next).
+    New(Option<NaiveDate>, Option<u32>),
+    Edit(Box<AgendaItem>),
+    Form(super::event_form::FormMsg),
+    Save(Scope),
+    CloseForm,
+    Saved(Result<(), String>),
+    /// Asks (or stops asking) whether to delete the selected event.
+    AskDelete(bool),
+    Delete(Scope),
 }
 
 /// Height of an hour in the week view.
@@ -132,6 +151,7 @@ impl App {
                 let next = match self.calendar.view {
                     CalView::Month => add_months(first_of_month(anchor), n),
                     CalView::Week => anchor + Duration::weeks(n.into()),
+                    CalView::Day => anchor + Duration::days(n.into()),
                 };
                 self.calendar.anchor = Some(next);
             }
@@ -164,7 +184,27 @@ impl App {
                 self.settings.save();
                 return Task::none();
             }
+            CalMsg::New(day, hour) => return self.new_event(day, hour),
+            CalMsg::Edit(item) => return self.edit_event(*item),
+            CalMsg::Form(msg) => return self.on_event_form(msg),
+            CalMsg::Save(scope) => return self.save_event(scope),
+            CalMsg::CloseForm => {
+                self.calendar.form = None;
+                // Back to the event it came from, if any.
+                self.drawer = self.calendar.selected.as_ref().map(|_| Drawer::Event);
+                self.core.set_show_context(self.drawer.is_some());
+                return Task::none();
+            }
+            CalMsg::Saved(result) => return self.on_event_saved(result),
+            CalMsg::AskDelete(on) => {
+                self.calendar.confirm_delete = on;
+                self.calendar.delete_error = None;
+                return Task::none();
+            }
+            CalMsg::Delete(scope) => return self.delete_event(scope),
             CalMsg::Open(item) => {
+                self.calendar.confirm_delete = false;
+                self.calendar.delete_error = None;
                 self.calendar.selected = Some(*item);
                 self.form = None;
                 self.settings_open = false;
@@ -183,11 +223,12 @@ impl App {
 
     /// Scrolls the week's hours to the morning (or its first event).
     fn scroll_week(&self) -> Task<Message> {
-        if self.calendar.view != CalView::Week {
-            return Task::none();
-        }
         let anchor = self.anchor();
-        let days = week_of(anchor, self.week_start());
+        let days = match self.calendar.view {
+            CalView::Month => return Task::none(),
+            CalView::Week => week_of(anchor, self.week_start()),
+            CalView::Day => vec![anchor],
+        };
         let items = match self.calendar.months.get(&(anchor.year(), anchor.month())) {
             Some(Ok(items)) => items.as_slice(),
             _ => &[],
@@ -238,6 +279,34 @@ impl App {
         })
     }
 
+    pub(super) fn calendar_info(&self, id: &str) -> Option<&AccountCalendar> {
+        self.calendar.calendars.iter().find(|c| c.id == id)
+    }
+
+    /// The calendars new events can go in, shown ones first.
+    pub(super) fn writable_calendars(&self) -> Vec<&AccountCalendar> {
+        let hidden = |c: &&AccountCalendar| self.settings.hidden_calendars.contains(&c.id);
+        let mut found: Vec<&AccountCalendar> = self
+            .calendar
+            .calendars
+            .iter()
+            .filter(|c| c.writable)
+            .collect();
+        found.sort_by_key(|c| hidden(c));
+        found
+    }
+
+    /// A calendar's name, with its account's address when there are
+    /// several accounts.
+    pub(super) fn calendar_label(&self, calendar: &AccountCalendar) -> String {
+        match self.accounts.iter().find(|a| a.id == calendar.account) {
+            Some(account) if self.accounts.len() > 1 => {
+                format!("{} · {}", calendar.name, account.config.email)
+            }
+            _ => calendar.name.clone(),
+        }
+    }
+
     fn calendar_color(&self, id: &str) -> Color {
         let found = self.calendar.calendars.iter().position(|c| c.id == id);
         let [r, g, b] = found
@@ -251,7 +320,8 @@ impl App {
     pub(super) fn calendar_page(&self) -> Element<'_, Message> {
         let main = super::pane(self.calendar_main()).width(Length::Fill);
         let mut row = widget::row::with_capacity(2).spacing(super::SPLITTER);
-        if !self.core.is_condensed() {
+        // With an event open beside it, the calendar keeps the room.
+        if !self.core.is_condensed() && self.drawer.is_none() {
             row = row.push(
                 super::pane(self.calendar_sidebar())
                     .width(Length::Fixed(self.settings.sidebar_width)),
@@ -274,6 +344,7 @@ impl App {
                     format!("{} – {}", first.format("%b %-d"), last.format("%b %-d, %Y"))
                 }
             }
+            CalView::Day => anchor.format("%A, %B %-d, %Y").to_string(),
         };
         let view_button = |label: String, view: CalView| {
             if self.calendar.view == view {
@@ -286,9 +357,15 @@ impl App {
             .calendar
             .loading
             .contains(&(anchor.year(), anchor.month()));
-        let toolbar = widget::row::with_capacity(9)
+        let can_add = !self.writable_calendars().is_empty();
+        let toolbar = widget::row::with_capacity(11)
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center)
+            .push(
+                widget::button::suggested(fl!("event-new"))
+                    .leading_icon(icon::from_name("list-add-symbolic"))
+                    .on_press_maybe(can_add.then_some(Message::Calendar(CalMsg::New(None, None)))),
+            )
             .push(
                 widget::button::standard(fl!("calendar-today"))
                     .on_press(Message::Calendar(CalMsg::Today)),
@@ -303,16 +380,22 @@ impl App {
                     .tooltip(fl!("calendar-next"))
                     .on_press(Message::Calendar(CalMsg::Step(1))),
             )
-            .push(widget::text::title4(title))
-            .push(widget::space::horizontal())
-            .push_maybe(loading.then(|| widget::text::caption(fl!("agenda-loading"))))
-            .push(view_button(fl!("calendar-month"), CalView::Month))
-            .push(view_button(fl!("calendar-week"), CalView::Week))
+            // The views before the title: an event open beside the
+            // calendar can cover its right side.
+            .push(
+                widget::row::with_capacity(3)
+                    .push(view_button(fl!("calendar-month"), CalView::Month))
+                    .push(view_button(fl!("calendar-week"), CalView::Week))
+                    .push(view_button(fl!("calendar-day"), CalView::Day)),
+            )
             .push(
                 widget::button::icon(icon::from_name("view-refresh-symbolic"))
                     .tooltip(fl!("agenda-refresh"))
                     .on_press_maybe((!loading).then_some(Message::Calendar(CalMsg::Refresh))),
-            );
+            )
+            .push(widget::text::title4(title).wrapping(cosmic::iced::widget::text::Wrapping::None))
+            .push(widget::space::horizontal())
+            .push_maybe(loading.then(|| widget::text::caption(fl!("agenda-loading"))));
         let body: Element<'_, Message> = match self.visible_items() {
             Some(Err(e)) => widget::container(widget::text::body(fl!(
                 "agenda-failed",
@@ -324,7 +407,8 @@ impl App {
                 let items = found.and_then(Result::ok).unwrap_or_default();
                 match self.calendar.view {
                     CalView::Month => self.month_view(&items),
-                    CalView::Week => self.week_view(&items),
+                    CalView::Week => self.time_view(&items, week_of(anchor, self.week_start())),
+                    CalView::Day => self.time_view(&items, vec![anchor]),
                 }
             }
         };
@@ -352,6 +436,7 @@ impl App {
         let anchor = self.anchor();
         let today = Local::now().date_naive();
         let days = month_grid(anchor, self.week_start());
+        let can_add = !self.writable_calendars().is_empty();
         let mut grid = widget::column::with_capacity(7)
             .spacing(1)
             .push(self.weekday_headings(&days));
@@ -386,29 +471,33 @@ impl App {
                     );
                 }
                 let other_month = day.month() != anchor.month();
-                row = row.push(
-                    widget::container(cell)
-                        .padding(spacing.space_xxxs)
-                        .width(Length::FillPortion(1))
-                        .height(Length::Fill)
-                        .class(cosmic::theme::Container::custom(move |theme| {
-                            let cosmic = theme.cosmic();
-                            let bg: Color = if other_month {
-                                Color::TRANSPARENT
-                            } else {
-                                cosmic.bg_component_color().into()
-                            };
-                            cosmic::iced::widget::container::Style {
-                                background: Some(bg.into()),
-                                border: cosmic::iced::Border {
-                                    radius: 4.0.into(),
-                                    width: 0.0,
-                                    color: Color::TRANSPARENT,
-                                },
-                                ..Default::default()
-                            }
-                        })),
-                );
+                let cell = widget::container(cell)
+                    .padding(spacing.space_xxxs)
+                    .width(Length::FillPortion(1))
+                    .height(Length::Fill)
+                    .class(cosmic::theme::Container::custom(move |theme| {
+                        let cosmic = theme.cosmic();
+                        let bg: Color = if other_month {
+                            Color::TRANSPARENT
+                        } else {
+                            cosmic.bg_component_color().into()
+                        };
+                        cosmic::iced::widget::container::Style {
+                            background: Some(bg.into()),
+                            border: cosmic::iced::Border {
+                                radius: 4.0.into(),
+                                width: 0.0,
+                                color: Color::TRANSPARENT,
+                            },
+                            ..Default::default()
+                        }
+                    }));
+                // A click on the day, beside its events, adds one.
+                let mut cell = widget::mouse_area(cell);
+                if can_add {
+                    cell = cell.on_press(Message::Calendar(CalMsg::New(Some(day), None)));
+                }
+                row = row.push(cell);
             }
             grid = grid.push(row.height(Length::FillPortion(1)));
         }
@@ -466,10 +555,15 @@ impl App {
             .into()
     }
 
-    fn week_view<'a>(&'a self, items: &[&'a AgendaItem]) -> Element<'a, Message> {
+    /// The week or the day: whole-day events above, and the hours.
+    fn time_view<'a>(
+        &'a self,
+        items: &[&'a AgendaItem],
+        days: Vec<NaiveDate>,
+    ) -> Element<'a, Message> {
         let spacing = cosmic::theme::spacing();
         let today = Local::now().date_naive();
-        let days = week_of(self.anchor(), self.week_start());
+        let can_add = !self.writable_calendars().is_empty();
         const GUTTER: f32 = 48.0;
 
         // Day names, then the whole-day events.
@@ -513,8 +607,8 @@ impl App {
         }
         let mut grid = widget::row::with_capacity(8).push(hours);
         for &day in &days {
-            let lines = (0..24).fold(widget::column::with_capacity(24), |column, _| {
-                column.push(
+            let lines = (0..24).fold(widget::column::with_capacity(24), |column, hour| {
+                let slot = widget::mouse_area(
                     widget::container(widget::space::vertical().height(Length::Fixed(HOUR - 1.0)))
                         .width(Length::Fill)
                         .class(cosmic::theme::Container::custom(|theme| {
@@ -527,7 +621,14 @@ impl App {
                                 ..Default::default()
                             }
                         })),
-                )
+                );
+                // A click in an empty hour adds an event there.
+                let slot = if can_add {
+                    slot.on_press(Message::Calendar(CalMsg::New(Some(day), Some(hour))))
+                } else {
+                    slot
+                };
+                column.push(slot)
             });
             let timed: Vec<&AgendaItem> = items.iter().copied().filter(|i| !i.all_day()).collect();
             let events = self.day_column(&timed, day);
@@ -875,6 +976,59 @@ impl App {
             column = column
                 .push(widget::divider::horizontal::default())
                 .push(widget::text::body(notes.trim().to_owned()));
+        }
+        if self.can_edit(item) {
+            column = column
+                .push(widget::divider::horizontal::default())
+                .push(self.event_actions(item));
+        }
+        widget::scrollable(column).into()
+    }
+
+    /// Edit and Delete, and asking before deleting (which occurrences,
+    /// for a recurring event).
+    fn event_actions<'a>(&'a self, item: &'a AgendaItem) -> Element<'a, Message> {
+        let spacing = cosmic::theme::spacing();
+        let busy = self.calendar.deleting;
+        let mut column = widget::column::with_capacity(3).spacing(spacing.space_xs);
+        if self.calendar.confirm_delete {
+            let delete = |label: String, scope: Scope| {
+                widget::button::destructive(label)
+                    .on_press_maybe((!busy).then_some(Message::Calendar(CalMsg::Delete(scope))))
+            };
+            let mut buttons = widget::row::with_capacity(3).spacing(spacing.space_xs);
+            if item.recurrence.is_some() {
+                buttons = buttons
+                    .push(delete(fl!("event-delete-one"), Scope::One))
+                    .push(delete(fl!("event-delete-all"), Scope::All));
+            } else {
+                buttons = buttons.push(delete(fl!("event-delete"), Scope::All));
+            }
+            buttons = buttons.push(
+                widget::button::standard(fl!("cancel"))
+                    .on_press(Message::Calendar(CalMsg::AskDelete(false))),
+            );
+            column = column
+                .push(widget::text::body(fl!("event-delete-ask")))
+                .push(buttons);
+        } else {
+            column = column.push(
+                widget::row::with_capacity(2)
+                    .spacing(spacing.space_xs)
+                    .push(
+                        widget::button::standard(fl!("event-edit"))
+                            .on_press(Message::Calendar(CalMsg::Edit(Box::new(item.clone())))),
+                    )
+                    .push(
+                        widget::button::standard(fl!("event-delete"))
+                            .leading_icon(icon::from_name("user-trash-symbolic"))
+                            .on_press(Message::Calendar(CalMsg::AskDelete(true))),
+                    ),
+            );
+        }
+        if let Some(error) = &self.calendar.delete_error {
+            column =
+                column.push(widget::text::body(error.clone()).class(cosmic::theme::Text::Accent));
         }
         column.into()
     }
