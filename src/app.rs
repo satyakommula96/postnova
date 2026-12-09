@@ -231,8 +231,8 @@ struct Ahead {
 /// Where the source and issues live.
 const REPOSITORY: &str = "https://github.com/satyakommula96/postnova";
 
-/// The header menu's entries (libcosmic's menu bar, as in the COSMIC app
-/// template).
+/// The settings menu's entries, under the gear at the foot of the bar
+/// of spaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Settings,

@@ -86,6 +86,8 @@ pub struct Folder {
     /// Last path segment, for display.
     pub name: String,
     pub role: Option<FolderRole>,
+    /// The count shown beside it: unread messages, or every draft in
+    /// Drafts (drafts are never unread).
     pub unread: u32,
     /// A colour picked by the user; kept on this computer only.
     #[serde(default)]

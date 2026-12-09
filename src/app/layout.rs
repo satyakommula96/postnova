@@ -304,15 +304,34 @@ impl App {
                 Message::OpenContacts,
             ));
         }
+        // Settings, with Quit: a small menu (as the header's menu was).
+        let gear = widget::button::icon(icon::from_name("preferences-system-symbolic"))
+            .icon_size(20)
+            .padding(spacing.space_xs)
+            .class(if self.settings_open {
+                cosmic::theme::Button::Suggested
+            } else {
+                cosmic::theme::Button::Icon
+            });
+        let settings = {
+            use cosmic::widget::menu;
+            menu::bar(vec![menu::Tree::with_children(
+                Element::from(gear),
+                menu::items(
+                    &HashMap::new(),
+                    vec![
+                        menu::Item::Button(fl!("settings"), None, MenuAction::Settings),
+                        menu::Item::Divider,
+                        menu::Item::Button(fl!("quit"), None, MenuAction::Quit),
+                    ],
+                ),
+            )])
+            .item_width(menu::ItemWidth::Uniform(200))
+        };
         widget::column::with_capacity(3)
             .push(top)
             .push(widget::space::vertical())
-            .push(space(
-                "preferences-system-symbolic",
-                fl!("settings"),
-                self.settings_open,
-                Message::OpenSettings,
-            ))
+            .push(settings)
             .padding([0, 0, spacing.space_s, spacing.space_xxs])
             .width(Length::Fixed(RAIL))
             .height(Length::Fill)
