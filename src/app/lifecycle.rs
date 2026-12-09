@@ -46,6 +46,9 @@ impl App {
             Event::ContactsChanged(_) => {
                 self.photos.clear();
                 self.photos_requested.clear();
+                if self.drawer == Some(Drawer::Contacts) {
+                    return Task::batch([self.load_photos(), self.load_contacts()]);
+                }
                 return self.load_photos();
             }
             Event::Backfill(_, folder, have, total) => {

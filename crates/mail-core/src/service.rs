@@ -229,7 +229,6 @@ impl MailService {
         Ok(added)
     }
 
-    /// Address suggestions for the composer.
     /// Brings the account's address books (CardDAV) into the cache.
     /// Returns how many cards changed.
     pub async fn sync_contacts(&self, id: AccountId) -> Result<usize> {
@@ -292,12 +291,18 @@ impl MailService {
         });
     }
 
+    /// Every card in the address books, by name.
+    pub fn book_contacts(&self) -> Result<Vec<crate::models::BookContact>> {
+        self.db.lock().unwrap().book_contacts()
+    }
+
     /// The photo on an address-book card for this address (image file
     /// bytes), if there is one.
     pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
         self.db.lock().unwrap().contact_photo(email)
     }
 
+    /// Address suggestions for the composer.
     pub fn contacts(&self, query: &str, limit: usize) -> Result<Vec<Address>> {
         self.db.lock().unwrap().contacts(query, limit)
     }

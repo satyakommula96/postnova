@@ -492,6 +492,10 @@ impl App {
                     mail_core::dav::account_start(&a.config, mail_core::dav::Service::CalDav)
                         .is_some()
                 }),
+                contacts: self.accounts.iter().any(|a| {
+                    mail_core::dav::account_start(&a.config, mail_core::dav::Service::CardDav)
+                        .is_some()
+                }),
             })
         };
 

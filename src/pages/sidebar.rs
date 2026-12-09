@@ -43,6 +43,8 @@ pub struct SidebarData<'a> {
     pub queued: usize,
     /// An account may have calendars: the agenda is offered.
     pub agenda: bool,
+    /// An account may have address books: the contacts are offered.
+    pub contacts: bool,
 }
 
 const COMBINED: [FolderRole; 6] = [
@@ -197,6 +199,19 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         .width(Length::Fill)
         .on_press(Message::OpenAgenda)
     });
+    let contacts = d.contacts.then(|| {
+        widget::button::custom(
+            widget::row::with_capacity(2)
+                .spacing(spacing.space_s)
+                .align_y(Alignment::Center)
+                .push(icon::from_name("x-office-address-book-symbolic").size(16))
+                .push(widget::text::body(fl!("contacts"))),
+        )
+        .class(row_class(false))
+        .padding([spacing.space_xxs, spacing.space_s])
+        .width(Length::Fill)
+        .on_press(Message::OpenContacts)
+    });
     // Shown while messages wait to be sent.
     let outbox = (d.queued > 0).then(|| {
         widget::button::custom(
@@ -213,7 +228,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         .width(Length::Fill)
         .on_press(Message::OpenOutbox)
     });
-    widget::column::with_capacity(6)
+    widget::column::with_capacity(7)
         .spacing(spacing.space_s)
         .padding([spacing.space_s, spacing.space_s])
         .push(compose)
@@ -221,6 +236,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         .push(widget::scrollable(list.padding([0, spacing.space_s, 0, 0])).height(Length::Fill))
         // Settings and Quit are in the header menu.
         .push_maybe(agenda)
+        .push_maybe(contacts)
         .push_maybe(outbox)
         .width(Length::Fill)
         .height(Length::Fill)

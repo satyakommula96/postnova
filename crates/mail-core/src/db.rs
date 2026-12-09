@@ -493,6 +493,45 @@ impl Db {
         Ok(())
     }
 
+    /// Every card in the address books, by name (people without one go by
+    /// their address).
+    pub fn book_contacts(&self) -> Result<Vec<crate::models::BookContact>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT account_id, href, name, email, photo IS NOT NULL FROM address_book
+             ORDER BY account_id, href, rowid",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, AccountId>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })?;
+        let mut cards: Vec<crate::models::BookContact> = Vec::new();
+        let mut last: Option<(AccountId, String)> = None;
+        for row in rows {
+            let (account, href, name, email, photo) = row?;
+            let key = Some((account, href));
+            match cards.last_mut() {
+                Some(card) if key == last => {
+                    card.emails.push(email);
+                    card.photo |= photo;
+                }
+                _ => cards.push(crate::models::BookContact {
+                    account,
+                    name,
+                    emails: vec![email],
+                    photo,
+                }),
+            }
+            last = key;
+        }
+        cards.sort_by_cached_key(|c| c.display().to_lowercase());
+        Ok(cards)
+    }
+
     /// The photo on an address-book card with this address, if any.
     pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
@@ -1995,6 +2034,47 @@ mod tests {
         assert_eq!(subjects("100%"), ["100% off_sale"]);
         assert!(subjects("off%sale").is_empty(), "wildcards are literal");
         assert!(subjects("   ").is_empty());
+    }
+
+    #[test]
+    fn address_book_cards_are_listed_by_name_with_all_their_addresses() {
+        use crate::carddav::{Card, Changes};
+        let mut db = Db::in_memory().unwrap();
+        let account = db
+            .insert_account(&crate::config::guess_config("Me", "me@example.org"))
+            .unwrap();
+        let card = |href: &str, name: Option<&str>, emails: &[&str], photo: bool| Card {
+            href: href.into(),
+            etag: None,
+            name: name.map(Into::into),
+            emails: emails.iter().map(|e| (*e).to_owned()).collect(),
+            photo: photo.then(|| b"JPEG".to_vec()),
+        };
+        db.apply_book_changes(
+            account.id,
+            "/book/",
+            &Changes {
+                cards: vec![
+                    card("/book/1.vcf", Some("zoe"), &["zoe@x.org"], false),
+                    card(
+                        "/book/2.vcf",
+                        Some("Ada Lovelace"),
+                        &["ada@x.org", "ada@home.net"],
+                        true,
+                    ),
+                    card("/book/3.vcf", None, &["bob@y.org"], false),
+                ],
+                full: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cards = db.book_contacts().unwrap();
+        let names: Vec<&str> = cards.iter().map(|c| c.display()).collect();
+        assert_eq!(names, ["Ada Lovelace", "bob@y.org", "zoe"]);
+        assert_eq!(cards[0].emails, ["ada@x.org", "ada@home.net"]);
+        assert!(cards[0].photo && !cards[1].photo);
+        assert_eq!(cards[0].account, account.id);
     }
 
     #[test]

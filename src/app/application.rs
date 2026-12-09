@@ -145,6 +145,8 @@ impl cosmic::Application for App {
             composer_popped: false,
             drawer: None,
             agenda: None,
+            contacts: None,
+            contacts_filter: String::new(),
             ahead: None,
             notified: VecDeque::new(),
         };
@@ -486,6 +488,9 @@ impl cosmic::Application for App {
             }
             Some(Drawer::Agenda) => {
                 context_drawer(self.agenda_view(), Message::CloseDrawer).title(fl!("agenda"))
+            }
+            Some(Drawer::Contacts) => {
+                context_drawer(self.contacts_view(), Message::CloseDrawer).title(fl!("contacts"))
             }
             None => context_drawer_disabled(),
         }
