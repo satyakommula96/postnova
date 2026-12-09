@@ -2508,20 +2508,60 @@ impl MailService {
             .folder_by_role(account.id, FolderRole::Drafts)?
             .ok_or(Error::NotFound("Drafts folder"))?;
         let message = smtp::build_draft(&account.config, out, draft_id)?;
+        let started = Instant::now();
         let mut session = self.session(&account).await?;
         let result = async {
-            session.delete_by_message_id(&drafts.path, draft_id).await?;
+            self.remove_saved_draft(&mut session, &drafts, draft_id)
+                .await?;
             session
                 .save_draft(&drafts.path, &message.formatted())
                 .await?;
-            session.sync_folder(&self.db, &drafts, false).await
+            self.resync_drafts(&mut session, account.id, &drafts).await
         }
         .await;
         self.release(account.id, session, &result);
         result?;
-        tracing::debug!(account = account.id, "draft saved");
+        tracing::info!(
+            account = account.id,
+            ms = started.elapsed().as_millis() as u64,
+            "draft saved"
+        );
         self.emit(Event::MailboxChanged(account.id));
         Ok(())
+    }
+
+    /// Deletes the earlier saves of a draft: by the UIDs already known
+    /// here (no search on the server), else by searching for its
+    /// Message-ID.
+    async fn remove_saved_draft(
+        &self,
+        session: &mut Connection,
+        drafts: &Folder,
+        draft_id: &str,
+    ) -> Result<()> {
+        let known = self
+            .db
+            .lock()
+            .unwrap()
+            .uids_with_message_id(drafts.id, draft_id)?;
+        if known.is_empty() {
+            session.delete_by_message_id(&drafts.path, draft_id).await?;
+        } else {
+            session.delete_messages(&drafts.path, &known).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads Drafts again after a change, recording its state so the next
+    /// sync need not go through it again.
+    async fn resync_drafts(
+        &self,
+        session: &mut Connection,
+        account: AccountId,
+        drafts: &Folder,
+    ) -> Result<()> {
+        let condstore = self.has_condstore(account, session).await;
+        self.full_sync(session, account, drafts, condstore).await
     }
 
     /// Removes a saved draft.
@@ -2537,8 +2577,9 @@ impl MailService {
         };
         let mut session = self.session(&account).await?;
         let result = async {
-            session.delete_by_message_id(&drafts.path, draft_id).await?;
-            session.sync_folder(&self.db, &drafts, false).await
+            self.remove_saved_draft(&mut session, &drafts, draft_id)
+                .await?;
+            self.resync_drafts(&mut session, account.id, &drafts).await
         }
         .await;
         self.release(account.id, session, &result);

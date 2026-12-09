@@ -195,31 +195,6 @@ impl cosmic::Application for App {
         (app, Task::batch([title, sync, watch, mailto, tour]))
     }
 
-    /// The header menu: settings (with shortcuts and about) and quit. New
-    /// message and refresh have their own buttons and shortcuts.
-    fn header_start(&self) -> Vec<Element<'_, Message>> {
-        use cosmic::widget::menu;
-        let key_binds = HashMap::new();
-        // A hamburger button, like other COSMIC apps' main menus.
-        let root = widget::button::custom(icon::from_name("open-menu-symbolic").size(16))
-            .padding([4, 8])
-            .class(cosmic::theme::Button::MenuRoot);
-        let bar = menu::bar(vec![menu::Tree::with_children(
-            Element::from(root),
-            menu::items(
-                &key_binds,
-                vec![
-                    // Keyboard shortcuts and About are tabs in Settings.
-                    menu::Item::Button(fl!("settings"), None, MenuAction::Settings),
-                    menu::Item::Divider,
-                    menu::Item::Button(fl!("quit"), None, MenuAction::Quit),
-                ],
-            ),
-        )])
-        .item_width(menu::ItemWidth::Uniform(200));
-        vec![bar.into()]
-    }
-
     /// Search, in the middle of the header bar.
     fn header_center(&self) -> Vec<Element<'_, Message>> {
         if self.accounts.is_empty() || self.section == Section::Calendar {

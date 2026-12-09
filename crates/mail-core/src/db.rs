@@ -742,7 +742,8 @@ impl Db {
     pub fn folders(&self, account_id: AccountId) -> Result<Vec<Folder>> {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, f.account_id, f.path, f.name, f.role,
-                    (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.unread),
+                    (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id
+                     AND (m.unread OR f.role = 'drafts')),
                     f.color
              FROM folders f WHERE f.account_id = ?1",
         )?;
@@ -761,7 +762,8 @@ impl Db {
         self.conn
             .query_row(
                 "SELECT f.id, f.account_id, f.path, f.name, f.role,
-                        (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.unread),
+                        (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id
+                     AND (m.unread OR f.role = 'drafts')),
                         f.color
                  FROM folders f WHERE f.id = ?1",
                 [id],
@@ -1351,6 +1353,25 @@ impl Db {
             params![id, has],
         )?;
         Ok(())
+    }
+
+    /// UIDs of the cached messages in a folder with this Message-ID.
+    pub fn uids_with_message_id(&self, folder: FolderId, message_id: &str) -> Result<Vec<u32>> {
+        let id = crate::parse::normalize_id(message_id);
+        let mut stmt = self.conn.prepare(
+            "SELECT uid, message_id FROM messages WHERE folder_id = ?1 AND message_id IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([folder], |r| {
+            Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (uid, value) = row?;
+            if crate::parse::normalize_id(&value) == id {
+                out.push(uid);
+            }
+        }
+        Ok(out)
     }
 
     /// Cached copies of the message with this Message-ID in an account.
