@@ -119,6 +119,84 @@ fn build(summary: &str, body: &str, single: bool) -> Notification {
     n
 }
 
+const ACTION_JOIN: &str = "join";
+const ACTION_SNOOZE: &str = "snooze";
+
+/// A meeting reminder: when it starts and where, with Join (for a video
+/// meeting) and Snooze; a click shows it in the calendar.
+pub fn meeting(
+    item: mail_core::caldav::AgendaItem,
+    now: chrono::DateTime<chrono::Utc>,
+) -> cosmic::app::Task<Message> {
+    use crate::app::RemindMsg;
+    let (start, end) = item.span();
+    // Rounded up: a meeting 9½ minutes away is "in 10 minutes".
+    let minutes = ((start - now).num_seconds() + 59) / 60;
+    let when = if start <= now {
+        fl!("meeting-now")
+    } else {
+        fl!("meeting-in", minutes = minutes)
+    };
+    let local = |t: chrono::DateTime<chrono::Utc>| t.with_timezone(&chrono::Local).format("%H:%M");
+    let mut body = format!("{when} · {} – {}", local(start), local(end));
+    if let Some(place) = item.location.as_ref().filter(|p| !p.trim().is_empty()) {
+        body.push('\n');
+        body.push_str(place);
+    }
+    let summary = if item.summary.trim().is_empty() {
+        fl!("invite-untitled")
+    } else {
+        item.summary.clone()
+    };
+    let meeting = item.meeting.clone();
+    cosmic::task::future(async move {
+        let has_link = meeting.is_some();
+        let result = tokio::task::spawn_blocking(move || {
+            let mut n = Notification::new();
+            n.appname(&fl!("app-title"))
+                .icon("x-office-calendar")
+                .summary(&summary)
+                .body(&escape(&body))
+                .action("default", &fl!("open"))
+                .hint(Hint::Category("x-calendar.reminder".into()))
+                .hint(Hint::DesktopEntry(APP_ID.into()))
+                // Stays until answered.
+                .timeout(Timeout::Never);
+            if has_link {
+                n.action(ACTION_JOIN, &fl!("meeting-join"));
+            }
+            n.action(
+                ACTION_SNOOZE,
+                &fl!("meeting-snooze", minutes = crate::app::SNOOZE_MINUTES),
+            );
+            let handle = n.show()?;
+            let mut chosen = String::new();
+            handle.wait_for_action(|action| chosen = action.to_owned());
+            Ok::<_, notify_rust::error::Error>(chosen)
+        })
+        .await;
+        match result {
+            Ok(Ok(action)) => match action.as_str() {
+                "default" => Message::Reminders(RemindMsg::Show(Box::new(item))),
+                ACTION_JOIN => match meeting {
+                    Some(link) => Message::OpenLink(link),
+                    None => Message::Done(Ok(())),
+                },
+                ACTION_SNOOZE => Message::Reminders(RemindMsg::Snooze(Box::new(item))),
+                _ => Message::Done(Ok(())),
+            },
+            Ok(Err(e)) => {
+                tracing::warn!("could not show reminder: {e}");
+                Message::Done(Ok(()))
+            }
+            Err(e) => {
+                tracing::warn!("reminder task failed: {e}");
+                Message::Done(Ok(()))
+            }
+        }
+    })
+}
+
 /// `cosmic-ext-postnova --test-notification`: shows a sample and reports the result.
 pub fn test() -> Result<(), notify_rust::error::Error> {
     let info = notify_rust::get_server_information()?;

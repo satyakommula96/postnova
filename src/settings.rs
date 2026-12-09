@@ -47,6 +47,8 @@ pub struct Settings {
     pub hidden_calendars: Vec<String>,
     /// Weeks in the calendar start on Sunday rather than Monday.
     pub week_starts_sunday: bool,
+    /// A notification before each meeting.
+    pub meeting_reminders: bool,
 }
 
 /// Colouring of HTML emails.
@@ -94,6 +96,7 @@ impl Default for Settings {
             background_hint_shown: false,
             hidden_calendars: Vec::new(),
             week_starts_sunday: false,
+            meeting_reminders: true,
         }
     }
 }

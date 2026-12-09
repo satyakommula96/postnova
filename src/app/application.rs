@@ -146,6 +146,7 @@ impl cosmic::Application for App {
             drawer: None,
             section: Section::Mail,
             calendar: Default::default(),
+            reminders: Default::default(),
             agenda: None,
             contacts: None,
             contacts_filter: String::new(),
@@ -217,27 +218,7 @@ impl cosmic::Application for App {
             ),
         )])
         .item_width(menu::ItemWidth::Uniform(200));
-        let mut start = vec![bar.into()];
-        if !self.accounts.is_empty() {
-            let section = |icon_name: &'static str, label: String, section: Section| {
-                widget::button::icon(icon::from_name(icon_name))
-                    .tooltip(label)
-                    .selected(self.section == section)
-                    .on_press(Message::ShowSection(section))
-                    .into()
-            };
-            start.push(section(
-                "mail-folder-inbox-symbolic",
-                fl!("section-mail"),
-                Section::Mail,
-            ));
-            start.push(section(
-                "x-office-calendar-symbolic",
-                fl!("section-calendar"),
-                Section::Calendar,
-            ));
-        }
-        start
+        vec![bar.into()]
     }
 
     /// Search, in the middle of the header bar.
@@ -335,6 +316,8 @@ impl cosmic::Application for App {
         let mut subs = vec![
             cosmic::iced::time::every(SYNC_INTERVAL).map(|_| Message::Refresh),
             cosmic::iced::time::every(Duration::from_secs(60)).map(|_| Message::SnoozeTick),
+            cosmic::iced::time::every(Duration::from_secs(30))
+                .map(|_| Message::Reminders(RemindMsg::Tick)),
             cosmic::iced::event::listen_with(|event, _, id| match event {
                 cosmic::iced::Event::Window(cosmic::iced::window::Event::Resized(size)) => {
                     Some(Message::WindowResized(id, size.width))

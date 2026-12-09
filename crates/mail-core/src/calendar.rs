@@ -100,6 +100,12 @@ pub struct Invite {
     /// Which occurrence of a recurring event this one replaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurrence_id: Option<When>,
+    /// Its reminders: minutes before the start (VALARM triggers).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<i64>,
+    /// The address of its video meeting (Google Meet and the like).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conference: Option<String>,
     /// The first occurrence as written, for working out the others.
     #[serde(skip)]
     anchor: Option<Anchor>,
@@ -166,21 +172,64 @@ impl Invite {
             rrule: None,
             exdates: Vec::new(),
             recurrence_id: None,
+            alarms: Vec::new(),
+            conference: None,
             anchor: None,
             organizer_line: None,
             time_lines: Vec::new(),
             source: String::new(),
         };
         let mut depth = 0;
+        // Inside a VALARM of the event's own.
+        let mut in_alarm = false;
         let mut used_zones: Vec<String> = Vec::new();
         let mut duration = None;
         for line in &lines[begin + 1..] {
             match line.name.as_str() {
-                "BEGIN" => depth += 1,
+                "BEGIN" => {
+                    in_alarm = depth == 0 && line.value.eq_ignore_ascii_case("VALARM");
+                    depth += 1;
+                }
                 "END" if depth == 0 => break,
-                "END" => depth -= 1,
-                // Alarms and other parts inside the event.
+                "END" => {
+                    depth -= 1;
+                    in_alarm = false;
+                }
+                // A reminder a time before the start (not at a set time,
+                // nor relative to the end).
+                "TRIGGER" if in_alarm => {
+                    if line
+                        .param("VALUE")
+                        .is_none_or(|v| v.eq_ignore_ascii_case("DURATION"))
+                        && !line
+                            .param("RELATED")
+                            .is_some_and(|r| r.eq_ignore_ascii_case("END"))
+                    {
+                        let value = line.value.trim();
+                        let (before, length) = match value.strip_prefix('-') {
+                            Some(rest) => (true, parse_duration(rest)),
+                            None => (false, parse_duration(value)),
+                        };
+                        if let Some(length) = length {
+                            let minutes = length.num_minutes();
+                            let minutes = if before { minutes } else { -minutes };
+                            if !invite.alarms.contains(&minutes) {
+                                invite.alarms.push(minutes);
+                            }
+                        }
+                    }
+                }
+                // Other parts inside the event.
                 _ if depth > 0 => {}
+                // Google's Meet link, and the standard property (RFC 7986).
+                "X-GOOGLE-CONFERENCE" | "CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL"
+                    if invite.conference.is_none() =>
+                {
+                    let link = line.value.trim();
+                    if link.starts_with("https://") {
+                        invite.conference = Some(link.to_owned());
+                    }
+                }
                 "UID" => invite.uid = line.value.clone(),
                 "SEQUENCE" => invite.sequence = line.value.trim().parse().unwrap_or(0),
                 "SUMMARY" => invite.summary = unescape(&line.value),

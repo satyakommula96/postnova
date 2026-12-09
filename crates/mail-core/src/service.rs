@@ -2120,9 +2120,21 @@ impl MailService {
                 let start = start?;
                 let credential = self.credential(&account).await?;
                 let dav = crate::dav::Dav::new(&config.username, &credential)?;
-                let list = crate::caldav::calendar_list(&dav, &start)
+                let mut list = crate::caldav::calendar_list(&dav, &start)
                     .await
                     .map_err(|e| dav_denied(&account, e))?;
+                // Google's CalDAV lists only the account's own calendar.
+                if let Credential::Token(token) = &credential
+                    && config.auth == crate::config::Auth::Google
+                {
+                    match crate::google_calendar::calendars(token).await {
+                        Ok(all) if !all.is_empty() => list = all,
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::info!(account = account.id, "only the own calendar: {e}");
+                        }
+                    }
+                }
                 let urls: Vec<url::Url> = list.iter().map(|c| c.url.clone()).collect();
                 let events =
                     crate::caldav::events_between(&dav, account.id, &urls, from, to).await?;

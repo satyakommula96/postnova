@@ -159,11 +159,14 @@ struct Outgoing {
     sending: bool,
 }
 
+#[allow(unused_imports)]
+pub(crate) use calendar::CalView;
 pub use calendar::{CalMsg, Section};
 pub use flags::Flags;
 use flags::*;
 use layout::*;
 use reading::*;
+pub use reminders::{RemindMsg, SNOOZE_MINUTES};
 use sending::*;
 
 mod accounts;
@@ -178,6 +181,7 @@ mod list_actions;
 mod mailbox;
 mod panels;
 mod reading;
+mod reminders;
 mod rendering;
 mod sending;
 mod settings_page;
@@ -356,6 +360,8 @@ pub enum Message {
     ShowSection(Section),
     SetWeekStartsSunday(bool),
     Calendar(CalMsg),
+    Reminders(RemindMsg),
+    SetMeetingReminders(bool),
     /// Takes the meeting cancelled in this message out of the calendar.
     RemoveCancelled(MessageId),
     CancelledRemoved(MessageId, Result<bool, String>),
@@ -747,6 +753,7 @@ pub struct App {
     /// Mail or the calendar.
     section: Section,
     calendar: calendar::CalendarState,
+    reminders: reminders::State,
     /// The agenda's events: `None` while they load.
     agenda: Option<Result<Vec<mail_core::caldav::AgendaItem>, String>>,
     /// The address books' cards: `None` while they load.
