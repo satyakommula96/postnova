@@ -1697,7 +1697,9 @@ mod tests {
         }
         // Not every message of a folder (or account) one by one.
         assert!(
-            !plan.iter().any(|p| p.starts_with("SCAN m") || p.contains("(folder_id=?)")),
+            !plan
+                .iter()
+                .any(|p| p.starts_with("SCAN m") || p.contains("(folder_id=?)")),
             "{plan:?}"
         );
     }
