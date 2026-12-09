@@ -9,6 +9,27 @@ impl App {
     /// current width, scale and image setting.
     /// Runs a keyboard shortcut against the open conversation.
     pub(super) fn run_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        // In the calendar, keys meant for the mail list must not act on
+        // the mail out of sight.
+        if self.section == Section::Calendar {
+            let calendar = match shortcut {
+                Shortcut::Next => Some(CalMsg::Step(1)),
+                Shortcut::Previous => Some(CalMsg::Step(-1)),
+                Shortcut::Refresh => Some(CalMsg::Refresh),
+                _ => None,
+            };
+            if let Some(msg) = calendar {
+                return self.on_calendar(msg);
+            }
+            match shortcut {
+                Shortcut::Help | Shortcut::Quit | Shortcut::Settings => {}
+                // Back to the mail first.
+                Shortcut::Compose | Shortcut::Folder(_) | Shortcut::Search => {
+                    let _ = self.show_section(Section::Mail);
+                }
+                _ => return Task::none(),
+            }
+        }
         match shortcut {
             Shortcut::Help => cosmic::Application::update(self, Message::OpenHelp),
             Shortcut::Quit => self.quit(),

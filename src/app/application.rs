@@ -144,6 +144,8 @@ impl cosmic::Application for App {
             composer_docked: false,
             composer_popped: false,
             drawer: None,
+            section: Section::Mail,
+            calendar: Default::default(),
             agenda: None,
             contacts: None,
             contacts_filter: String::new(),
@@ -215,12 +217,32 @@ impl cosmic::Application for App {
             ),
         )])
         .item_width(menu::ItemWidth::Uniform(200));
-        vec![bar.into()]
+        let mut start = vec![bar.into()];
+        if !self.accounts.is_empty() {
+            let section = |icon_name: &'static str, label: String, section: Section| {
+                widget::button::icon(icon::from_name(icon_name))
+                    .tooltip(label)
+                    .selected(self.section == section)
+                    .on_press(Message::ShowSection(section))
+                    .into()
+            };
+            start.push(section(
+                "mail-folder-inbox-symbolic",
+                fl!("section-mail"),
+                Section::Mail,
+            ));
+            start.push(section(
+                "x-office-calendar-symbolic",
+                fl!("section-calendar"),
+                Section::Calendar,
+            ));
+        }
+        start
     }
 
     /// Search, in the middle of the header bar.
     fn header_center(&self) -> Vec<Element<'_, Message>> {
-        if self.accounts.is_empty() {
+        if self.accounts.is_empty() || self.section == Section::Calendar {
             return Vec::new();
         }
         let mut search = widget::text_input::search_input(fl!("search-placeholder"), &self.search)
@@ -491,6 +513,9 @@ impl cosmic::Application for App {
             }
             Some(Drawer::Contacts) => {
                 context_drawer(self.contacts_view(), Message::CloseDrawer).title(fl!("contacts"))
+            }
+            Some(Drawer::Event) => {
+                context_drawer(self.event_view(), Message::CloseDrawer).title(fl!("event"))
             }
             None => context_drawer_disabled(),
         }

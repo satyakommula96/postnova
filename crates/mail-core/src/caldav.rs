@@ -19,12 +19,51 @@ const PROP_HOME: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 </d:propfind>"#;
 
 const PROP_CALENDARS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
-  <d:prop><d:resourcetype/><c:supported-calendar-component-set/></d:prop>
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/">
+  <d:prop><d:resourcetype/><c:supported-calendar-component-set/><d:displayname/><a:calendar-color/></d:prop>
 </d:propfind>"#;
+
+/// A calendar of one of the accounts, as the calendar view shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountCalendar {
+    pub account: AccountId,
+    /// Its URL, as in [`AgendaItem::calendar`].
+    pub id: String,
+    pub name: String,
+    pub color: Option<[u8; 3]>,
+}
+
+/// One of the user's calendars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarInfo {
+    pub url: Url,
+    /// Its name, or the last part of its path when it has none.
+    pub name: String,
+    /// Its colour as the server keeps it (`calendar-color`).
+    pub color: Option<[u8; 3]>,
+}
 
 /// The user's calendars that hold events, from where discovery starts.
 pub async fn calendars(dav: &Dav, start: &Url) -> Result<Vec<Url>> {
+    Ok(calendar_list(dav, start)
+        .await?
+        .into_iter()
+        .map(|c| c.url)
+        .collect())
+}
+
+/// `#RRGGBB` or `#RRGGBBAA` (the alpha is left out).
+fn parse_color(text: &str) -> Option<[u8; 3]> {
+    let hex = text.trim().strip_prefix('#')?;
+    if !matches!(hex.len(), 6 | 8) || !hex.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// The user's calendars that hold events, with their names and colours.
+pub async fn calendar_list(dav: &Dav, start: &Url) -> Result<Vec<CalendarInfo>> {
     let home = dav.home_set(start, PROP_HOME, "calendar-home-set").await?;
     let (at, listing) = dav
         .multistatus("PROPFIND", &home, "1", PROP_CALENDARS.into())
@@ -45,7 +84,23 @@ pub async fn calendars(dav: &Dav, start: &Url) -> Result<Vec<Url>> {
                         .any(|c| c.attribute("name") == Some("VEVENT"))
                 })
         })
-        .map(|r| dav::resolve(&at, &r.href))
+        .map(|r| {
+            let url = dav::resolve(&at, &r.href)?;
+            let name = r
+                .prop("displayname")
+                .map(|n| n.text.trim().to_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| {
+                    url.path()
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                });
+            let color = r.prop("calendar-color").and_then(|c| parse_color(&c.text));
+            Ok(CalendarInfo { url, name, color })
+        })
         .collect()
 }
 
@@ -177,9 +232,12 @@ pub async fn delete(dav: &Dav, stored: &Stored) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgendaItem {
     pub account: AccountId,
+    /// The calendar it is in (its URL).
+    pub calendar: String,
     pub uid: String,
     pub summary: String,
     pub location: Option<String>,
+    pub description: Option<String>,
     pub start: When,
     pub end: Option<When>,
 }
@@ -258,7 +316,13 @@ pub async fn events_between(
         };
         for r in &found.responses {
             if let Some(data) = r.prop("calendar-data") {
-                items.extend(agenda_items(account, &data.text, from, to));
+                items.extend(agenda_items(
+                    account,
+                    calendar.as_str(),
+                    &data.text,
+                    from,
+                    to,
+                ));
             }
         }
     }
@@ -269,6 +333,7 @@ pub async fn events_between(
 /// The events of one calendar object that fall between `from` and `to`.
 fn agenda_items(
     account: AccountId,
+    calendar: &str,
     ics: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -286,9 +351,11 @@ fn agenda_items(
         };
         let item = |start: When, end: Option<When>| AgendaItem {
             account,
+            calendar: calendar.to_owned(),
             uid: e.uid.clone(),
             summary: e.summary.clone(),
             location: e.location.clone(),
+            description: e.description.clone(),
             start,
             end,
         };
@@ -364,6 +431,32 @@ mod tests {
     use chrono::TimeZone;
 
     #[tokio::test]
+    async fn calendars_come_with_their_names_and_colours() {
+        let home = crate::dav::serve("/cal/", |_, body| {
+            let answer = if body.contains("calendar-home-set") {
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+<d:response><d:href>/cal/</d:href><d:propstat><d:prop><c:calendar-home-set><d:href>/cal/</d:href></c:calendar-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#
+            } else {
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/">
+<d:response><d:href>/cal/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/cal/work/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname><a:calendar-color>#3D7ED9FF</a:calendar-color></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/cal/home/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#
+            };
+            (207, answer.to_owned())
+        })
+        .await;
+        let dav = Dav::new("me", &crate::backend::Credential::Password("pw".into())).unwrap();
+        let list = calendar_list(&dav, &home).await.unwrap();
+        let names: Vec<(&str, Option<[u8; 3]>)> =
+            list.iter().map(|c| (c.name.as_str(), c.color)).collect();
+        assert_eq!(names, [("Work", Some([0x3d, 0x7e, 0xd9])), ("home", None)]);
+        assert_eq!(parse_color("#3d7ed9"), Some([0x3d, 0x7e, 0xd9]));
+        assert_eq!(parse_color("blue"), None);
+    }
+
+    #[tokio::test]
     async fn a_calendar_that_will_not_expand_is_asked_again() {
         let calendar = crate::dav::serve("/cal/", |_, body| {
             if body.contains("expand") {
@@ -409,7 +502,7 @@ mod tests {
             BEGIN:VEVENT\r\nUID:s\r\nSUMMARY:Standup\r\nRECURRENCE-ID:20261209T090000Z\r\n\
             DTSTART:20261209T090000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
             END:VCALENDAR\r\n";
-        let items = agenda_items(1, ics, at(12, 7, 0, 0), at(12, 12, 0, 0));
+        let items = agenda_items(1, "/cal/", ics, at(12, 7, 0, 0), at(12, 12, 0, 0));
         let got: Vec<_> = items
             .iter()
             .map(|i| (i.summary.as_str(), i.span().0, i.span().1))
@@ -439,7 +532,7 @@ mod tests {
             BEGIN:VEVENT\r\nUID:c\r\nSUMMARY:Off\r\nSTATUS:CANCELLED\r\nDTSTART:20261207T110000Z\r\nEND:VEVENT\r\n\
             BEGIN:VEVENT\r\nUID:d\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20261208\r\nDTEND;VALUE=DATE:20261210\r\nEND:VEVENT\r\n\
             END:VCALENDAR\r\n";
-        let items = agenda_items(1, ics, at(7, 0), at(14, 0));
+        let items = agenda_items(1, "/cal/", ics, at(7, 0), at(14, 0));
         let names: Vec<_> = items.iter().map(|i| i.summary.as_str()).collect();
         assert_eq!(names, ["In", "Holiday"]);
         assert!(items[1].all_day());

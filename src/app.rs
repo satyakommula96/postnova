@@ -159,6 +159,7 @@ struct Outgoing {
     sending: bool,
 }
 
+pub use calendar::{CalMsg, Section};
 pub use flags::Flags;
 use flags::*;
 use layout::*;
@@ -167,6 +168,7 @@ use sending::*;
 
 mod accounts;
 mod application;
+mod calendar;
 mod compose;
 mod flags;
 mod keys;
@@ -271,6 +273,8 @@ pub enum Drawer {
     Outbox,
     Agenda,
     Contacts,
+    /// The calendar's chosen event.
+    Event,
 }
 
 /// When a snoozed conversation comes back.
@@ -348,6 +352,10 @@ pub enum Message {
     ContactsFilter(String),
     /// Searches the mail for this address.
     ShowMailWith(String),
+    /// Switches between the mail and the calendar.
+    ShowSection(Section),
+    SetWeekStartsSunday(bool),
+    Calendar(CalMsg),
     /// Takes the meeting cancelled in this message out of the calendar.
     RemoveCancelled(MessageId),
     CancelledRemoved(MessageId, Result<bool, String>),
@@ -736,6 +744,9 @@ pub struct App {
     queued: Vec<mail_core::db::Queued>,
     /// The side panel shown, if any.
     drawer: Option<Drawer>,
+    /// Mail or the calendar.
+    section: Section,
+    calendar: calendar::CalendarState,
     /// The agenda's events: `None` while they load.
     agenda: Option<Result<Vec<mail_core::caldav::AgendaItem>, String>>,
     /// The address books' cards: `None` while they load.
