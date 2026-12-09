@@ -39,19 +39,21 @@ pub async fn people_with_photos(token: &str) -> Result<Vec<Person>> {
             params.push(("pageToken", t));
         }
         let url = url::Url::parse_with_params(LIST, &params)
-            .map_err(|e| Error::Message(format!("directory: {e}")))?;
+            .map_err(|e| Error::Web(format!("directory: {e}")))?;
         let request = http.get(url).bearer_auth(token);
         let response = request
             .send()
             .await
-            .map_err(|e| Error::Message(format!("directory: {e}")))?;
+            .map_err(|e| Error::Web(format!("directory: {e}")))?;
         let status = response.status();
         let body = response
             .bytes()
             .await
-            .map_err(|e| Error::Message(format!("directory: {e}")))?;
+            .map_err(|e| Error::Web(format!("directory: {e}")))?;
         if !status.is_success() {
-            return Err(Error::Message(format!("directory answered {status}")));
+            // 403: signed in before the directory was asked for, or the
+            // organization's admin does not share it.
+            return Err(Error::Web(format!("the directory answered {status}")));
         }
         let (found, next) = parse_page(&body)?;
         people.extend(found);
@@ -92,7 +94,7 @@ fn parse_page(body: &[u8]) -> Result<(Vec<Person>, Option<String>)> {
         default: bool,
     }
     let page: Page = serde_json::from_slice(body)
-        .map_err(|e| Error::Message(format!("unexpected directory answer: {e}")))?;
+        .map_err(|e| Error::Web(format!("unexpected directory answer: {e}")))?;
     let people = page
         .people
         .into_iter()

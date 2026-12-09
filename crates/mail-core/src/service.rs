@@ -743,6 +743,12 @@ impl MailService {
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.unwatch(id);
         self.pool.lock().unwrap().remove(&id);
+        // A later account can get the same id: nothing of this one's may
+        // carry over (its contacts would wait out this one's half hour).
+        self.condstore.lock().unwrap().remove(&id);
+        self.contacts_synced.lock().unwrap().remove(&id);
+        self.server_filters.lock().unwrap().remove(&id);
+        self.filters_checked.lock().unwrap().remove(&id);
         self.secrets.delete(id)?;
         self.db.lock().unwrap().delete_account(id)?;
         self.emit(Event::MailboxChanged(id));
@@ -2330,5 +2336,36 @@ fn dav_denied(account: &Account, e: Error) -> Error {
             Error::Auth("no access to contacts or calendar: sign in again and allow both".into())
         }
         e => e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::{MemoryStore, SecretStore};
+
+    #[test]
+    fn nothing_of_a_removed_account_carries_over_to_the_next() {
+        let secrets = Arc::new(MemoryStore::default());
+        let service = MailService::with_db(Db::in_memory().unwrap(), secrets.clone());
+        let config = crate::config::guess_config("Me", "me@example.org");
+        let account = service.db.lock().unwrap().insert_account(&config).unwrap();
+        secrets.set(account.id, "secret").unwrap();
+        service
+            .contacts_synced
+            .lock()
+            .unwrap()
+            .insert(account.id, Instant::now());
+        service.condstore.lock().unwrap().insert(account.id, true);
+        service.server_filters.lock().unwrap().insert(account.id);
+        service.filters_checked.lock().unwrap().insert(account.id);
+        service.remove_account(account.id).unwrap();
+        // Added again, it gets the same id: its contacts sync at once.
+        let again = service.db.lock().unwrap().insert_account(&config).unwrap();
+        assert_eq!(again.id, account.id);
+        assert!(service.contacts_synced.lock().unwrap().is_empty());
+        assert!(service.condstore.lock().unwrap().is_empty());
+        assert!(service.server_filters.lock().unwrap().is_empty());
+        assert!(service.filters_checked.lock().unwrap().is_empty());
     }
 }
