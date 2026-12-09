@@ -1525,6 +1525,24 @@ fn is_automated(email: &str) -> bool {
 /// Picks the conversation for a new message: any conversation it references,
 /// that references it, or that shares a reference with it. When it links
 /// several, they are merged into one.
+/// The thread keys of the account's messages that are one of `n` message
+/// ids, are in one of those threads, or refer to one of them. The indexed
+/// lookups come first: filtering by account first made SQLite go through
+/// every message of the account, about 10 ms a message on a mailbox of
+/// 20,000, for each new message while the window waited on the database.
+fn thread_lookup(n: usize) -> String {
+    let list = vec!["?"; n].join(",");
+    format!(
+        "SELECT DISTINCT m.thread_key FROM messages m
+         WHERE m.thread_key IS NOT NULL
+           AND m.folder_id IN (SELECT id FROM folders WHERE account_id = ?)
+           AND m.id IN (
+                 SELECT id FROM messages WHERE lower(message_id) IN ({list})
+           UNION SELECT id FROM messages WHERE thread_key IN ({list})
+           UNION SELECT message_id FROM refs WHERE ref IN ({list}))"
+    )
+}
+
 fn resolve_thread(
     tx: &rusqlite::Transaction<'_>,
     account: AccountId,
@@ -1540,14 +1558,7 @@ fn resolve_thread(
     if ids.is_empty() {
         return Ok(m.thread_key.clone());
     }
-    let list = vec!["?"; ids.len()].join(",");
-    let sql = format!(
-        "SELECT DISTINCT m.thread_key FROM messages m JOIN folders f ON f.id = m.folder_id
-         WHERE f.account_id = ? AND m.thread_key IS NOT NULL AND (
-               lower(m.message_id) IN ({list})
-            OR m.thread_key IN ({list})
-            OR m.id IN (SELECT message_id FROM refs WHERE ref IN ({list})))"
-    );
+    let sql = thread_lookup(ids.len());
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![&account];
     for _ in 0..3 {
         args.extend(ids.iter().map(|i| i as &dyn rusqlite::ToSql));
@@ -1663,6 +1674,30 @@ mod tests {
             .unwrap();
         assert!(
             plan.iter().any(|p| p.contains("refs_by_message")),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn threading_a_new_message_looks_up_by_index() {
+        let db = Db::in_memory().unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN {}", super::thread_lookup(2));
+        let plan: Vec<String> = db
+            .conn
+            .prepare(&sql)
+            .unwrap()
+            .query_map(rusqlite::params![1, "a", "b", "a", "b", "a", "b"], |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        for index in ["messages_by_lower_id", "messages_by_thread", "refs_by_ref"] {
+            assert!(plan.iter().any(|p| p.contains(index)), "{index}: {plan:?}");
+        }
+        // Not every message of a folder (or account) one by one.
+        assert!(
+            !plan.iter().any(|p| p.starts_with("SCAN m") || p.contains("(folder_id=?)")),
             "{plan:?}"
         );
     }
