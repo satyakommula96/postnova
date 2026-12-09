@@ -91,6 +91,9 @@ fn parse_page(body: &[u8]) -> Result<(Vec<Listed>, Option<String>)> {
         hidden: bool,
         #[serde(default)]
         primary: bool,
+        /// owner, writer, reader or freeBusyReader.
+        #[serde(default)]
+        access_role: String,
     }
     let page: Page = serde_json::from_slice(body)
         .map_err(|e| Error::Web(format!("unexpected calendar list: {e}")))?;
@@ -110,7 +113,16 @@ fn parse_page(body: &[u8]) -> Result<(Vec<Listed>, Option<String>)> {
                 .background_color
                 .as_deref()
                 .and_then(crate::caldav::parse_color);
-            Some((e.primary, CalendarInfo { url, name, color }))
+            let writable = matches!(e.access_role.as_str(), "owner" | "writer");
+            Some((
+                e.primary,
+                CalendarInfo {
+                    url,
+                    name,
+                    color,
+                    writable,
+                },
+            ))
         })
         .collect();
     Ok((calendars, page.next_page_token.filter(|t| !t.is_empty())))

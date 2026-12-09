@@ -500,6 +500,20 @@ impl cosmic::Application for App {
             Some(Drawer::Event) => {
                 context_drawer(self.event_view(), Message::CloseDrawer).title(fl!("event"))
             }
+            Some(Drawer::EventEdit) => {
+                let editing = self
+                    .calendar
+                    .form
+                    .as_ref()
+                    .is_some_and(super::event_form::EventForm::editing);
+                let title = if editing {
+                    fl!("event-edit-title")
+                } else {
+                    fl!("event-new")
+                };
+                context_drawer(self.event_form_view(), Message::Calendar(CalMsg::CloseForm))
+                    .title(title)
+            }
             None => context_drawer_disabled(),
         }
     }

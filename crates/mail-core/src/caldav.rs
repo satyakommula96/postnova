@@ -20,7 +20,7 @@ const PROP_HOME: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 
 const PROP_CALENDARS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/">
-  <d:prop><d:resourcetype/><c:supported-calendar-component-set/><d:displayname/><a:calendar-color/></d:prop>
+  <d:prop><d:resourcetype/><c:supported-calendar-component-set/><d:displayname/><a:calendar-color/><d:current-user-privilege-set/></d:prop>
 </d:propfind>"#;
 
 /// A calendar of one of the accounts, as the calendar view shows it.
@@ -31,6 +31,8 @@ pub struct AccountCalendar {
     pub id: String,
     pub name: String,
     pub color: Option<[u8; 3]>,
+    /// Events can be added to it and changed.
+    pub writable: bool,
 }
 
 /// One of the user's calendars.
@@ -41,6 +43,8 @@ pub struct CalendarInfo {
     pub name: String,
     /// Its colour as the server keeps it (`calendar-color`).
     pub color: Option<[u8; 3]>,
+    /// Events can be added to it and changed (as far as the server says).
+    pub writable: bool,
 }
 
 /// The user's calendars that hold events, from where discovery starts.
@@ -99,7 +103,20 @@ pub async fn calendar_list(dav: &Dav, start: &Url) -> Result<Vec<CalendarInfo>> 
                         .to_owned()
                 });
             let color = r.prop("calendar-color").and_then(|c| parse_color(&c.text));
-            Ok(CalendarInfo { url, name, color })
+            // Without the property, assume it can be written to.
+            let writable = r.prop("current-user-privilege-set").is_none_or(|set| {
+                set.children.iter().any(|p| {
+                    p.children
+                        .iter()
+                        .any(|w| matches!(w.name.as_str(), "write" | "write-content" | "all"))
+                })
+            });
+            Ok(CalendarInfo {
+                url,
+                name,
+                color,
+                writable,
+            })
         })
         .collect()
 }
@@ -240,6 +257,10 @@ pub struct AgendaItem {
     pub description: Option<String>,
     pub start: When,
     pub end: Option<When>,
+    /// Which occurrence of a recurring event it is (its original start).
+    pub recurrence: Option<DateTime<Utc>>,
+    /// The rule of the recurring event it belongs to.
+    pub rrule: Option<String>,
     /// Reminders: minutes before the start.
     pub alarms: Vec<i64>,
     /// Its video meeting's address, given or found in its text.
@@ -358,12 +379,22 @@ fn agenda_items(
         .filter_map(|e| Some((e.uid.clone(), moment(e.recurrence_id.as_ref()?))))
         .collect();
     let mut items = Vec::new();
-    for e in events {
+    for e in &events {
         let Some(start) = e.start else {
             continue;
         };
+        // The series' rule, also for its changed occurrences.
+        let rrule = e.rrule.clone().or_else(|| {
+            events
+                .iter()
+                .find(|m| m.uid == e.uid && m.recurrence_id.is_none())
+                .and_then(|m| m.rrule.clone())
+        });
+        let recurring = e.recurrence_id.is_some() || e.rrule.is_some();
         let item = |start: When, end: Option<When>| AgendaItem {
             account,
+            recurrence: recurring.then(|| moment(e.recurrence_id.as_ref().unwrap_or(&start))),
+            rrule: rrule.clone(),
             calendar: calendar.to_owned(),
             uid: e.uid.clone(),
             summary: e.summary.clone(),
