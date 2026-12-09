@@ -210,6 +210,8 @@ mod tests {
             description: None,
             start: When::At(start),
             end: Some(When::At(start + Duration::minutes(30))),
+            recurrence: None,
+            rrule: None,
             alarms,
             meeting: None,
             organizer: None,

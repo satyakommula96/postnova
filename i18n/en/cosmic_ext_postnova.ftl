@@ -381,10 +381,54 @@ calendar-previous = Previous
 calendar-next = Next
 calendar-month = Month
 calendar-week = Week
+calendar-day = Day
 calendar-more = +{ $count } more
 event = Event
 week-starts-sunday = Weeks start on Sunday
 open-calendar = Open calendar
+event-new = New event
+event-edit = Edit
+event-edit-title = Edit event
+event-delete = Delete
+event-delete-ask = Delete this event?
+event-delete-one = This event
+event-delete-all = All events
+event-save = Save
+event-save-one = Save this event
+event-save-all = Save all events
+event-saving = Saving…
+event-title = Title
+event-untitled = New event
+event-calendar = Calendar
+event-all-day = All day
+event-starts = Starts
+event-ends = Ends
+event-location = Location
+event-notes = Notes
+event-reminder = Reminder
+event-repeat = Repeat
+event-bad-date = Write dates as 2026-12-31.
+event-bad-time = Write times as 09:30.
+event-ends-before = The event ends before it starts.
+event-changed-meanwhile = The event was changed elsewhere in the meantime. Close this and open it again.
+event-not-saved = Not saved: { $error }
+reminder-none = None
+reminder-at-start = At the start
+reminder-minutes = { $minutes } minutes before
+reminder-hours = { $hours ->
+    [one] 1 hour before
+   *[other] { $hours } hours before
+}
+reminder-days = { $days ->
+    [one] 1 day before
+   *[other] { $days } days before
+}
+repeat-none = Does not repeat
+repeat-daily = Every day
+repeat-weekly = Every week
+repeat-monthly = Every month
+repeat-yearly = Every year
+repeat-custom = Custom (kept)
 meeting-reminders = Remind me of meetings
 meeting-now = Now
 meeting-in = { $minutes ->
