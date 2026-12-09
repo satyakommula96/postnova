@@ -62,6 +62,32 @@ pub fn public_client() -> Option<reqwest::Client> {
         .ok()
 }
 
+/// An image from the web over HTTPS (for a [`public_client`]): `None`
+/// unless the server answers with one of at most `max` bytes.
+pub async fn fetch_image(http: &reqwest::Client, url: &str, max: usize) -> Option<Vec<u8>> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if url.scheme() != "https" || !is_public_url(&url) {
+        return None;
+    }
+    let mut response = http.get(url).send().await.ok()?;
+    let is_image = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|t| t.to_str().ok())
+        .is_some_and(|t| t.starts_with("image/"));
+    if !response.status().is_success() || !is_image {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > max {
+            return None;
+        }
+    }
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 /// Whether `url` may be fetched by a [`public_client`]: http(s), and not
 /// an address of this computer or a private network written out in it
 /// (names are checked when they are resolved).

@@ -3,7 +3,7 @@
 //! The façade the UI talks to. Reads come from the local cache; anything
 //! that touches the network is async and reports progress as [`Event`]s.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -288,7 +288,86 @@ impl MailService {
             if let Err(e) = service.sync_contacts(id).await {
                 tracing::debug!(account = id, "no address books: {e}");
             }
+            if let Err(e) = service.sync_directory_photos(id).await {
+                // Signed in before the directory was asked for, or not a
+                // Workspace account.
+                tracing::info!(account = id, "no directory photos: {e}");
+            }
         });
+    }
+
+    /// Colleagues' photos from the organization's directory, for Google
+    /// accounts: new and changed ones are downloaded, those gone are
+    /// forgotten. Returns how many changed.
+    pub async fn sync_directory_photos(&self, id: AccountId) -> Result<usize> {
+        use futures::StreamExt;
+        /// Photos downloaded at most per sync; the rest come next time.
+        const MAX_DOWNLOADS: usize = 2000;
+        let account = self.db.lock().unwrap().account(id)?;
+        if account.config.auth != crate::config::Auth::Google {
+            return Ok(0);
+        }
+        let Credential::Token(token) = self.credential(&account).await? else {
+            return Ok(0);
+        };
+        let people = crate::directory::people_with_photos(&token).await?;
+        let saved = self.db.lock().unwrap().directory_photo_urls(id)?;
+        let wanted: HashMap<String, String> = people
+            .into_iter()
+            .flat_map(|p| {
+                let url = p.photo_url;
+                p.emails.into_iter().map(move |e| (e, url.clone()))
+            })
+            .collect();
+        let keep: HashSet<String> = wanted.keys().cloned().collect();
+        let changed: Vec<(String, String)> = wanted
+            .into_iter()
+            .filter(|(email, url)| saved.get(email) != Some(url))
+            .collect();
+        let urls: HashSet<String> = changed
+            .iter()
+            .map(|(_, url)| url.clone())
+            .take(MAX_DOWNLOADS)
+            .collect();
+        let http = crate::http::public_client()
+            .ok_or_else(|| Error::Tls("could not set up HTTPS".into()))?;
+        let photos: HashMap<String, Vec<u8>> = futures::stream::iter(urls)
+            .map(|url| {
+                let http = http.clone();
+                async move {
+                    let photo =
+                        crate::http::fetch_image(&http, &url, crate::carddav::MAX_PHOTO).await;
+                    (url, photo)
+                }
+            })
+            .buffer_unordered(6)
+            .filter_map(|(url, photo)| async move { Some((url, photo?)) })
+            .collect()
+            .await;
+        let fresh: Vec<(String, String, Vec<u8>)> = changed
+            .into_iter()
+            .filter_map(|(email, url)| {
+                let photo = photos.get(&url)?.clone();
+                Some((email, url, photo))
+            })
+            .collect();
+        let removed = saved.keys().filter(|e| !keep.contains(*e)).count();
+        self.db
+            .lock()
+            .unwrap()
+            .apply_directory_photos(id, &fresh, &keep)?;
+        let count = fresh.len() + removed;
+        tracing::info!(
+            account = id,
+            people = keep.len(),
+            downloaded = fresh.len(),
+            removed,
+            "directory photos synced"
+        );
+        if count > 0 {
+            self.emit(Event::ContactsChanged(id));
+        }
+        Ok(count)
     }
 
     /// Every card in the address books, by name.

@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 const MULTIGET: usize = 100;
 
 /// Photos larger than this are left out.
-const MAX_PHOTO: usize = 512 * 1024;
+pub(crate) const MAX_PHOTO: usize = 512 * 1024;
 
 /// One card: its address on the server, its version, and who it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,7 +306,7 @@ async fn fetch_photos(cards: &mut [(Card, Option<String>)]) {
     let fetched: Vec<(usize, Option<Vec<u8>>)> = futures::stream::iter(wanted)
         .map(|(i, url)| {
             let http = http.clone();
-            async move { (i, fetch_photo(&http, &url).await) }
+            async move { (i, crate::http::fetch_image(&http, &url, MAX_PHOTO).await) }
         })
         .buffer_unordered(6)
         .collect()
@@ -314,31 +314,6 @@ async fn fetch_photos(cards: &mut [(Card, Option<String>)]) {
     for (i, photo) in fetched {
         cards[i].0.photo = photo;
     }
-}
-
-/// One photo from the web: an image of at most [`MAX_PHOTO`] bytes.
-async fn fetch_photo(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
-    let url = reqwest::Url::parse(url).ok()?;
-    if url.scheme() != "https" || !crate::http::is_public_url(&url) {
-        return None;
-    }
-    let mut response = http.get(url).send().await.ok()?;
-    let is_image = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|t| t.to_str().ok())
-        .is_some_and(|t| t.starts_with("image/"));
-    if !response.status().is_success() || !is_image {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > MAX_PHOTO {
-            return None;
-        }
-    }
-    (!bytes.is_empty()).then_some(bytes)
 }
 
 async fn multiget(dav: &Dav, book: &Url, hrefs: &[String]) -> Result<Vec<Card>> {

@@ -189,6 +189,18 @@ CREATE INDEX refs_by_message ON refs (message_id);
 UPDATE address_book SET etag = NULL;
 DELETE FROM address_book_sync;
 "#,
+    r#"
+-- Colleagues' photos from the organization's directory (Google
+-- Workspace), by lower-case address; `url` tells when one changed.
+CREATE TABLE directory_photo (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email      TEXT NOT NULL,
+    url        TEXT NOT NULL,
+    photo      BLOB NOT NULL,
+    PRIMARY KEY (account_id, email)
+);
+CREATE INDEX directory_photo_by_email ON directory_photo (email);
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
@@ -503,7 +515,10 @@ impl Db {
     /// their address).
     pub fn book_contacts(&self) -> Result<Vec<crate::models::BookContact>> {
         let mut stmt = self.conn.prepare(
-            "SELECT account_id, href, name, email, photo IS NOT NULL FROM address_book
+            "SELECT account_id, href, name, email,
+                    photo IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM directory_photo d WHERE d.email = lower(address_book.email))
+               FROM address_book
              ORDER BY account_id, href, rowid",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -539,16 +554,64 @@ impl Db {
     }
 
     /// The photo on an address-book card with this address, if any.
+    /// The photo for this address: on its address-book card, else from
+    /// the organization's directory.
     pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT photo FROM address_book
-                 WHERE lower(email) = lower(?1) AND photo IS NOT NULL LIMIT 1",
+                "SELECT photo FROM (
+                     SELECT photo, 0 AS rank FROM address_book
+                      WHERE lower(email) = lower(?1) AND photo IS NOT NULL
+                     UNION ALL
+                     SELECT photo, 1 FROM directory_photo WHERE email = lower(?1)
+                 ) ORDER BY rank LIMIT 1",
                 [email],
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// The directory photos kept for the account: address → photo URL.
+    pub fn directory_photo_urls(
+        &self,
+        account: AccountId,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        Ok(self
+            .conn
+            .prepare("SELECT email, url FROM directory_photo WHERE account_id = ?1")?
+            .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps the account's directory photos: `fresh` (address, URL, photo)
+    /// are saved, and only the addresses in `keep` stay.
+    pub fn apply_directory_photos(
+        &mut self,
+        account: AccountId,
+        fresh: &[(String, String, Vec<u8>)],
+        keep: &std::collections::HashSet<String>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let saved: Vec<String> = tx
+            .prepare("SELECT email FROM directory_photo WHERE account_id = ?1")?
+            .query_map([account], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for email in saved.iter().filter(|e| !keep.contains(*e)) {
+            tx.execute(
+                "DELETE FROM directory_photo WHERE account_id = ?1 AND email = ?2",
+                params![account, email],
+            )?;
+        }
+        for (email, url, photo) in fresh {
+            tx.execute(
+                "INSERT INTO directory_photo (account_id, email, url, photo) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (account_id, email) DO UPDATE SET url = excluded.url, photo = excluded.photo",
+                params![account, email, url, photo],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Forgets address books the server no longer has.
@@ -2003,6 +2066,43 @@ mod tests {
         assert_eq!(subjects("100%"), ["100% off_sale"]);
         assert!(subjects("off%sale").is_empty(), "wildcards are literal");
         assert!(subjects("   ").is_empty());
+    }
+
+    #[test]
+    fn directory_photos_stand_in_when_the_card_has_none() {
+        let mut db = Db::in_memory().unwrap();
+        let account = db
+            .insert_account(&crate::config::guess_config("Me", "me@example.org"))
+            .unwrap();
+        let keep: std::collections::HashSet<String> =
+            ["ada@example.org".to_owned(), "bob@example.org".to_owned()].into();
+        db.apply_directory_photos(
+            account.id,
+            &[
+                (
+                    "ada@example.org".into(),
+                    "https://p/ada".into(),
+                    b"ADA".to_vec(),
+                ),
+                (
+                    "bob@example.org".into(),
+                    "https://p/bob".into(),
+                    b"BOB".to_vec(),
+                ),
+            ],
+            &keep,
+        )
+        .unwrap();
+        assert_eq!(
+            db.contact_photo("Ada@Example.org").unwrap().as_deref(),
+            Some(&b"ADA"[..])
+        );
+        assert_eq!(db.directory_photo_urls(account.id).unwrap().len(), 2);
+        // Bob left the organization.
+        let keep: std::collections::HashSet<String> = ["ada@example.org".to_owned()].into();
+        db.apply_directory_photos(account.id, &[], &keep).unwrap();
+        assert_eq!(db.contact_photo("bob@example.org").unwrap(), None);
+        assert!(db.contact_photo("ada@example.org").unwrap().is_some());
     }
 
     #[test]
