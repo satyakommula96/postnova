@@ -76,6 +76,28 @@
     <color type="primary" scheme_preference="dark">#3B2E8C</color>
   </branding>
   <releases>
+    <release version="0.4.0" date="2026-12-09">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>A Calendar tab: day, week and month views of every account's calendars, Google's included</li>
+          <li>Add, change and delete events, repeating ones too; drag an event to a new time; pick dates from a small month</li>
+          <li>Invite guests: they get an invitation, an update or a cancellation by email when the server does not send one itself</li>
+          <li>Meeting reminders with Snooze, and Join for Meet, Zoom, Teams and other meeting links</li>
+          <li>A Contacts panel with the address books' people and their photos, including colleagues from the Google Workspace directory</li>
+          <li>A bar on the left to switch between Mail, Calendar and Contacts; Settings and Quit under its gear</li>
+          <li>Address books and calendars of the big providers, and answered invitations go into your calendar</li>
+          <li>Continue with Google, Microsoft, Yahoo or iCloud; remove an account from Settings</li>
+          <li>Blocked senders are filtered on the server (Sieve); colours for folders and labels</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>First syncs no longer freeze the window; removing an account no longer takes minutes</li>
+          <li>Drafts show how many there are and save faster</li>
+          <li>Readable columns in reports, and spreadsheet tables that fit</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-06">
       <description>
         <p>New:</p>
