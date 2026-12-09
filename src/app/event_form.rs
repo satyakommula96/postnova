@@ -13,8 +13,8 @@ use cosmic::widget::{self, icon};
 use mail_core::caldav::AgendaItem;
 use mail_core::calendar::When;
 use mail_core::calendar::edit::{Draft, Repeat, Scope};
-use mail_core::models::AccountId;
-use mail_core::service::EventChange;
+use mail_core::models::{AccountId, Address};
+use mail_core::service::{EventChange, InviteWording};
 
 use super::{App, CalMsg, Drawer, Message};
 use crate::fl;
@@ -55,8 +55,21 @@ pub struct EventForm {
     repeat_changed: bool,
     /// A rule the form cannot show, kept unless changed.
     custom_rule: bool,
+    /// The people invited (not the organizer).
+    guests: Vec<Address>,
+    guests_changed: bool,
+    guest_input: String,
+    /// The date being picked in the small month, and the month shown.
+    picking: Option<(Which, NaiveDate)>,
     saving: bool,
     error: Option<String>,
+}
+
+/// The start or the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    Start,
+    End,
 }
 
 impl std::fmt::Debug for EventForm {
@@ -80,6 +93,13 @@ pub enum FormMsg {
     Calendar(usize),
     Alarm(usize),
     Repeat(usize),
+    GuestInput(String),
+    AddGuest,
+    RemoveGuest(usize),
+    /// Opens (or closes) the small month for a date.
+    Pick(Which),
+    PickMonth(NaiveDate),
+    PickDay(NaiveDate),
 }
 
 fn alarm_label(alarm: Option<i64>) -> String {
@@ -179,7 +199,22 @@ impl EventForm {
             repeat
         };
         let item = original.as_ref();
+        // The guests: everyone invited but the organizer.
+        let guests = item
+            .map(|i| {
+                let organizer = i.organizer.as_ref().map(|o| o.email.to_lowercase());
+                i.attendees
+                    .iter()
+                    .map(|a| a.address.clone())
+                    .filter(|a| Some(a.email.to_lowercase()) != organizer)
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
+            guests,
+            guests_changed: false,
+            guest_input: String::new(),
+            picking: None,
             account,
             calendars,
             calendar_labels,
@@ -251,6 +286,8 @@ impl EventForm {
             repeat: (self.repeat_changed
                 && !(self.custom_rule && self.repeat == self.repeat_labels.len() - 1))
                 .then_some(repeat),
+            guests: self.guests_changed.then(|| self.guests.clone()),
+            organizer: None,
         })
     }
 }
@@ -384,6 +421,69 @@ impl App {
                 form.repeat = i;
                 form.repeat_changed = true;
             }
+            FormMsg::GuestInput(t) => {
+                // A comma or a space ends an address.
+                if t.ends_with([',', ' ', ';']) {
+                    form.guest_input = t.trim_end_matches([',', ' ', ';']).to_owned();
+                    return self.on_event_form(FormMsg::AddGuest);
+                }
+                form.guest_input = t;
+            }
+            FormMsg::AddGuest => {
+                for email in form.guest_input.clone().split([',', ';', ' ']) {
+                    let email = email.trim().trim_matches(['<', '>']);
+                    if email.is_empty() {
+                        continue;
+                    }
+                    if !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+                        form.error = Some(fl!("event-bad-guest", address = email.to_owned()));
+                        return Task::none();
+                    }
+                    if !form
+                        .guests
+                        .iter()
+                        .any(|g| g.email.eq_ignore_ascii_case(email))
+                    {
+                        form.guests.push(Address {
+                            name: None,
+                            email: email.to_owned(),
+                        });
+                        form.guests_changed = true;
+                    }
+                }
+                form.guest_input.clear();
+            }
+            FormMsg::RemoveGuest(i) => {
+                if i < form.guests.len() {
+                    form.guests.remove(i);
+                    form.guests_changed = true;
+                }
+            }
+            FormMsg::Pick(which) => {
+                let current = match which {
+                    Which::Start => parse_date(&form.start_date),
+                    Which::End => parse_date(&form.end_date),
+                };
+                form.picking = match form.picking {
+                    Some((open, _)) if open == which => None,
+                    _ => Some((which, current.unwrap_or_else(|| Local::now().date_naive()))),
+                };
+            }
+            FormMsg::PickMonth(month) => {
+                if let Some((_, shown)) = form.picking.as_mut() {
+                    *shown = month;
+                }
+            }
+            FormMsg::PickDay(day) => {
+                let Some((which, _)) = form.picking.take() else {
+                    return Task::none();
+                };
+                let text = date_text(day);
+                return self.on_event_form(match which {
+                    Which::Start => FormMsg::StartDate(text),
+                    Which::End => FormMsg::EndDate(text),
+                });
+            }
         }
         Task::none()
     }
@@ -404,6 +504,15 @@ impl App {
         };
         form.saving = true;
         let account = form.account;
+        let mut draft = draft;
+        draft.organizer = self
+            .accounts
+            .iter()
+            .find(|a| a.id == account)
+            .map(|a| Address {
+                name: Some(a.config.name.clone()).filter(|n| !n.is_empty()),
+                email: a.config.email.clone(),
+            });
         let change = match &form.original {
             None => EventChange::Create {
                 calendar: form.calendars[form.calendar].1.clone(),
@@ -419,6 +528,34 @@ impl App {
             },
         };
         change_task(service, account, change)
+    }
+
+    /// Saves an event dragged to another time (that occurrence alone,
+    /// for a recurring one).
+    pub(super) fn save_move(&mut self, item: &AgendaItem, to: &AgendaItem) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        let draft = Draft {
+            summary: item.summary.clone(),
+            location: item.location.clone().unwrap_or_default(),
+            description: item.description.clone().unwrap_or_default(),
+            start: to.start,
+            end: to.end.unwrap_or(to.start),
+            alarm: None,
+            repeat: None,
+            guests: None,
+            organizer: None,
+        };
+        let change = EventChange::Edit {
+            calendar: item.calendar.clone(),
+            uid: item.uid.clone(),
+            occurrence: item.recurrence,
+            shown: item.start,
+            scope: Scope::One,
+            draft,
+        };
+        change_task(service, item.account, change)
     }
 
     pub(super) fn delete_event(&mut self, scope: Scope) -> Task<Message> {
@@ -438,15 +575,30 @@ impl App {
         change_task(service, item.account, change)
     }
 
-    pub(super) fn on_event_saved(&mut self, result: Result<(), String>) -> Task<Message> {
+    pub(super) fn on_event_saved(&mut self, result: Result<usize, String>) -> Task<Message> {
         self.calendar.deleting = false;
+        self.calendar.drag = None;
         match result {
-            Ok(()) => {
+            Ok(emailed) => {
+                let told = if emailed > 0 {
+                    self.toasts
+                        .push(widget::toaster::Toast::new(fl!(
+                            "guests-emailed",
+                            count = emailed
+                        )))
+                        .map(cosmic::Action::App)
+                } else {
+                    Task::none()
+                };
                 self.calendar.form = None;
                 self.calendar.selected = None;
                 self.drawer = None;
                 self.core.set_show_context(false);
-                Task::batch([self.on_calendar(CalMsg::Refresh), self.fetch_upcoming(true)])
+                Task::batch([
+                    told,
+                    self.on_calendar(CalMsg::Refresh),
+                    self.fetch_upcoming(true),
+                ])
             }
             Err(e) => {
                 let message = if e.contains("412") {
@@ -500,16 +652,29 @@ impl App {
                 .push(widget::space::horizontal())
                 .push(widget::toggler(form.all_day).on_toggle(move |on| send(FormMsg::AllDay(on)))),
         );
-        let when = |date: &str,
-                    time: &str,
-                    on_date: fn(String) -> FormMsg,
-                    on_time: fn(String) -> FormMsg| {
-            let mut row = widget::row::with_capacity(2)
+        let week_start = self.week_start();
+        // A date (with the small month to pick it, when open) and a time.
+        let when = |which: Which, date: &str, time: &str| {
+            let on_date = move |t| match which {
+                Which::Start => FormMsg::StartDate(t),
+                Which::End => FormMsg::EndDate(t),
+            };
+            let on_time = move |t| match which {
+                Which::Start => FormMsg::StartTime(t),
+                Which::End => FormMsg::EndTime(t),
+            };
+            let mut row = widget::row::with_capacity(3)
                 .spacing(spacing.space_xs)
+                .align_y(Alignment::Center)
                 .push(
                     widget::text_input("2026-12-31", date.to_owned())
                         .on_input(move |t| send(on_date(t)))
                         .width(Length::FillPortion(3)),
+                )
+                .push(
+                    widget::button::icon(icon::from_name("x-office-calendar-symbolic"))
+                        .tooltip(fl!("event-pick-date"))
+                        .on_press(send(FormMsg::Pick(which))),
                 );
             if !form.all_day {
                 row = row.push(
@@ -518,30 +683,39 @@ impl App {
                         .width(Length::FillPortion(2)),
                 );
             }
-            row
+            let mut column = widget::column::with_capacity(2)
+                .spacing(spacing.space_xxs)
+                .push(row);
+            if let Some((open, shown)) = form.picking
+                && open == which
+            {
+                let selected = parse_date(date).unwrap_or(shown);
+                column = column.push(
+                    widget::container(super::calendar::month_picker(
+                        shown,
+                        selected,
+                        week_start,
+                        move |day| send(FormMsg::PickDay(day)),
+                        move |month| send(FormMsg::PickMonth(month)),
+                    ))
+                    .padding(spacing.space_xs)
+                    .class(cosmic::theme::Container::Card),
+                );
+            }
+            column
         };
         column = column
             .push(
                 widget::column::with_capacity(2)
                     .spacing(spacing.space_xxxs)
                     .push(label(fl!("event-starts")))
-                    .push(when(
-                        &form.start_date,
-                        &form.start_time,
-                        FormMsg::StartDate,
-                        FormMsg::StartTime,
-                    )),
+                    .push(when(Which::Start, &form.start_date, &form.start_time)),
             )
             .push(
                 widget::column::with_capacity(2)
                     .spacing(spacing.space_xxxs)
                     .push(label(fl!("event-ends")))
-                    .push(when(
-                        &form.end_date,
-                        &form.end_time,
-                        FormMsg::EndDate,
-                        FormMsg::EndTime,
-                    )),
+                    .push(when(Which::End, &form.end_date, &form.end_time)),
             )
             .push(
                 widget::text_input(fl!("event-location"), &form.location)
@@ -559,6 +733,33 @@ impl App {
                             .padding(spacing.space_xs),
                     ),
             )
+            .push({
+                // The people invited, and a field to add more.
+                let mut guests = widget::column::with_capacity(form.guests.len() + 2)
+                    .spacing(spacing.space_xxs)
+                    .push(label(fl!("event-guests-label")));
+                for (i, guest) in form.guests.iter().enumerate() {
+                    guests = guests.push(
+                        widget::row::with_capacity(2)
+                            .spacing(spacing.space_xs)
+                            .align_y(Alignment::Center)
+                            .push(
+                                widget::text::body(guest.display().to_owned()).width(Length::Fill),
+                            )
+                            .push(
+                                widget::button::icon(icon::from_name("window-close-symbolic"))
+                                    .tooltip(fl!("event-remove-guest"))
+                                    .on_press(send(FormMsg::RemoveGuest(i))),
+                            ),
+                    );
+                }
+                guests.push(
+                    widget::text_input(fl!("event-add-guest"), &form.guest_input)
+                        .leading_icon(icon::from_name("contact-new-symbolic").size(16).into())
+                        .on_input(move |t| send(FormMsg::GuestInput(t)))
+                        .on_submit(move |_| send(FormMsg::AddGuest)),
+                )
+            })
             .push(
                 widget::row::with_capacity(2)
                     .spacing(spacing.space_s)
@@ -621,9 +822,15 @@ fn change_task(
     account: AccountId,
     change: EventChange,
 ) -> Task<Message> {
+    let wording = InviteWording {
+        invitation: fl!("invitation-subject"),
+        updated: fl!("invitation-updated-subject"),
+        cancelled: fl!("invitation-cancelled-subject"),
+        not_sent: fl!("invitation-not-sent"),
+    };
     cosmic::task::future(async move {
         let result = service
-            .change_event(account, change)
+            .change_event(account, change, &wording)
             .await
             .map_err(|e| e.to_string());
         Message::Calendar(CalMsg::Saved(result))

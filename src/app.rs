@@ -274,7 +274,6 @@ pub enum PdfFor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawer {
     Outbox,
-    Agenda,
     Contacts,
     /// The calendar's chosen event.
     Event,
@@ -347,9 +346,6 @@ pub enum Message {
     /// A signed or encrypted message was checked / opened.
     Unlocked(MessageId, Result<mail_core::crypto::Unlocked, String>),
     OpenOutbox,
-    /// Shows the agenda: the events of the coming week.
-    OpenAgenda,
-    AgendaLoaded(Result<Vec<mail_core::caldav::AgendaItem>, String>),
     /// Shows the address books' contacts.
     OpenContacts,
     ContactsLoaded(Result<Vec<BookContact>, String>),
@@ -755,8 +751,6 @@ pub struct App {
     section: Section,
     calendar: calendar::CalendarState,
     reminders: reminders::State,
-    /// The agenda's events: `None` while they load.
-    agenda: Option<Result<Vec<mail_core::caldav::AgendaItem>, String>>,
     /// The address books' cards: `None` while they load.
     contacts: Option<Result<Vec<BookContact>, String>>,
     contacts_filter: String,

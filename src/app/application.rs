@@ -147,7 +147,6 @@ impl cosmic::Application for App {
             section: Section::Mail,
             calendar: Default::default(),
             reminders: Default::default(),
-            agenda: None,
             contacts: None,
             contacts_filter: String::new(),
             ahead: None,
@@ -364,6 +363,20 @@ impl cosmic::Application for App {
                 _ => None,
             },
         ));
+        // Following the pointer while an event is dragged.
+        if self.calendar.drag.as_ref().is_some_and(|d| d.following()) {
+            subs.push(cosmic::iced::event::listen_with(
+                |event, _, _| match event {
+                    cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::CursorMoved {
+                        position,
+                    }) => Some(Message::Calendar(CalMsg::DragMove(position.x, position.y))),
+                    cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonReleased(
+                        cosmic::iced::mouse::Button::Left,
+                    )) => Some(Message::Calendar(CalMsg::DragEnd)),
+                    _ => None,
+                },
+            ));
+        }
         if self.resizing.is_some() {
             subs.push(cosmic::iced::event::listen_with(
                 |event, _, _| match event {
@@ -490,9 +503,6 @@ impl cosmic::Application for App {
         match self.drawer.filter(|_| self.core.show_context()) {
             Some(Drawer::Outbox) => {
                 context_drawer(self.outbox_view(), Message::CloseDrawer).title(fl!("outbox"))
-            }
-            Some(Drawer::Agenda) => {
-                context_drawer(self.agenda_view(), Message::CloseDrawer).title(fl!("agenda"))
             }
             Some(Drawer::Contacts) => {
                 context_drawer(self.contacts_view(), Message::CloseDrawer).title(fl!("contacts"))
