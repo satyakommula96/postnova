@@ -53,7 +53,7 @@ pub async fn calendars(dav: &Dav, start: &Url) -> Result<Vec<Url>> {
 }
 
 /// `#RRGGBB` or `#RRGGBBAA` (the alpha is left out).
-fn parse_color(text: &str) -> Option<[u8; 3]> {
+pub(crate) fn parse_color(text: &str) -> Option<[u8; 3]> {
     let hex = text.trim().strip_prefix('#')?;
     if !matches!(hex.len(), 6 | 8) || !hex.is_ascii() {
         return None;
@@ -240,6 +240,12 @@ pub struct AgendaItem {
     pub description: Option<String>,
     pub start: When,
     pub end: Option<When>,
+    /// Reminders: minutes before the start.
+    pub alarms: Vec<i64>,
+    /// Its video meeting's address, given or found in its text.
+    pub meeting: Option<String>,
+    pub organizer: Option<crate::models::Address>,
+    pub attendees: Vec<crate::calendar::Attendee>,
 }
 
 impl AgendaItem {
@@ -288,9 +294,11 @@ fn range_body(from: DateTime<Utc>, to: DateTime<Utc>, expand: bool) -> String {
     )
 }
 
-/// The events between `from` and `to` in `calendars`, earliest first.
-/// Recurring events come expanded into their occurrences (RFC 4791 9.6.5);
-/// cancelled ones are left out.
+/// The events between `from` and `to` in `calendars`, earliest first;
+/// cancelled ones are left out. Recurring events are expanded here: a
+/// server's own expansion (RFC 4791 9.6.5) gives every time in UTC, and
+/// some turn whole days into midnights. Only events whose rule is not
+/// understood here are asked for again, expanded by the server.
 pub async fn events_between(
     dav: &Dav,
     account: AccountId,
@@ -300,29 +308,31 @@ pub async fn events_between(
 ) -> Result<Vec<AgendaItem>> {
     let mut items = Vec::new();
     for calendar in calendars {
-        let found = match dav
-            .multistatus("REPORT", calendar, "1", range_body(from, to, true))
-            .await
-        {
-            Ok((_, found)) => found,
-            // A server that refuses to expand: ask for the events as they
-            // are; their rules are worked out here.
-            Err(Error::Dav(400 | 403 | 415 | 422 | 501)) => {
-                dav.multistatus("REPORT", calendar, "1", range_body(from, to, false))
-                    .await?
-                    .1
-            }
-            Err(e) => return Err(e),
-        };
+        let (_, found) = dav
+            .multistatus("REPORT", calendar, "1", range_body(from, to, false))
+            .await?;
+        let mut unexpanded = Vec::new();
         for r in &found.responses {
             if let Some(data) = r.prop("calendar-data") {
-                items.extend(agenda_items(
-                    account,
-                    calendar.as_str(),
-                    &data.text,
-                    from,
-                    to,
-                ));
+                let (mine, left) = agenda_items(account, calendar.as_str(), &data.text, from, to);
+                items.extend(mine);
+                unexpanded.extend(left);
+            }
+        }
+        if unexpanded.is_empty() {
+            continue;
+        }
+        // A server that refuses to expand: those events show once.
+        let Ok((_, expanded)) = dav
+            .multistatus("REPORT", calendar, "1", range_body(from, to, true))
+            .await
+        else {
+            continue;
+        };
+        for r in &expanded.responses {
+            if let Some(data) = r.prop("calendar-data") {
+                let (theirs, _) = agenda_items(account, calendar.as_str(), &data.text, from, to);
+                items.extend(theirs.into_iter().filter(|i| unexpanded.contains(&i.uid)));
             }
         }
     }
@@ -330,14 +340,17 @@ pub async fn events_between(
     Ok(items)
 }
 
-/// The events of one calendar object that fall between `from` and `to`.
+/// The events of one calendar object that fall between `from` and `to`,
+/// and the UIDs of recurring events whose rule is not understood (left
+/// out, for the server to expand).
 fn agenda_items(
     account: AccountId,
     calendar: &str,
     ics: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
-) -> Vec<AgendaItem> {
+) -> (Vec<AgendaItem>, Vec<String>) {
+    let mut unexpanded = Vec::new();
     let events = Invite::events(ics);
     // Occurrences replaced by an event of their own (moved, or cancelled).
     let replaced: Vec<(String, DateTime<Utc>)> = events
@@ -358,6 +371,13 @@ fn agenda_items(
             description: e.description.clone(),
             start,
             end,
+            alarms: e.alarms.clone(),
+            meeting: e.conference.clone().or_else(|| {
+                meeting_link(e.location.as_deref())
+                    .or_else(|| meeting_link(e.description.as_deref()))
+            }),
+            organizer: e.organizer.clone(),
+            attendees: e.attendees.clone(),
         };
         // A server that did not expand a recurring event sends its rule:
         // the occurrences are worked out here.
@@ -366,6 +386,10 @@ fn agenda_items(
         } else {
             None
         };
+        if occurrences.is_none() && e.recurrence_id.is_none() && e.rrule.is_some() {
+            unexpanded.push(e.uid.clone());
+            continue;
+        }
         match occurrences {
             Some(starts) => {
                 let length = e.end.map(|end| moment(&end) - moment(&start));
@@ -391,7 +415,37 @@ fn agenda_items(
         })
         .collect();
     items.sort_by_key(|i| (i.span().0, i.summary.clone()));
-    items
+    (items, unexpanded)
+}
+
+/// Hosts of video meetings, whose links are a meeting's to join.
+const MEETING_HOSTS: [&str; 7] = [
+    "meet.google.com",
+    "zoom.us",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "webex.com",
+    "whereby.com",
+    "meet.jit.si",
+];
+
+/// The first video-meeting link in `text`.
+pub fn meeting_link(text: Option<&str>) -> Option<String> {
+    text?
+        .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '(' | ')'))
+        .map(|w| w.trim_end_matches(['.', ',', ';']))
+        .filter(|w| w.starts_with("https://"))
+        .find(|w| {
+            url::Url::parse(w)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .is_some_and(|h| {
+                    MEETING_HOSTS
+                        .iter()
+                        .any(|m| h == *m || h.ends_with(&format!(".{m}")))
+                })
+        })
+        .map(str::to_owned)
 }
 
 /// `when` moved on by `length`, keeping its kind.
@@ -456,6 +510,69 @@ mod tests {
         assert_eq!(parse_color("blue"), None);
     }
 
+    #[test]
+    fn reminders_and_meeting_links_come_with_the_event() {
+        let at = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Sync\r\n\
+            DTSTART:20261208T090000Z\r\nDTEND:20261208T093000Z\r\n\
+            X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r\n\
+            BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+            BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER;RELATED=START:-P1D\r\nEND:VALARM\r\n\
+            BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261208T080000Z\r\nEND:VALARM\r\n\
+            END:VEVENT\r\nBEGIN:VEVENT\r\nUID:b\r\nSUMMARY:Call\r\n\
+            DTSTART:20261208T120000Z\r\n\
+            DESCRIPTION:Join: <https://acme.zoom.us/j/123?pwd=x>. Or https://example.org/x\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (items, _) = agenda_items(1, "/cal/", ics, at(7, 0), at(9, 0));
+        assert_eq!(items[0].alarms, [10, 1440]);
+        assert_eq!(
+            items[0].meeting.as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        assert!(items[1].alarms.is_empty());
+        assert_eq!(
+            items[1].meeting.as_deref(),
+            Some("https://acme.zoom.us/j/123?pwd=x")
+        );
+        assert_eq!(meeting_link(Some("https://example.org/zoom.us")), None);
+    }
+
+    #[tokio::test]
+    async fn whole_days_stay_whole_and_only_strange_rules_go_to_the_server() {
+        // The server's expansion turns whole days into midnights in UTC.
+        let calendar = crate::dav::serve("/cal/", |_, body| {
+            let ics = if body.contains("expand") {
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:off\r\nSUMMARY:Offsite\r\n\
+                 DTSTART:20261216T000000Z\r\nDTEND:20261218T000000Z\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:odd\r\nSUMMARY:Odd\r\nDTSTART:20261208T090000Z\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            } else {
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:off\r\nSUMMARY:Offsite\r\n\
+                 DTSTART;VALUE=DATE:20261216\r\nDTEND;VALUE=DATE:20261218\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:odd\r\nSUMMARY:Odd\r\nDTSTART:20261201T090000Z\r\n\
+                 RRULE:FREQ=HOURLY;INTERVAL=170\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            };
+            (
+                207,
+                format!(
+                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/a.ics</d:href><d:propstat><d:prop><c:calendar-data>{ics}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+                ),
+            )
+        })
+        .await;
+        let dav = Dav::new("me", &crate::backend::Credential::Token("t".into())).unwrap();
+        let from = Utc.with_ymd_and_hms(2026, 12, 7, 0, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap();
+        let items = events_between(&dav, 1, &[calendar], from, to)
+            .await
+            .unwrap();
+        let got: Vec<(&str, bool)> = items
+            .iter()
+            .map(|i| (i.summary.as_str(), i.all_day()))
+            .collect();
+        assert_eq!(got, [("Odd", false), ("Offsite", true)]);
+    }
+
     #[tokio::test]
     async fn a_calendar_that_will_not_expand_is_asked_again() {
         let calendar = crate::dav::serve("/cal/", |_, body| {
@@ -502,7 +619,7 @@ mod tests {
             BEGIN:VEVENT\r\nUID:s\r\nSUMMARY:Standup\r\nRECURRENCE-ID:20261209T090000Z\r\n\
             DTSTART:20261209T090000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
             END:VCALENDAR\r\n";
-        let items = agenda_items(1, "/cal/", ics, at(12, 7, 0, 0), at(12, 12, 0, 0));
+        let (items, _) = agenda_items(1, "/cal/", ics, at(12, 7, 0, 0), at(12, 12, 0, 0));
         let got: Vec<_> = items
             .iter()
             .map(|i| (i.summary.as_str(), i.span().0, i.span().1))
@@ -532,7 +649,7 @@ mod tests {
             BEGIN:VEVENT\r\nUID:c\r\nSUMMARY:Off\r\nSTATUS:CANCELLED\r\nDTSTART:20261207T110000Z\r\nEND:VEVENT\r\n\
             BEGIN:VEVENT\r\nUID:d\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20261208\r\nDTEND;VALUE=DATE:20261210\r\nEND:VEVENT\r\n\
             END:VCALENDAR\r\n";
-        let items = agenda_items(1, "/cal/", ics, at(7, 0), at(14, 0));
+        let (items, _) = agenda_items(1, "/cal/", ics, at(7, 0), at(14, 0));
         let names: Vec<_> = items.iter().map(|i| i.summary.as_str()).collect();
         assert_eq!(names, ["In", "Holiday"]);
         assert!(items[1].all_day());
