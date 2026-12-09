@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
-use cosmic::app::context_drawer::{self, ContextDrawer};
 use cosmic::app::{Core, Task};
 use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
+use cosmic::widget::{ContextDrawer, context_drawer, context_drawer_disabled};
 use mail_core::MailService;
 use mail_core::events::Event;
 use mail_core::models::*;
