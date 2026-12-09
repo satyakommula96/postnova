@@ -59,6 +59,30 @@ pub struct CalendarState {
     pub confirm_delete: bool,
     pub deleting: bool,
     pub delete_error: Option<String>,
+    /// An event being dragged to another time.
+    pub drag: Option<Drag>,
+}
+
+/// Dragging an event in the week or the day.
+#[derive(Debug)]
+pub struct Drag {
+    item: AgendaItem,
+    /// Where the pointer was first seen.
+    origin: Option<(f32, f32)>,
+    /// How far a day is, across.
+    day_width: f32,
+    /// Moved further than a click.
+    moved: bool,
+    /// The event at its new time, as shown.
+    preview: Option<AgendaItem>,
+    /// Being saved: no longer following the pointer.
+    saving: bool,
+}
+
+impl Drag {
+    pub fn following(&self) -> bool {
+        !self.saving
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -87,14 +111,23 @@ pub enum CalMsg {
     Form(super::event_form::FormMsg),
     Save(Scope),
     CloseForm,
-    Saved(Result<(), String>),
+    /// How many guests were emailed, or why it failed.
+    Saved(Result<usize, String>),
     /// Asks (or stops asking) whether to delete the selected event.
     AskDelete(bool),
     Delete(Scope),
+    /// The pointer went down on an event.
+    DragStart(Box<AgendaItem>),
+    /// The pointer moved (window position).
+    DragMove(f32, f32),
+    /// The pointer came up.
+    DragEnd,
 }
 
 /// Height of an hour in the week view.
 const HOUR: f32 = 48.0;
+/// Width of the hours' labels beside the week and the day.
+const GUTTER: f32 = 48.0;
 /// Events shown in a month's day before "+n more".
 const PER_DAY: usize = 3;
 /// For calendars without a colour of their own.
@@ -108,7 +141,7 @@ const PALETTE: [[u8; 3]; 6] = [
 ];
 
 impl App {
-    fn week_start(&self) -> Weekday {
+    pub(super) fn week_start(&self) -> Weekday {
         if self.settings.week_starts_sunday {
             Weekday::Sun
         } else {
@@ -134,11 +167,6 @@ impl App {
         }
         if self.calendar.anchor.is_none() {
             self.calendar.anchor = Some(Local::now().date_naive());
-        }
-        // The agenda is the calendar's own summary: not both at once.
-        if self.drawer == Some(Drawer::Agenda) {
-            self.drawer = None;
-            self.core.set_show_context(false);
         }
         Task::batch([self.load_month(), self.scroll_week()])
     }
@@ -202,6 +230,74 @@ impl App {
                 return Task::none();
             }
             CalMsg::Delete(scope) => return self.delete_event(scope),
+            CalMsg::DragStart(item) => {
+                let days = match self.calendar.view {
+                    CalView::Week => 7.0,
+                    _ => 1.0,
+                };
+                // The hours' width: the window less the bar of spaces,
+                // the small month, the margins and the hours' labels.
+                let spacing = cosmic::theme::spacing();
+                let sidebar = if self.core.is_condensed() || self.drawer.is_some() {
+                    0.0
+                } else {
+                    self.settings.sidebar_width + super::SPLITTER
+                };
+                let used = super::layout::RAIL
+                    + sidebar
+                    + 16.0
+                    + 2.0 * f32::from(spacing.space_s)
+                    + GUTTER
+                    + 12.0;
+                self.calendar.drag = Some(Drag {
+                    item: *item,
+                    origin: None,
+                    day_width: ((self.window_width - used) / days).max(40.0),
+                    moved: false,
+                    preview: None,
+                    saving: false,
+                });
+                return Task::none();
+            }
+            CalMsg::DragMove(x, y) => {
+                let view = self.calendar.view;
+                if let Some(drag) = self.calendar.drag.as_mut().filter(|d| !d.saving) {
+                    let (ox, oy) = *drag.origin.get_or_insert((x, y));
+                    let (dx, dy) = (x - ox, y - oy);
+                    if dx.abs() > 4.0 || dy.abs() > 4.0 {
+                        drag.moved = true;
+                    }
+                    if drag.moved {
+                        let minutes = ((dy / HOUR * 60.0 / 15.0).round() as i64) * 15;
+                        let days = if view == CalView::Week {
+                            (dx / drag.day_width).round() as i64
+                        } else {
+                            0
+                        };
+                        let delta = Duration::days(days) + Duration::minutes(minutes);
+                        drag.preview = Some(moved(&drag.item, delta));
+                    }
+                }
+                return Task::none();
+            }
+            CalMsg::DragEnd => {
+                let Some(drag) = self.calendar.drag.as_mut().filter(|d| !d.saving) else {
+                    return Task::none();
+                };
+                if !drag.moved {
+                    let item = drag.item.clone();
+                    self.calendar.drag = None;
+                    return self.on_calendar(CalMsg::Open(Box::new(item)));
+                }
+                let Some(preview) = drag.preview.clone().filter(|p| p.start != drag.item.start)
+                else {
+                    self.calendar.drag = None;
+                    return Task::none();
+                };
+                drag.saving = true;
+                let item = drag.item.clone();
+                return self.save_move(&item, &preview);
+            }
             CalMsg::Open(item) => {
                 self.calendar.confirm_delete = false;
                 self.calendar.delete_error = None;
@@ -564,7 +660,6 @@ impl App {
         let spacing = cosmic::theme::spacing();
         let today = Local::now().date_naive();
         let can_add = !self.writable_calendars().is_empty();
-        const GUTTER: f32 = 48.0;
 
         // Day names, then the whole-day events.
         let mut names = widget::row::with_capacity(8)
@@ -630,7 +725,20 @@ impl App {
                 };
                 column.push(slot)
             });
-            let timed: Vec<&AgendaItem> = items.iter().copied().filter(|i| !i.all_day()).collect();
+            // The event being dragged shows at its new time.
+            let preview = self.calendar.drag.as_ref().and_then(|d| {
+                let shown = d.preview.as_ref()?;
+                Some((&d.item, shown))
+            });
+            let timed: Vec<&AgendaItem> = items
+                .iter()
+                .copied()
+                .filter(|i| !i.all_day())
+                .map(|i| match preview {
+                    Some((dragged, shown)) if same_occurrence(i, dragged) => shown,
+                    _ => i,
+                })
+                .collect();
             let events = self.day_column(&timed, day);
             grid = grid.push(
                 cosmic::iced::widget::Stack::with_children(vec![lines.into(), events])
@@ -722,30 +830,37 @@ impl App {
         if let Some(place) = &item.location {
             text = text.push(widget::text::caption(place.clone()));
         }
-        widget::button::custom(
-            widget::container(text)
-                .padding([2, 4])
-                .width(Length::Fill)
-                .height(Length::Fixed(height - 1.0))
-                .clip(true)
-                .class(cosmic::theme::Container::custom(move |theme| {
-                    let base: Color = theme.cosmic().bg_color().into();
-                    cosmic::iced::widget::container::Style {
-                        background: Some(mix(color, base, 0.75).into()),
-                        border: cosmic::iced::Border {
-                            radius: 4.0.into(),
-                            width: 1.0,
-                            color,
-                        },
-                        ..Default::default()
-                    }
-                })),
-        )
-        .class(cosmic::theme::Button::Text)
-        .padding(0)
-        .width(Length::Fill)
-        .on_press(Message::Calendar(CalMsg::Open(Box::new(item.clone()))))
-        .into()
+        let block = widget::container(text)
+            .padding([2, 4])
+            .width(Length::Fill)
+            .height(Length::Fixed(height - 1.0))
+            .clip(true)
+            .class(cosmic::theme::Container::custom(move |theme| {
+                let base: Color = theme.cosmic().bg_color().into();
+                cosmic::iced::widget::container::Style {
+                    background: Some(mix(color, base, 0.75).into()),
+                    border: cosmic::iced::Border {
+                        radius: 4.0.into(),
+                        width: 1.0,
+                        color,
+                    },
+                    ..Default::default()
+                }
+            }));
+        // Events that can be changed are dragged to another time; a
+        // press without a move opens them.
+        if self.can_edit(item) {
+            return widget::mouse_area(block)
+                .interaction(cosmic::iced::mouse::Interaction::Grab)
+                .on_press(Message::Calendar(CalMsg::DragStart(Box::new(item.clone()))))
+                .into();
+        }
+        widget::button::custom(block)
+            .class(cosmic::theme::Button::Text)
+            .padding(0)
+            .width(Length::Fill)
+            .on_press(Message::Calendar(CalMsg::Open(Box::new(item.clone()))))
+            .into()
     }
 
     /// Beside the calendar: the month to pick a day in, and the calendars
@@ -753,70 +868,13 @@ impl App {
     fn calendar_sidebar(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let anchor = self.anchor();
-        let today = Local::now().date_naive();
-        let days = month_grid(anchor, self.week_start());
-        let mut mini = widget::column::with_capacity(8).spacing(2).push(
-            widget::row::with_capacity(3)
-                .align_y(Alignment::Center)
-                .push(widget::text::heading(anchor.format("%B %Y").to_string()))
-                .push(widget::space::horizontal())
-                .push(
-                    widget::button::icon(icon::from_name("go-previous-symbolic"))
-                        .on_press(Message::Calendar(CalMsg::Pick(add_months(anchor, -1)))),
-                )
-                .push(
-                    widget::button::icon(icon::from_name("go-next-symbolic"))
-                        .on_press(Message::Calendar(CalMsg::Pick(add_months(anchor, 1)))),
-                ),
+        let mini = month_picker(
+            anchor,
+            anchor,
+            self.week_start(),
+            |day| Message::Calendar(CalMsg::Pick(day)),
+            |month| Message::Calendar(CalMsg::Pick(month)),
         );
-        let mut names = widget::row::with_capacity(7);
-        for day in days.iter().take(7) {
-            names = names.push(
-                widget::container(widget::text::caption(
-                    day.format("%a")
-                        .to_string()
-                        .chars()
-                        .take(2)
-                        .collect::<String>(),
-                ))
-                .center_x(Length::FillPortion(1)),
-            );
-        }
-        mini = mini.push(names);
-        for week in days.chunks(7) {
-            let mut row = widget::row::with_capacity(7);
-            for &day in week {
-                let label = widget::text::caption(day.format("%-d").to_string());
-                let label: Element<'_, Message> = if day.month() == anchor.month() {
-                    label.into()
-                } else {
-                    label
-                        .class(cosmic::theme::Text::Custom(|theme| {
-                            cosmic::iced::widget::text::Style {
-                                color: Some(theme.cosmic().palette.neutral_6.into()),
-                                ..Default::default()
-                            }
-                        }))
-                        .into()
-                };
-                let class = if day == anchor {
-                    cosmic::theme::Button::Suggested
-                } else if day == today {
-                    cosmic::theme::Button::Standard
-                } else {
-                    cosmic::theme::Button::Text
-                };
-                row = row.push(
-                    widget::button::custom(widget::container(label).center_x(Length::Fill))
-                        .class(class)
-                        .padding([2, 0])
-                        .width(Length::FillPortion(1))
-                        .on_press(Message::Calendar(CalMsg::Pick(day))),
-                );
-            }
-            mini = mini.push(row);
-        }
-
         let mut list = widget::column::with_capacity(self.calendar.calendars.len() + 4)
             .spacing(spacing.space_xxs)
             .push(widget::text::heading(fl!("calendars")));
@@ -1034,9 +1092,103 @@ impl App {
     }
 }
 
+/// A month to pick a day in: `shown` is the month on show, `selected`
+/// the day picked; `on_month` gets a day of the month moved to.
+pub(crate) fn month_picker<'a>(
+    shown: NaiveDate,
+    selected: NaiveDate,
+    week_start: Weekday,
+    on_pick: impl Fn(NaiveDate) -> Message,
+    on_month: impl Fn(NaiveDate) -> Message,
+) -> Element<'a, Message> {
+    let today = Local::now().date_naive();
+    let days = month_grid(shown, week_start);
+    let mut mini = widget::column::with_capacity(8).spacing(2).push(
+        widget::row::with_capacity(3)
+            .align_y(Alignment::Center)
+            .push(widget::text::heading(shown.format("%B %Y").to_string()))
+            .push(widget::space::horizontal())
+            .push(
+                widget::button::icon(icon::from_name("go-previous-symbolic"))
+                    .on_press(on_month(add_months(shown, -1))),
+            )
+            .push(
+                widget::button::icon(icon::from_name("go-next-symbolic"))
+                    .on_press(on_month(add_months(shown, 1))),
+            ),
+    );
+    let mut names = widget::row::with_capacity(7);
+    for day in days.iter().take(7) {
+        names = names.push(
+            widget::container(widget::text::caption(
+                day.format("%a")
+                    .to_string()
+                    .chars()
+                    .take(2)
+                    .collect::<String>(),
+            ))
+            .center_x(Length::FillPortion(1)),
+        );
+    }
+    mini = mini.push(names);
+    for week in days.chunks(7) {
+        let mut row = widget::row::with_capacity(7);
+        for &day in week {
+            let label = widget::text::caption(day.format("%-d").to_string());
+            let label: Element<'_, Message> = if day.month() == shown.month() {
+                label.into()
+            } else {
+                label
+                    .class(cosmic::theme::Text::Custom(|theme| {
+                        cosmic::iced::widget::text::Style {
+                            color: Some(theme.cosmic().palette.neutral_6.into()),
+                            ..Default::default()
+                        }
+                    }))
+                    .into()
+            };
+            let class = if day == selected {
+                cosmic::theme::Button::Suggested
+            } else if day == today {
+                cosmic::theme::Button::Standard
+            } else {
+                cosmic::theme::Button::Text
+            };
+            row = row.push(
+                widget::button::custom(widget::container(label).center_x(Length::Fill))
+                    .class(class)
+                    .padding([2, 0])
+                    .width(Length::FillPortion(1))
+                    .on_press(on_pick(day)),
+            );
+        }
+        mini = mini.push(row);
+    }
+    mini.into()
+}
+
 /// The scroll area of the week's hours, to start it at the morning.
 pub(super) fn week_scroll_id() -> widget::Id {
     widget::Id::new("calendar-week-hours")
+}
+
+/// The same occurrence of the same event.
+fn same_occurrence(a: &AgendaItem, b: &AgendaItem) -> bool {
+    a.uid == b.uid && a.calendar == b.calendar && a.recurrence == b.recurrence && a.start == b.start
+}
+
+/// `item` moved by `delta`.
+fn moved(item: &AgendaItem, delta: Duration) -> AgendaItem {
+    use mail_core::calendar::When;
+    let shift = |w: &When| match w {
+        When::Day(d) => When::Day(*d + Duration::days(delta.num_days())),
+        other => When::At(mail_core::calendar::instant(other) + delta),
+    };
+    AgendaItem {
+        start: shift(&item.start),
+        end: item.end.as_ref().map(shift),
+        ..item.clone()
+    }
 }
 
 fn title_of(item: &AgendaItem) -> String {

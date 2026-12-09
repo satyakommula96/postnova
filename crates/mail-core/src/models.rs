@@ -250,8 +250,9 @@ pub struct Outgoing {
     /// HTML version of `text`, sent alongside it when present.
     pub html: Option<String>,
     pub attachments: Vec<OutgoingAttachment>,
-    /// An iCalendar answer to an invitation (`METHOD:REPLY`), sent as a
-    /// `text/calendar` alternative to `text`.
+    /// An iCalendar object sent as a `text/calendar` alternative to
+    /// `text`: an answer to an invitation (`METHOD:REPLY`), or an
+    /// invitation or cancellation (`REQUEST`, `CANCEL`).
     pub calendar: Option<String>,
     /// Sign the message (with the sender's key).
     pub sign: bool,
