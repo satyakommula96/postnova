@@ -16,7 +16,28 @@ impl App {
     }
 
     pub(super) fn update_inner(&mut self, message: Message) -> Task<Message> {
+        // What shows the mail brings it back from the calendar.
+        if self.section == Section::Calendar
+            && matches!(
+                message,
+                Message::Compose(_)
+                    | Message::ComposeTo(_)
+                    | Message::Open(_)
+                    | Message::SelectMailbox(_)
+                    | Message::NotificationClicked(..)
+            )
+        {
+            let _ = self.show_section(Section::Mail);
+        }
         match message {
+            Message::ShowSection(section) => return self.show_section(section),
+            Message::Calendar(msg) => return self.on_calendar(msg),
+            Message::SetWeekStartsSunday(on) => {
+                self.settings.week_starts_sunday = on;
+                self.settings.save();
+                // The month views cover other days now.
+                return self.on_calendar(CalMsg::Refresh);
+            }
             Message::Core(event) => return self.on_core(event),
             Message::Refresh => return self.sync_all(),
             Message::Compose(_) if self.accounts.is_empty() => return self.needs_account(),

@@ -2095,6 +2095,66 @@ impl MailService {
         Ok(Some((dav, calendars)))
     }
 
+    /// Every account's calendars, and their events between `from` and `to`
+    /// (earliest first), for the calendar view. Accounts whose calendars
+    /// cannot be reached are left out; `Err` only when none could be read.
+    pub async fn calendar_range(
+        &self,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(
+        Vec<crate::caldav::AccountCalendar>,
+        Vec<crate::caldav::AgendaItem>,
+    )> {
+        let mut calendars = Vec::new();
+        let mut items = Vec::new();
+        let mut read = 0;
+        let mut last_error = None;
+        for account in self.accounts()? {
+            let found = async {
+                let config = &account.config;
+                let Some(start) = crate::dav::account_start(config, crate::dav::Service::CalDav)
+                else {
+                    return Ok(None);
+                };
+                let start = start?;
+                let credential = self.credential(&account).await?;
+                let dav = crate::dav::Dav::new(&config.username, &credential)?;
+                let list = crate::caldav::calendar_list(&dav, &start)
+                    .await
+                    .map_err(|e| dav_denied(&account, e))?;
+                let urls: Vec<url::Url> = list.iter().map(|c| c.url.clone()).collect();
+                let events =
+                    crate::caldav::events_between(&dav, account.id, &urls, from, to).await?;
+                Ok::<_, Error>(Some((list, events)))
+            };
+            match found.await {
+                Ok(Some((list, events))) => {
+                    read += 1;
+                    calendars.extend(list.into_iter().map(|c| crate::caldav::AccountCalendar {
+                        account: account.id,
+                        id: c.url.to_string(),
+                        name: c.name,
+                        color: c.color,
+                    }));
+                    items.extend(events);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::info!(account = account.id, "no calendar: {e}");
+                    last_error = Some(e);
+                }
+            }
+        }
+        if read == 0
+            && let Some(e) = last_error
+        {
+            return Err(e);
+        }
+        items.sort_by_key(|i| (i.span().0, i.summary.clone()));
+        Ok((calendars, items))
+    }
+
     /// The events between `from` and `to` in every account's calendars,
     /// earliest first. Accounts whose calendars cannot be reached are
     /// left out; `Err` only when none could be read.

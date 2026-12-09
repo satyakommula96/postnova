@@ -191,9 +191,17 @@ impl App {
         let refresh = widget::button::standard(fl!("agenda-refresh"))
             .leading_icon(icon::from_name("view-refresh-symbolic"))
             .on_press_maybe(self.agenda.is_some().then_some(Message::OpenAgenda));
+        let open = widget::button::standard(fl!("open-calendar"))
+            .leading_icon(icon::from_name("x-office-calendar-symbolic"))
+            .on_press(Message::ShowSection(Section::Calendar));
         let mut list = widget::column::with_capacity(16)
             .spacing(spacing.space_s)
-            .push(refresh);
+            .push(
+                widget::row::with_capacity(2)
+                    .spacing(spacing.space_xs)
+                    .push(refresh)
+                    .push(open),
+            );
         let items = match &self.agenda {
             None => return list.push(widget::text::body(fl!("agenda-loading"))).into(),
             Some(Err(e)) => {
