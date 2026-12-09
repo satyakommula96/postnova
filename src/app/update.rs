@@ -160,14 +160,6 @@ impl App {
                 self.drawer = Some(Drawer::Outbox);
                 self.core.set_show_context(true);
             }
-            Message::OpenAgenda => {
-                self.form = None;
-                self.settings_open = false;
-                self.drawer = Some(Drawer::Agenda);
-                self.core.set_show_context(true);
-                return self.load_agenda();
-            }
-            Message::AgendaLoaded(result) => self.agenda = Some(result),
             Message::OpenContacts => {
                 self.form = None;
                 self.settings_open = false;

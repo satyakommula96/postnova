@@ -118,9 +118,16 @@ fn content(out: &Outgoing) -> Body {
     // An answer to an invitation: the text and its iCalendar form, which
     // calendar programs act on.
     if let Some(ics) = &out.calendar {
+        // The method the object gives (REPLY, REQUEST, CANCEL).
+        let method = ics
+            .lines()
+            .find_map(|l| l.strip_prefix("METHOD:"))
+            .map(str::trim)
+            .filter(|m| m.chars().all(|c| c.is_ascii_alphabetic()) && !m.is_empty())
+            .unwrap_or("REPLY");
         let calendar = SinglePart::builder()
             .header(
-                ContentType::parse("text/calendar; method=REPLY; charset=utf-8")
+                ContentType::parse(&format!("text/calendar; method={method}; charset=utf-8"))
                     .expect("valid MIME type"),
             )
             .body(ics.clone());

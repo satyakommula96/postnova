@@ -2098,7 +2098,12 @@ impl MailService {
     /// Adds, changes or deletes an event in one of the account's
     /// calendars. A change is refused (412) when the event changed on the
     /// server since it was read.
-    pub async fn change_event(&self, account: AccountId, change: EventChange) -> Result<()> {
+    pub async fn change_event(
+        &self,
+        account: AccountId,
+        change: EventChange,
+        wording: &InviteWording,
+    ) -> Result<usize> {
         use crate::calendar::edit;
         let account = self.db.lock().unwrap().account(account)?;
         let config = &account.config;
@@ -2133,13 +2138,15 @@ impl MailService {
                 }
             }
         };
-        match change {
+        // The event before and after, for its guests.
+        let (calendar, before, after) = match change {
             EventChange::Create { calendar, draft } => {
                 let uid = edit::new_uid();
                 let ics = edit::new_event(&uid, &draft, now);
-                crate::caldav::put_event(&dav, &[url(&calendar)?], &uid, ics)
+                crate::caldav::put_event(&dav, &[url(&calendar)?], &uid, ics.clone())
                     .await
                     .map_err(|e| dav_denied(&account, e))?;
+                (calendar, None, Some(ics))
             }
             EventChange::Edit {
                 calendar,
@@ -2150,9 +2157,11 @@ impl MailService {
                 draft,
             } => {
                 let stored = found(url(&calendar)?, uid.clone()).await?;
+                let before = stored.data.clone();
                 let ics = edit::edit(&stored.data, &uid, occurrence, &shown, scope, &draft, now)
                     .ok_or(Error::NotFound("event"))?;
-                put(stored, ics).await?;
+                put(stored, ics.clone()).await?;
+                (calendar, Some(before), Some(ics))
             }
             EventChange::Delete {
                 calendar,
@@ -2161,20 +2170,156 @@ impl MailService {
                 scope,
             } => {
                 let stored = found(url(&calendar)?, uid.clone()).await?;
-                match (occurrence, scope) {
+                let before = stored.data.clone();
+                let after = match (occurrence, scope) {
                     (Some(at), edit::Scope::One) => {
                         match edit::remove_occurrence(&stored.data, &uid, at, now) {
-                            Some(ics) => put(stored, ics).await?,
+                            Some(ics) => {
+                                put(stored, ics.clone()).await?;
+                                Some(ics)
+                            }
                             // Only this occurrence is in the calendar.
-                            None => crate::caldav::delete(&dav, &stored).await?,
+                            None => {
+                                crate::caldav::delete(&dav, &stored).await?;
+                                None
+                            }
                         }
                     }
-                    _ => crate::caldav::delete(&dav, &stored).await?,
+                    _ => {
+                        crate::caldav::delete(&dav, &stored).await?;
+                        None
+                    }
+                };
+                (calendar, Some(before), after)
+            }
+        };
+        tracing::info!(account = account.id, "event saved");
+        let emailed = match self
+            .tell_guests(
+                &account,
+                &dav,
+                &calendar,
+                before.as_deref(),
+                after.as_deref(),
+                wording,
+            )
+            .await
+        {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!("guests not told: {e}");
+                return Err(Error::Web(format!("{}: {e}", wording.not_sent)));
+            }
+        };
+        Ok(emailed)
+    }
+
+    /// Emails the guests of a meeting the account's owner organizes:
+    /// the invitation or update, and a cancellation to those no longer
+    /// invited (or all, when it is gone). Nothing when the calendar's
+    /// server sends them itself (RFC 6638 `calendar-auto-schedule`, and
+    /// Google's). How many were emailed.
+    async fn tell_guests(
+        &self,
+        account: &Account,
+        dav: &crate::dav::Dav,
+        calendar: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+        wording: &InviteWording,
+    ) -> Result<usize> {
+        use crate::calendar::{Invite, edit};
+        let me = account.config.email.to_lowercase();
+        let organized = |ics: &str| {
+            Invite::parse(ics).filter(|e| {
+                e.organizer
+                    .as_ref()
+                    .is_some_and(|o| o.email.to_lowercase() == me)
+            })
+        };
+        let guests = |e: &Invite| -> Vec<Address> {
+            e.attendees
+                .iter()
+                .map(|a| a.address.clone())
+                .filter(|a| a.email.to_lowercase() != me)
+                .collect()
+        };
+        let old = before.and_then(organized);
+        let new = after.and_then(organized);
+        let old_guests = old.as_ref().map(guests).unwrap_or_default();
+        let new_guests = new.as_ref().map(guests).unwrap_or_default();
+        if old_guests.is_empty() && new_guests.is_empty() {
+            return Ok(0);
+        }
+        let url = url::Url::parse(calendar).map_err(|e| Error::Web(e.to_string()))?;
+        let server_sends = url.host_str() == Some("apidata.googleusercontent.com")
+            || dav
+                .classes(&url)
+                .await
+                .is_ok_and(|c| c.contains("calendar-auto-schedule"));
+        if server_sends {
+            return Ok(0);
+        }
+        let summary = |e: &Invite| {
+            let (start, end) = (e.start.as_ref(), e.end.as_ref());
+            let local = |w: &crate::calendar::When| {
+                crate::calendar::instant(w)
+                    .with_timezone(&chrono::Local)
+                    .format("%A, %B %-d, %Y %H:%M")
+                    .to_string()
+            };
+            let mut text = e.summary.clone();
+            if let Some(start) = start {
+                text.push_str(&format!("\n{}", local(start)));
+                if let Some(end) = end {
+                    text.push_str(&format!(" – {}", local(end)));
                 }
             }
+            if let Some(place) = &e.location {
+                text.push_str(&format!("\n{place}"));
+            }
+            text
+        };
+        let mut emailed = 0;
+        // Those no longer invited, or everyone when the meeting is gone.
+        let dropped: Vec<Address> = old_guests
+            .iter()
+            .filter(|g| {
+                !new_guests
+                    .iter()
+                    .any(|n| n.email.eq_ignore_ascii_case(&g.email))
+            })
+            .cloned()
+            .collect();
+        if let (Some(old), Some(before), false) = (&old, before, dropped.is_empty()) {
+            let out = Outgoing {
+                to: dropped.clone(),
+                subject: format!("{}: {}", wording.cancelled, old.summary),
+                text: summary(old),
+                calendar: Some(edit::itip(before, "CANCEL")),
+                ..Default::default()
+            };
+            self.send(account.id, out).await?;
+            emailed += dropped.len();
         }
-        tracing::info!(account = account.id, "event saved");
-        Ok(())
+        if let (Some(new), Some(after), false) = (&new, after, new_guests.is_empty()) {
+            let prefix = if old.is_some() {
+                &wording.updated
+            } else {
+                &wording.invitation
+            };
+            let out = Outgoing {
+                to: new_guests.clone(),
+                subject: format!("{prefix}: {}", new.summary),
+                text: summary(new),
+                calendar: Some(edit::itip(after, "REQUEST")),
+                ..Default::default()
+            };
+            self.send(account.id, out).await?;
+            emailed += new_guests.len();
+        }
+        tracing::info!(account = account.id, emailed, "guests told");
+        Ok(emailed)
     }
 
     /// Every account's calendars, and their events between `from` and `to`
@@ -2485,6 +2630,17 @@ async fn within<T, E: Into<Error>>(
 /// A sign-in that does not cover contacts or calendar (the boxes were left
 /// unticked on the consent screen, or the token predates them) is refused;
 /// say what to do about it rather than give a bare status code.
+/// The words of the emails to a meeting's guests (the subject's start,
+/// before the meeting's title).
+#[derive(Debug, Clone, Default)]
+pub struct InviteWording {
+    pub invitation: String,
+    pub updated: String,
+    pub cancelled: String,
+    /// Why a change counts as failed: the guests were not emailed.
+    pub not_sent: String,
+}
+
 /// A change to a calendar, for [`MailService::change_event`]. Calendars
 /// are given by their URL, as in [`crate::caldav::AgendaItem::calendar`].
 #[derive(Debug, Clone)]

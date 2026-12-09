@@ -12,7 +12,8 @@
 
 use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 
-use super::{Anchor, Line, When, anchor, escape, fold, instant, time, unfold, zones};
+use super::{Anchor, Line, When, address, anchor, escape, fold, instant, time, unfold, zones};
+use crate::models::Address;
 
 /// What the editor gives for an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,11 @@ pub struct Draft {
     pub alarm: Option<Option<i64>>,
     /// `None` leaves the repeat as it is.
     pub repeat: Option<Option<Repeat>>,
+    /// The people invited; `None` leaves them as they are, an empty list
+    /// makes it a meeting no more. Their answers so far are kept.
+    pub guests: Option<Vec<Address>>,
+    /// Who invites them: the account's owner.
+    pub organizer: Option<Address>,
 }
 
 /// The repeats the editor offers.
@@ -269,6 +275,73 @@ fn content_lines(draft: &Draft, start: &When, end: &When, zone: Option<&str>) ->
     lines
 }
 
+/// A CN parameter, quoted when it must be.
+fn cn(address: &Address) -> String {
+    match address
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        Some(name) => {
+            let name = name.replace('"', "'");
+            if name.contains([',', ';', ':']) {
+                format!(";CN=\"{name}\"")
+            } else {
+                format!(";CN={name}")
+            }
+        }
+        None => String::new(),
+    }
+}
+
+/// ORGANIZER and ATTENDEE lines for `guests` invited by `organizer`,
+/// reusing the lines of `existing` people (with their answers).
+fn people_lines(existing: &[&Line], organizer: &Address, guests: &[Address]) -> Vec<String> {
+    if guests.is_empty() {
+        return Vec::new();
+    }
+    let line_of = |name: &str, email: &str| {
+        existing.iter().find(|l| {
+            l.name == name && address(l).is_some_and(|a| a.email.eq_ignore_ascii_case(email))
+        })
+    };
+    let mut lines = vec![
+        existing.iter().find(|l| l.name == "ORGANIZER").map_or_else(
+            || format!("ORGANIZER{}:mailto:{}", cn(organizer), organizer.email),
+            |l| l.raw.clone(),
+        ),
+        line_of("ATTENDEE", &organizer.email).map_or_else(
+            || {
+                format!(
+                    "ATTENDEE{};ROLE=CHAIR;PARTSTAT=ACCEPTED:mailto:{}",
+                    cn(organizer),
+                    organizer.email
+                )
+            },
+            |l| l.raw.clone(),
+        ),
+    ];
+    let mut seen = vec![organizer.email.to_lowercase()];
+    for guest in guests {
+        if seen.contains(&guest.email.to_lowercase()) {
+            continue;
+        }
+        seen.push(guest.email.to_lowercase());
+        lines.push(line_of("ATTENDEE", &guest.email).map_or_else(
+            || {
+                format!(
+                    "ATTENDEE{};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{}",
+                    cn(guest),
+                    guest.email
+                )
+            },
+            |l| l.raw.clone(),
+        ));
+    }
+    lines
+}
+
 fn document(events: Vec<String>) -> String {
     let mut out = String::new();
     for line in events {
@@ -306,6 +379,9 @@ pub fn new_event(uid: &str, draft: &Draft, now: DateTime<Utc>) -> String {
     ));
     if let Some(repeat) = repeat {
         lines.push(format!("RRULE:FREQ={}", repeat.freq()));
+    }
+    if let (Some(guests), Some(organizer)) = (&draft.guests, &draft.organizer) {
+        lines.extend(people_lines(&[], organizer, guests));
     }
     if let Some(Some(minutes)) = draft.alarm {
         lines.extend(alarm_lines(minutes));
@@ -384,6 +460,8 @@ struct Rewrite<'a> {
     drop_alarms: bool,
     /// Lines added after its own.
     add: Vec<String>,
+    /// Its people, when the draft changes them.
+    people: Option<&'a Draft>,
 }
 
 /// Lines a change replaces in any event.
@@ -400,6 +478,20 @@ const CHANGED: [&str; 9] = [
 ];
 
 fn rewrite(lines: &[Line], block: &Block, how: &Rewrite<'_>) -> Vec<String> {
+    let people = how.people.and_then(|draft| {
+        let guests = draft.guests.as_ref()?;
+        let existing: Vec<&Line> = lines[block.begin + 1..block.end]
+            .iter()
+            .filter(|l| matches!(l.name.as_str(), "ORGANIZER" | "ATTENDEE"))
+            .collect();
+        // Without an organizer of its own, the account's owner invites.
+        let organizer = existing
+            .iter()
+            .find(|l| l.name == "ORGANIZER")
+            .and_then(|l| address(l))
+            .or_else(|| draft.organizer.clone())?;
+        Some(people_lines(&existing, &organizer, guests))
+    });
     let mut out = vec![lines[block.begin].raw.clone()];
     let mut depth = 0;
     let mut skipping = false;
@@ -419,6 +511,7 @@ fn rewrite(lines: &[Line], block: &Block, how: &Rewrite<'_>) -> Vec<String> {
                 }
             }
             n if depth == 0 && how.drop.contains(&n) => continue,
+            "ORGANIZER" | "ATTENDEE" if depth == 0 && people.is_some() => continue,
             _ => {}
         }
         if !skipping {
@@ -426,6 +519,7 @@ fn rewrite(lines: &[Line], block: &Block, how: &Rewrite<'_>) -> Vec<String> {
         }
     }
     out.extend(how.add.iter().cloned());
+    out.extend(people.into_iter().flatten());
     out.push(lines[block.end].raw.clone());
     out
 }
@@ -540,6 +634,7 @@ pub fn edit(
                         drop: &CHANGED,
                         drop_alarms: draft.alarm.is_some(),
                         add,
+                        people: Some(draft),
                     };
                     replace.push((block.begin, rewrite(&lines, block, &how)));
                 }
@@ -552,6 +647,7 @@ pub fn edit(
                         drop: &drop,
                         drop_alarms: draft.alarm.is_some(),
                         add,
+                        people: Some(draft),
                     };
                     append = rewrite(&lines, master, &how);
                 }
@@ -600,6 +696,7 @@ pub fn edit(
                 drop: &drop,
                 drop_alarms: draft.alarm.is_some(),
                 add,
+                people: Some(draft),
             };
             replace.push((master.begin, rewrite(&lines, master, &how)));
             // Changed occurrences no longer match a moved or ended series.
@@ -636,6 +733,7 @@ pub fn edit(
                 drop: &drop,
                 drop_alarms: draft.alarm.is_some(),
                 add,
+                people: Some(draft),
             };
             replace.push((block.begin, rewrite(&lines, block, &how)));
         }
@@ -671,6 +769,7 @@ pub fn remove_occurrence(
         drop: &["DTSTAMP", "LAST-MODIFIED", "SEQUENCE"],
         drop_alarms: false,
         add,
+        people: None,
     };
     let replace = vec![(master.begin, rewrite(&lines, master, &how))];
     let remove: Vec<usize> = all
@@ -724,6 +823,37 @@ fn assemble(
     document(out)
 }
 
+/// The calendar object as a message to its guests (RFC 5546): a
+/// `REQUEST` (an invitation or an update) or a `CANCEL`.
+pub fn itip(ics: &str, method: &str) -> String {
+    let cancel = method.eq_ignore_ascii_case("CANCEL");
+    let mut out = Vec::new();
+    let mut depth = 0;
+    for line in unfold(ics) {
+        match line.name.as_str() {
+            "METHOD" => continue,
+            "BEGIN" => {
+                depth += 1;
+                out.push(line.raw.clone());
+                if depth == 1 && line.value.eq_ignore_ascii_case("VCALENDAR") {
+                    out.push(format!("METHOD:{method}"));
+                }
+                continue;
+            }
+            "END" => {
+                if cancel && depth == 2 && line.value.eq_ignore_ascii_case("VEVENT") {
+                    out.push("STATUS:CANCELLED".to_owned());
+                }
+                depth -= 1;
+            }
+            "STATUS" if cancel && depth == 2 => continue,
+            _ => {}
+        }
+        out.push(line.raw.clone());
+    }
+    document(out)
+}
+
 /// The whole days from `first` to `last`, as a draft's start and end.
 pub fn days(first: NaiveDate, last: NaiveDate) -> (When, When) {
     (
@@ -736,7 +866,7 @@ pub fn days(first: NaiveDate, last: NaiveDate) -> (When, When) {
 mod tests {
     use chrono::TimeZone;
 
-    use super::super::Invite;
+    use super::super::{Invite, PartStat};
     use super::*;
 
     fn at(d: u32, h: u32, m: u32) -> DateTime<Utc> {
@@ -752,6 +882,8 @@ mod tests {
             end,
             alarm: Some(Some(10)),
             repeat: Some(None),
+            guests: None,
+            organizer: None,
         }
     }
 
@@ -963,6 +1095,63 @@ mod tests {
                 "END:VTIMEZONE"
             ]
         );
+    }
+
+    #[test]
+    fn guests_are_invited_and_keep_their_answers() {
+        let me = Address {
+            name: Some("Me, Myself".into()),
+            email: "me@example.org".into(),
+        };
+        let guest = |email: &str| Address {
+            name: None,
+            email: email.into(),
+        };
+        let mut d = draft(When::At(at(14, 9, 0)), When::At(at(14, 10, 0)));
+        d.organizer = Some(me.clone());
+        d.guests = Some(vec![guest("ada@example.org"), guest("bob@example.org")]);
+        let ics = new_event("g", &d, at(9, 0, 0));
+        assert!(ics.contains("ORGANIZER;CN=\"Me, Myself\":mailto:me@example.org"));
+        let e = Invite::parse(&ics).unwrap();
+        assert_eq!(e.attendees.len(), 3);
+
+        // Ada said yes; Bob is no longer invited, Carol is.
+        let answered = ics.replace(
+            "PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ada",
+            "PARTSTAT=ACCEPTED:mailto:ada",
+        );
+        d.guests = Some(vec![guest("ada@example.org"), guest("carol@example.org")]);
+        d.alarm = None;
+        d.repeat = None;
+        let shown = When::At(at(14, 9, 0));
+        let ics = edit(&answered, "g", None, &shown, Scope::All, &d, at(9, 0, 0)).unwrap();
+        let e = Invite::parse(&ics).unwrap();
+        let people: Vec<(String, PartStat)> = e
+            .attendees
+            .iter()
+            .map(|a| (a.address.email.clone(), a.status))
+            .collect();
+        assert_eq!(
+            people,
+            [
+                ("me@example.org".into(), PartStat::Accepted),
+                ("ada@example.org".into(), PartStat::Accepted),
+                ("carol@example.org".into(), PartStat::NeedsAction),
+            ]
+        );
+        assert_eq!(e.organizer.unwrap().email, "me@example.org");
+
+        // Sent to them: an invitation, then a cancellation.
+        let request = itip(&ics, "REQUEST");
+        assert!(request.contains("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n"));
+        let cancel = itip(&ics, "CANCEL");
+        assert!(Invite::parse(&cancel).unwrap().cancelled);
+
+        // No guests left: an event of one's own again.
+        d.guests = Some(Vec::new());
+        let ics = edit(&ics, "g", None, &shown, Scope::All, &d, at(9, 0, 0)).unwrap();
+        let e = Invite::parse(&ics).unwrap();
+        assert!(e.attendees.is_empty() && e.organizer.is_none());
     }
 
     #[test]

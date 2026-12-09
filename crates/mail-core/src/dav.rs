@@ -288,6 +288,25 @@ impl Dav {
         Err(Error::Message("too many redirects".into()))
     }
 
+    /// The server's DAV classes for `url` (its `DAV` header, from OPTIONS):
+    /// `calendar-auto-schedule` means it sends invitations itself.
+    pub async fn classes(&self, url: &Url) -> Result<String> {
+        let response = self
+            .http
+            .request(Method::OPTIONS, url.clone())
+            .header(reqwest::header::AUTHORIZATION, &self.authorization)
+            .send()
+            .await
+            .map_err(http_error)?;
+        Ok(response
+            .headers()
+            .get_all("DAV")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(","))
+    }
+
     /// A PROPFIND or REPORT whose answer must be a `multistatus`.
     pub async fn multistatus(
         &self,

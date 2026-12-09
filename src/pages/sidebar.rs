@@ -41,8 +41,6 @@ pub struct SidebarData<'a> {
     pub width: f32,
     /// Messages waiting in the outbox.
     pub queued: usize,
-    /// An account may have calendars: the agenda is offered.
-    pub agenda: bool,
 }
 
 const COMBINED: [FolderRole; 6] = [
@@ -184,19 +182,6 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         }
     }
 
-    let agenda = d.agenda.then(|| {
-        widget::button::custom(
-            widget::row::with_capacity(2)
-                .spacing(spacing.space_s)
-                .align_y(Alignment::Center)
-                .push(icon::from_name("view-list-symbolic").size(16))
-                .push(widget::text::body(fl!("agenda"))),
-        )
-        .class(row_class(false))
-        .padding([spacing.space_xxs, spacing.space_s])
-        .width(Length::Fill)
-        .on_press(Message::OpenAgenda)
-    });
     // Shown while messages wait to be sent.
     let outbox = (d.queued > 0).then(|| {
         widget::button::custom(
@@ -220,7 +205,6 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         .push(find)
         .push(widget::scrollable(list.padding([0, spacing.space_s, 0, 0])).height(Length::Fill))
         // Settings and Quit are in the header menu.
-        .push_maybe(agenda)
         .push_maybe(outbox)
         .width(Length::Fill)
         .height(Length::Fill)
