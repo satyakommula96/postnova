@@ -104,6 +104,11 @@ impl App {
                     Message::SetEmailTheme,
                 ),
             ))
+            .add(widget::settings::item(
+                fl!("week-starts-sunday"),
+                widget::toggler(self.settings.week_starts_sunday)
+                    .on_toggle(Message::SetWeekStartsSunday),
+            ))
             .into()
     }
 

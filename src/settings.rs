@@ -43,6 +43,10 @@ pub struct Settings {
     pub run_in_background: bool,
     /// The note about still running after the window closes was shown.
     pub background_hint_shown: bool,
+    /// Calendars whose events are not shown (their URLs).
+    pub hidden_calendars: Vec<String>,
+    /// Weeks in the calendar start on Sunday rather than Monday.
+    pub week_starts_sunday: bool,
 }
 
 /// Colouring of HTML emails.
@@ -88,6 +92,8 @@ impl Default for Settings {
             notify_folders: Vec::new(),
             run_in_background: true,
             background_hint_shown: false,
+            hidden_calendars: Vec::new(),
+            week_starts_sunday: false,
         }
     }
 }

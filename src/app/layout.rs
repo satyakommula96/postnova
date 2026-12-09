@@ -255,6 +255,9 @@ impl App {
         if self.accounts.is_empty() {
             return welcome_view();
         }
+        if self.section == Section::Calendar {
+            return self.calendar_page();
+        }
 
         let show_account = !matches!(self.active, Mailbox::Folder(_)) && self.accounts.len() > 1;
         let toolbar = widget::row::with_capacity(3)
