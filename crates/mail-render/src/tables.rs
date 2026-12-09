@@ -765,6 +765,58 @@ pub(crate) fn break_long_words_in_cells(doc: &mut BaseDocument) -> usize {
     changed
 }
 
+/// Elements with `word-break: break-word`, as browsers treat it: a word
+/// breaks only where it would not fit on its own line, and a column's
+/// narrowest is still its longest word (`overflow-wrap: break-word`).
+/// Blitz takes it as the specification words it, `overflow-wrap:
+/// anywhere`, so a column of commands or error messages may shrink to a
+/// few letters while its neighbours keep their whole words. Set where the
+/// value starts (it is inherited). Returns how many changed.
+pub(crate) fn break_words_as_browsers(doc: &mut BaseDocument) -> usize {
+    use blitz_traits::node_id::NodeId;
+    use style::computed_values::overflow_wrap::T as OverflowWrap;
+    use style::computed_values::word_break::T as WordBreak;
+    // Not where words may break anywhere anyway (a cell with a word too
+    // long for any column, see [`break_long_words_in_cells`]).
+    let breaks_words = |node: &blitz_dom::Node| {
+        node.primary_styles().is_some_and(|s| {
+            let text = s.get_inherited_text();
+            text.word_break == WordBreak::BreakWord && text.overflow_wrap != OverflowWrap::Anywhere
+        })
+    };
+    let targets: Vec<(NodeId, String)> = doc
+        .tree()
+        .iter()
+        .filter(|(_, node)| {
+            breaks_words(node)
+                && !node
+                    .parent
+                    .and_then(|p| doc.get_node(p))
+                    .is_some_and(breaks_words)
+        })
+        .filter_map(|(id, node)| {
+            let style = node.element_data()?.attr(blitz_dom::local_name!("style"));
+            let style = style.unwrap_or("").trim().trim_end_matches(';');
+            Some((id, style.to_owned()))
+        })
+        .collect();
+    let mut mutator = doc.mutate();
+    for (id, style) in &targets {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("style"),
+        );
+        mutator.set_attribute(
+            *id,
+            name,
+            &format!("{style};word-break:normal !important;overflow-wrap:break-word !important"),
+        );
+    }
+    drop(mutator);
+    targets.len()
+}
+
 /// The shortest word given places to break in a table that still does not
 /// fit (see [`break_identifiers_in_overflowing_tables`]).
 const IDENTIFIER: usize = 12;
@@ -856,17 +908,64 @@ pub(crate) fn widen_squeezed_columns(doc: &mut BaseDocument) -> usize {
     let is_cell = |t: &Option<String>| matches!(t.as_deref(), Some("td" | "th"));
     // (table, left edge) of each cell whose content does not fit.
     let mut squeezed: Vec<(NodeId, f32)> = Vec::new();
+    // For text running past its cell: (table, left edge, pixels missing).
+    let mut short: Vec<(NodeId, f32, f32)> = Vec::new();
     for (id, node) in doc.tree().iter() {
-        if !is_cell(&tag(doc, id)) || node.final_layout().scroll_width() <= 1.0 {
+        if !is_cell(&tag(doc, id)) {
             continue;
         }
+        // Content running past the cell: a box, or text Blitz does not
+        // count as overflow (a `nowrap` date in a narrow column).
+        let width = node.final_layout().size.width;
+        let boxes = node.final_layout().scroll_width() > 1.0;
+        let missing = if holds_table(doc, id) {
+            0.0
+        } else {
+            cell_content_widths(doc, id).map_or(0.0, |(least, _)| least - width)
+        };
+        if !boxes && missing <= 1.0 {
+            continue;
+        }
+        let x = node.absolute_position(0.0, 0.0).x;
         let mut parent = node.parent;
         while let Some(p) = parent {
             if tag(doc, p).as_deref() == Some("table") {
-                squeezed.push((p, node.absolute_position(0.0, 0.0).x));
+                if boxes {
+                    squeezed.push((p, x));
+                } else {
+                    short.push((p, x, missing));
+                }
                 break;
             }
             parent = doc.get_node(p).and_then(|n| n.parent);
+        }
+    }
+    // Text only widens its column when the table, grown by what each of
+    // its columns lacks, still fits where it is; otherwise its words
+    // wrap (see [`break_identifiers_in_overflowing_tables`]).
+    short.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut lacking: Vec<(NodeId, f32, f32)> = Vec::new();
+    for (table, x, missing) in short {
+        match lacking.last_mut() {
+            Some(last) if last.0 == table && (last.1 - x).abs() < 1.0 => {
+                last.2 = last.2.max(missing)
+            }
+            _ => lacking.push((table, x, missing)),
+        }
+    }
+    let mut tables_short: Vec<NodeId> = lacking.iter().map(|l| l.0).collect();
+    tables_short.dedup();
+    for table in tables_short {
+        let grow: f32 = lacking.iter().filter(|l| l.0 == table).map(|l| l.2).sum();
+        let Some(node) = doc.get_node(table) else {
+            continue;
+        };
+        let room = node.parent.and_then(|p| doc.get_node(p)).map_or(0.0, |p| {
+            let l = p.final_layout();
+            l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
+        });
+        if node.final_layout().size.width + grow <= room + 0.5 {
+            squeezed.extend(lacking.iter().filter(|l| l.0 == table).map(|l| (l.0, l.1)));
         }
     }
     if squeezed.is_empty() {
@@ -917,10 +1016,40 @@ pub(crate) fn widen_squeezed_columns(doc: &mut BaseDocument) -> usize {
         let Some(row_node) = doc.get_node(row) else {
             continue;
         };
-        for &cell in &row_node.children {
-            if !is_cell(&tag(doc, cell)) {
-                continue;
+        let style_of = |id: NodeId| {
+            doc.get_node(id)
+                .and_then(|n| n.element_data())
+                .and_then(|el| el.attr(blitz_dom::local_name!("style")))
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(';')
+                .to_owned()
+        };
+        // The table's `<col>`s, one a column (a pasted spreadsheet sets
+        // its widths there).
+        let mut cols: Vec<NodeId> = Vec::new();
+        if let Some(t) = doc.get_node(table) {
+            for &child in &t.children {
+                match tag(doc, child).as_deref() {
+                    Some("col") => cols.push(child),
+                    Some("colgroup") => cols.extend(
+                        doc.get_node(child)
+                            .map(|g| g.children.clone())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|&c| tag(doc, c).as_deref() == Some("col")),
+                    ),
+                    _ => {}
+                }
             }
+        }
+        let mut widened = false;
+        let cells = row_node
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| is_cell(&tag(doc, c)));
+        for (column, cell) in cells.enumerate() {
             let Some(node) = doc.get_node(cell) else {
                 continue;
             };
@@ -929,15 +1058,31 @@ pub(crate) fn widen_squeezed_columns(doc: &mut BaseDocument) -> usize {
                 .iter()
                 .any(|&(t, x)| t == table && (x - left).abs() < 1.0)
             {
-                let style = node
-                    .element_data()
-                    .and_then(|el| el.attr(blitz_dom::local_name!("style")))
-                    .unwrap_or("")
-                    .trim()
-                    .trim_end_matches(';')
-                    .to_owned();
-                targets.push((cell, format!("{style};width:auto !important")));
+                targets.push((cell, format!("{};width:auto !important", style_of(cell))));
+                if let Some(&col) = cols.get(column) {
+                    targets.push((col, format!("{};width:auto !important", style_of(col))));
+                }
+                widened = true;
             }
+        }
+        // A table given a width in pixels (or points) is at least that
+        // wide in a browser, and wider when its columns need it.
+        let absolute = |w: &String| {
+            let w = w.trim().to_ascii_lowercase();
+            !w.is_empty() && !w.ends_with('%') && w != "auto"
+        };
+        if widened
+            && asked_width(doc, table).is_some_and(|w| absolute(&w))
+            && let Some(node) = doc.get_node(table)
+        {
+            let now = node.final_layout().size.width;
+            targets.push((
+                table,
+                format!(
+                    "{};width:auto !important;min-width:{now:.0}px !important",
+                    style_of(table)
+                ),
+            ));
         }
     }
     let mut mutator = doc.mutate();

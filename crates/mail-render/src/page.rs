@@ -157,6 +157,8 @@ pub(crate) fn start(
     // that only read attributes are made before the first one.
     // Percentage cell widths include padding in browsers.
     percent_cells_border_box(&mut doc);
+    // What collapsed `<details>` hold is shown.
+    open_details(&mut doc);
     // Long paths and IDs in cells may break anywhere, so they fit.
     break_long_words_in_cells(&mut doc);
     doc.resolve(0.0);
@@ -179,6 +181,12 @@ pub(crate) fn start(
 /// The fixes made to a laid-out document where Blitz's layout differs from
 /// a browser's, each followed by a new layout if it changed anything.
 fn fix_up(doc: &mut BaseDocument, expand: bool) {
+    // `word-break: break-word` keeps words whole where they fit, as in
+    // browsers, so columns are not squeezed to a few letters.
+    if break_words_as_browsers(doc) > 0 {
+        doc.resolve(0.0);
+    }
+
     // Cells a mobile layout turns into blocks stack, instead of vanishing.
     if stack_block_cells(doc) > 0 {
         doc.resolve(0.0);

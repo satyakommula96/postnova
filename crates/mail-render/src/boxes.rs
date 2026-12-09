@@ -4,6 +4,35 @@
 
 use super::*;
 
+/// Collapsed `<details>` (a script, a log, a stack trace under its
+/// summary) open: the page is a picture, so a click could not open them,
+/// and what they hold would be out of reach. As a browser prints them.
+/// Returns how many opened.
+pub(crate) fn open_details(doc: &mut BaseDocument) -> usize {
+    let closed: Vec<_> = doc
+        .tree()
+        .iter()
+        .filter(|(_, node)| {
+            node.element_data().is_some_and(|el| {
+                AsRef::<str>::as_ref(&el.name.local) == "details"
+                    && el.attr(blitz_dom::local_name!("open")).is_none()
+            })
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let mut mutator = doc.mutate();
+    for &id in &closed {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("open"),
+        );
+        mutator.set_attribute(id, name, "");
+    }
+    drop(mutator);
+    closed.len()
+}
+
 /// Makes `overflow: auto/scroll` elements grow to their content. Returns how
 /// many were changed. `hidden` and `clip` are left alone: emails use them
 /// on purpose (e.g. to hide preheader text).
