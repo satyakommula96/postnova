@@ -34,6 +34,8 @@ pub struct VCard {
     pub name: Option<String>,
     pub emails: Vec<String>,
     pub photo: Option<Vec<u8>>,
+    /// Where the photo is when it is not in the card (Google's are).
+    pub photo_url: Option<String>,
 }
 
 /// What changed in an address book since its saved sync token.
@@ -89,6 +91,7 @@ pub fn read_vcard(text: &str) -> VCard {
     let mut structured = None;
     let mut emails = Vec::new();
     let mut photo = None;
+    let mut photo_url = None;
     for line in &lines {
         let Some((key, value)) = line.split_once(':') else {
             continue;
@@ -126,7 +129,13 @@ pub fn read_vcard(text: &str) -> VCard {
                     emails.push(email);
                 }
             }
-            "PHOTO" if photo.is_none() => photo = read_photo(key, value),
+            "PHOTO" if photo.is_none() && photo_url.is_none() => {
+                photo = read_photo(key, value);
+                if photo.is_none() {
+                    photo_url = Some(unescape(value).trim().to_owned())
+                        .filter(|v| v.starts_with("https://"));
+                }
+            }
             _ => {}
         }
     }
@@ -134,6 +143,7 @@ pub fn read_vcard(text: &str) -> VCard {
         name: full_name.or(structured),
         emails,
         photo,
+        photo_url,
     }
 }
 
@@ -280,6 +290,57 @@ async fn list(dav: &Dav, book: &Url) -> Result<dav::Multistatus> {
     Ok(found)
 }
 
+/// Downloads the photos the cards only link to, a few at a time. One that
+/// cannot be had is left out: the card still counts.
+async fn fetch_photos(cards: &mut [(Card, Option<String>)]) {
+    use futures::StreamExt;
+    let Some(http) = crate::http::public_client() else {
+        return;
+    };
+    let wanted: Vec<(usize, String)> = cards
+        .iter()
+        .enumerate()
+        .filter(|(_, (card, _))| card.photo.is_none())
+        .filter_map(|(i, (_, url))| Some((i, url.clone()?)))
+        .collect();
+    let fetched: Vec<(usize, Option<Vec<u8>>)> = futures::stream::iter(wanted)
+        .map(|(i, url)| {
+            let http = http.clone();
+            async move { (i, fetch_photo(&http, &url).await) }
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await;
+    for (i, photo) in fetched {
+        cards[i].0.photo = photo;
+    }
+}
+
+/// One photo from the web: an image of at most [`MAX_PHOTO`] bytes.
+async fn fetch_photo(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if url.scheme() != "https" || !crate::http::is_public_url(&url) {
+        return None;
+    }
+    let mut response = http.get(url).send().await.ok()?;
+    let is_image = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|t| t.to_str().ok())
+        .is_some_and(|t| t.starts_with("image/"));
+    if !response.status().is_success() || !is_image {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_PHOTO {
+            return None;
+        }
+    }
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 async fn multiget(dav: &Dav, book: &Url, hrefs: &[String]) -> Result<Vec<Card>> {
     let list: String = hrefs
         .iter()
@@ -292,7 +353,7 @@ async fn multiget(dav: &Dav, book: &Url, hrefs: &[String]) -> Result<Vec<Card>> 
 </c:addressbook-multiget>"#
     );
     let (_, found) = dav.multistatus("REPORT", book, "1", body).await?;
-    found
+    let mut cards = found
         .responses
         .iter()
         .filter(|r| r.status.is_none_or(|s| s < 300))
@@ -302,15 +363,20 @@ async fn multiget(dav: &Dav, book: &Url, hrefs: &[String]) -> Result<Vec<Card>> 
         })
         .map(|(r, data)| {
             let card = read_vcard(&data.text);
-            Ok(Card {
-                href: dav::resolve(book, &r.href)?.path().to_owned(),
-                etag: r.prop("getetag").map(|e| e.text.trim().to_owned()),
-                name: card.name,
-                emails: card.emails,
-                photo: card.photo,
-            })
+            Ok((
+                Card {
+                    href: dav::resolve(book, &r.href)?.path().to_owned(),
+                    etag: r.prop("getetag").map(|e| e.text.trim().to_owned()),
+                    name: card.name,
+                    emails: card.emails,
+                    photo: card.photo,
+                },
+                card.photo_url,
+            ))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    fetch_photos(&mut cards).await;
+    Ok(cards.into_iter().map(|(card, _)| card).collect())
 }
 
 #[cfg(test)]
@@ -385,8 +451,19 @@ END:VCARD
         let escaped =
             "BEGIN:VCARD\nPHOTO;TYPE=PNG:data:image/png;base64\\,UE5HREFUQQ==\nEND:VCARD\n";
         assert_eq!(read_vcard(escaped).photo.as_deref(), Some(&b"PNGDATA"[..]));
-        // A picture on the web is not fetched.
+        // A picture on the web is fetched later, over HTTPS only.
         let web = "BEGIN:VCARD\nPHOTO;VALUE=uri:https://example.org/me.jpg\nEND:VCARD\n";
-        assert_eq!(read_vcard(web).photo, None);
+        let web = read_vcard(web);
+        assert_eq!(web.photo, None);
+        assert_eq!(web.photo_url.as_deref(), Some("https://example.org/me.jpg"));
+        // As Google gives it (vCard 3, no VALUE).
+        let google = "BEGIN:VCARD\r\nVERSION:3.0\r\nPHOTO:https://lh3.googleusercontent.com/contacts/A\r\n B=s100\r\nEND:VCARD\r\n";
+        assert_eq!(
+            read_vcard(google).photo_url.as_deref(),
+            Some("https://lh3.googleusercontent.com/contacts/AB=s100")
+        );
+        let plain = "BEGIN:VCARD\nPHOTO;VALUE=uri:http://example.org/me.jpg\nEND:VCARD\n";
+        assert_eq!(read_vcard(plain).photo_url, None);
+        assert_eq!(read_vcard(v4).photo_url, None);
     }
 }
