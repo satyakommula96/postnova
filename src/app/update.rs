@@ -141,6 +141,26 @@ impl App {
                 return self.load_agenda();
             }
             Message::AgendaLoaded(result) => self.agenda = Some(result),
+            Message::OpenContacts => {
+                self.form = None;
+                self.settings_open = false;
+                self.drawer = Some(Drawer::Contacts);
+                self.core.set_show_context(true);
+                return self.load_contacts();
+            }
+            Message::ContactsLoaded(result) => {
+                self.contacts = Some(result);
+                return self.load_contact_photos();
+            }
+            Message::ContactsFilter(filter) => self.contacts_filter = filter,
+            Message::ShowMailWith(email) => {
+                self.drawer = None;
+                self.core.set_show_context(false);
+                if self.core.is_condensed() {
+                    self.show_sidebar = false;
+                }
+                return cosmic::Application::update(self, Message::Search(email));
+            }
             Message::RemoveCancelled(id) => return self.on_remove_cancelled(id),
             Message::CancelledRemoved(id, result) => {
                 return self.on_cancelled_removed(id, result);

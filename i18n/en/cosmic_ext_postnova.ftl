@@ -359,6 +359,20 @@ agenda-today = Today
 agenda-tomorrow = Tomorrow
 agenda-all-day = All day
 agenda-refresh = Refresh
+contacts = Contacts
+contacts-search = Search contacts
+contacts-loading = Reading your address books…
+contacts-failed = Your contacts could not be read: { $error }
+contacts-empty = No contacts yet.
+contacts-empty-hint = Contacts come from your accounts' address books. For Gmail, the account must sign in with Continue with Google.
+contacts-none-match = No contacts match.
+contacts-count = { $count ->
+    [one] 1 contact
+   *[other] { $count } contacts
+}
+contacts-more = Search to find more.
+contacts-write = Write
+contacts-show-mail = Show mail
 send-later = Send later
 send-later-placeholder = YYYY-MM-DD HH:MM
 schedule = Schedule

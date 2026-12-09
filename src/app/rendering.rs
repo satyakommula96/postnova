@@ -90,15 +90,44 @@ impl App {
         let Ok(service) = self.service.clone() else {
             return Task::none();
         };
-        let mut tasks = Vec::new();
-        let senders = self
+        let senders: Vec<String> = self
             .messages
             .iter()
             .take(200)
             .chain(self.conversation.iter())
-            .map(|m| m.from.email.to_lowercase());
-        for email in senders {
-            if tasks.len() >= PER_PASS {
+            .map(|m| m.from.email.to_lowercase())
+            .collect();
+        self.request_photos(service, senders, PER_PASS)
+    }
+
+    /// Photos of the contacts listed in the contacts panel (the cards that
+    /// have one).
+    pub(super) fn load_contact_photos(&mut self) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        let Some(Ok(cards)) = &self.contacts else {
+            return Task::none();
+        };
+        let wanted: Vec<String> = cards
+            .iter()
+            .filter(|c| c.photo)
+            .filter_map(|c| c.emails.first())
+            .map(|e| e.to_lowercase())
+            .collect();
+        self.request_photos(service, wanted, usize::MAX)
+    }
+
+    /// Looks up the photos of up to `limit` addresses not asked for yet.
+    fn request_photos(
+        &mut self,
+        service: MailService,
+        emails: Vec<String>,
+        limit: usize,
+    ) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for email in emails {
+            if tasks.len() >= limit {
                 break;
             }
             if email.is_empty() || !self.photos_requested.insert(email.clone()) {

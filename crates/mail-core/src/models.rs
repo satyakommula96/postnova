@@ -92,6 +92,29 @@ pub struct Folder {
     pub color: Option<[u8; 3]>,
 }
 
+/// A card in one of an account's address books.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookContact {
+    pub account: AccountId,
+    pub name: Option<String>,
+    /// Its addresses, as on the card.
+    pub emails: Vec<String>,
+    /// The card has a photo (see [`crate::MailService::contact_photo`]).
+    pub photo: bool,
+}
+
+impl BookContact {
+    /// The name, else the first address.
+    pub fn display(&self) -> &str {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .or_else(|| self.emails.first().map(String::as_str))
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Address {
     pub name: Option<String>,

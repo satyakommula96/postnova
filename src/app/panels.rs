@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Panes and panels beside the reader: the list heading, the bulk-selection view and the outbox.
+//! Panes and panels beside the reader: the list heading, the bulk-selection view, the outbox,
+//! the agenda and the contacts.
 
 use super::*;
 
@@ -260,6 +261,132 @@ impl App {
                         .class(cosmic::theme::Container::Card),
                 );
             }
+        }
+        list.into()
+    }
+
+    /// Reads the address books' cards from the cache.
+    pub(super) fn load_contacts(&mut self) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        cosmic::task::future(async move {
+            let cards = tokio::task::spawn_blocking(move || service.book_contacts())
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            Message::ContactsLoaded(cards)
+        })
+    }
+
+    /// The contacts panel: the address books' cards, narrowed by a search,
+    /// each with Write and Show mail.
+    pub(super) fn contacts_view(&self) -> Element<'_, Message> {
+        /// Cards drawn at once; the search finds the rest.
+        const SHOWN: usize = 200;
+        let spacing = cosmic::theme::spacing();
+        let search = widget::search_input(fl!("contacts-search"), self.contacts_filter.clone())
+            .on_input(Message::ContactsFilter)
+            .on_clear(Message::ContactsFilter(String::new()));
+        let mut list = widget::column::with_capacity(SHOWN + 2)
+            .spacing(spacing.space_xs)
+            .push(search);
+        let cards = match &self.contacts {
+            None => {
+                return list
+                    .push(widget::text::body(fl!("contacts-loading")))
+                    .into();
+            }
+            Some(Err(e)) => {
+                return list
+                    .push(widget::text::body(fl!(
+                        "contacts-failed",
+                        error = e.clone()
+                    )))
+                    .into();
+            }
+            Some(Ok(cards)) if cards.is_empty() => {
+                return list
+                    .push(widget::text::body(fl!("contacts-empty")))
+                    .push(widget::text::caption(fl!("contacts-empty-hint")))
+                    .into();
+            }
+            Some(Ok(cards)) => cards,
+        };
+        let filter = self.contacts_filter.trim().to_lowercase();
+        let matching: Vec<&BookContact> = cards
+            .iter()
+            .filter(|c| {
+                filter.is_empty()
+                    || c.name
+                        .as_deref()
+                        .is_some_and(|n| n.to_lowercase().contains(&filter))
+                    || c.emails.iter().any(|e| e.to_lowercase().contains(&filter))
+            })
+            .collect();
+        if matching.is_empty() {
+            return list
+                .push(widget::text::body(fl!("contacts-none-match")))
+                .into();
+        }
+        list = list.push(widget::text::caption(fl!(
+            "contacts-count",
+            count = matching.len()
+        )));
+        let several_accounts = self.accounts.len() > 1;
+        let pictures = self.pictures();
+        for card in matching.iter().take(SHOWN) {
+            let Some(first) = card.emails.first() else {
+                continue;
+            };
+            let mut text = widget::column::with_capacity(card.emails.len() + 2)
+                .spacing(spacing.space_xxxs)
+                .width(Length::Fill)
+                .push(widget::text::body(card.display().to_owned()));
+            for email in &card.emails {
+                if card.name.as_deref().is_some_and(|n| !n.trim().is_empty()) || email != first {
+                    text = text.push(widget::text::caption(email.clone()));
+                }
+            }
+            if several_accounts
+                && let Some(account) = self.accounts.iter().find(|a| a.id == card.account)
+            {
+                text = text.push(
+                    widget::text::caption(account.config.email.clone())
+                        .class(cosmic::theme::Text::Accent),
+                );
+            }
+            let actions = widget::row::with_capacity(2)
+                .push(
+                    widget::button::icon(icon::from_name("mail-message-new-symbolic"))
+                        .tooltip(fl!("contacts-write"))
+                        .on_press(Message::ComposeTo(first.clone())),
+                )
+                .push(
+                    widget::button::icon(icon::from_name("edit-find-symbolic"))
+                        .tooltip(fl!("contacts-show-mail"))
+                        .on_press(Message::ShowMailWith(first.clone())),
+                );
+            list = list.push(
+                widget::container(
+                    widget::row::with_capacity(3)
+                        .spacing(spacing.space_s)
+                        .align_y(Alignment::Center)
+                        .push(message_list::sender_avatar(
+                            pictures,
+                            card.name.as_deref().unwrap_or_default(),
+                            first,
+                        ))
+                        .push(text)
+                        .push(actions),
+                )
+                .padding(spacing.space_s)
+                .width(Length::Fill)
+                .class(cosmic::theme::Container::Card),
+            );
+        }
+        if matching.len() > SHOWN {
+            list = list.push(widget::text::caption(fl!("contacts-more")));
         }
         list.into()
     }

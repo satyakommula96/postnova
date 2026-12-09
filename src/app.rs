@@ -270,6 +270,7 @@ pub enum PdfFor {
 pub enum Drawer {
     Outbox,
     Agenda,
+    Contacts,
 }
 
 /// When a snoozed conversation comes back.
@@ -340,6 +341,13 @@ pub enum Message {
     /// Shows the agenda: the events of the coming week.
     OpenAgenda,
     AgendaLoaded(Result<Vec<mail_core::caldav::AgendaItem>, String>),
+    /// Shows the address books' contacts.
+    OpenContacts,
+    ContactsLoaded(Result<Vec<BookContact>, String>),
+    /// What the contacts panel is narrowed to.
+    ContactsFilter(String),
+    /// Searches the mail for this address.
+    ShowMailWith(String),
     /// Takes the meeting cancelled in this message out of the calendar.
     RemoveCancelled(MessageId),
     CancelledRemoved(MessageId, Result<bool, String>),
@@ -730,6 +738,9 @@ pub struct App {
     drawer: Option<Drawer>,
     /// The agenda's events: `None` while they load.
     agenda: Option<Result<Vec<mail_core::caldav::AgendaItem>, String>>,
+    /// The address books' cards: `None` while they load.
+    contacts: Option<Result<Vec<BookContact>, String>>,
+    contacts_filter: String,
     /// Signed or encrypted messages: checking, or what was found.
     secure: HashMap<MessageId, Secure>,
     /// Invitations answered this session, and cancelled meetings taken
