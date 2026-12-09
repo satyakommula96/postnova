@@ -98,7 +98,6 @@ pub fn headers(
         answered: false,
         has_attachments,
         labels: Vec::new(),
-        remote_id: None,
     }
 }
 

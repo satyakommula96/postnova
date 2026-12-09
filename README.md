@@ -64,8 +64,6 @@ MAIL_TEST_DOMAIN=example.org MAIL_TEST_FULL_LOGIN=1 \
   cargo test -p mail-core --test greenmail -- --ignored
 ```
 
-Add `MAIL_TEST_JMAP_PORT=18080` to run them over JMAP instead of IMAP.
-
 Add `MAIL_TEST_CARDDAV_URL=http://127.0.0.1:18080/.well-known/carddav` to test address
 books (CardDAV) too, and `MAIL_TEST_CALDAV_URL=http://127.0.0.1:18080/.well-known/caldav` for
 calendars (CalDAV).

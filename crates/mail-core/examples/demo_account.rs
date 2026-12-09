@@ -30,7 +30,6 @@ fn main() {
         security: Security::None,
     };
     let config = AccountConfig {
-        protocol: Default::default(),
         carddav: None,
         caldav: None,
         sieve: None,

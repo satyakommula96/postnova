@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 fn config() -> AccountConfig {
     AccountConfig {
-        protocol: Default::default(),
         carddav: None,
         caldav: None,
         sieve: None,
