@@ -1001,3 +1001,71 @@ fn pages_for_a_browser_load_nothing_unasked() {
     assert!(for_browser(html, true).contains("img-src data: https: http:;"));
     assert!(for_browser("<p>hi</p>", false).starts_with("<meta charset"));
 }
+
+/// The laid-out document of `html` at `width` CSS pixels, after the fixes.
+fn laid_out(html: &str, width: u32) -> BaseDocument {
+    let options = Options {
+        width,
+        ..opts(false)
+    };
+    finish(start(
+        html,
+        options,
+        &tokio::runtime::Handle::current(),
+        true,
+    ))
+    .0
+}
+
+fn width_of(doc: &BaseDocument, id: &str) -> f32 {
+    let node = doc.get_element_by_id(id).expect("element");
+    doc.get_node(node).unwrap().final_layout().size.width
+}
+
+#[tokio::test]
+async fn collapsed_details_are_shown_open() {
+    let doc = laid_out(
+        "<details><summary>Repro</summary><pre id=script>SELECT 1;</pre></details>",
+        400,
+    );
+    let script = doc.get_element_by_id("script").unwrap();
+    assert!(doc.get_node(script).unwrap().final_layout().size.height > 0.0);
+}
+
+#[tokio::test]
+async fn a_break_word_column_keeps_its_words_beside_long_names() {
+    // A test report: commands that may break words, beside a run's name
+    // and a description.
+    let command = "fuzzer_test --seed=12 --steps=1 --enable_complex_types=true \
+                   --enable_decimal_type=true --only=array_sort";
+    let html = format!(
+        "<style>.sig{{word-break:break-word}} td{{padding:4px}}</style>\
+         <table style='width:100%'><tr>\
+         <td>BUG</td>\
+         <td id=command><div class=sig>{command}</div></td>\
+         <td>targeted:array_sort_desc_null_result/261209144</td>\
+         <td>array_sort requires constant arguments but its signatures do not say so</td>\
+         </tr></table>"
+    );
+    let doc = laid_out(&html, 600);
+    // A browser keeps "--enable_complex_types=true" whole (about 190px of
+    // the default font); Blitz alone left the column a few letters wide.
+    let command = width_of(&doc, "command");
+    assert!(command > 150.0, "the command column is {command}px");
+}
+
+#[tokio::test]
+async fn columns_of_a_pasted_spreadsheet_grow_to_their_text() {
+    // Excel's HTML: widths in points on `<col>`s, cells that do not wrap.
+    // A font wider than the one it was made with leaves the dates too
+    // long for their column; a browser widens it instead of letting them
+    // run into the next one.
+    let html = "<table width=434 style='border-collapse:collapse;width:327pt'>\
+        <colgroup><col width=40 style='width:30pt'><col width=60 style='width:45pt'>\
+        <col width=90 style='width:68pt'></colgroup>\
+        <tr><td>1</td><td id=date style='white-space:nowrap'>03 September 2027</td>\
+        <td>Global wellness</td></tr></table>";
+    let doc = laid_out(html, 600);
+    let date = width_of(&doc, "date");
+    assert!(date > 100.0, "the date column is {date}px");
+}
