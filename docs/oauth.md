@@ -21,15 +21,22 @@ cannot be added.
 ## Google
 
 1. Google Cloud Console → APIs & Services → Library: enable the **CardDAV API**
-   and the **CalDAV API** (for contacts and the calendar; mail needs neither).
+   and the **CalDAV API** (for contacts and the calendar), and the **People
+   API** (for colleagues' photos on Google Workspace; mail needs none of them).
 2. APIs & Services → Credentials → *Create OAuth client ID* → **Desktop app**.
 3. OAuth consent screen: add the scopes `openid`, `email`, `profile`,
    `https://mail.google.com/`,
-   `https://www.googleapis.com/auth/carddav` and
-   `https://www.googleapis.com/auth/calendar`. While the app is in *Testing*,
+   `https://www.googleapis.com/auth/carddav`,
+   `https://www.googleapis.com/auth/calendar` and
+   `https://www.googleapis.com/auth/directory.readonly`. While the app is in *Testing*,
    add your Google account as a test user; for a Google Workspace domain, an
    *Internal* app needs no verification.
 4. Use the client ID and secret above.
+
+On Google Workspace, colleagues' photos come from the organization's
+directory: Google's contact cards carry no photos. An account that signed in
+before Postnova asked for the directory keeps initials until it is removed
+and added again.
 
 Contacts and the calendar come only with browser sign-in: an account added
 with an app password keeps mail only. To switch, remove the account and add

@@ -118,9 +118,9 @@ impl Builtin {
                 name: "Google".into(),
                 auth_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
                 token_url: "https://oauth2.googleapis.com/token".into(),
-                // Mail, and the address book and calendars over CardDAV and
-                // CalDAV (the project needs the CardDAV and CalDAV APIs
-                // turned on).
+                // Mail, the address book and calendars over CardDAV and
+                // CalDAV, and directory photos (the project needs the
+                // CardDAV, CalDAV and People APIs turned on).
                 scopes: GOOGLE_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
                 client_id,
                 client_secret,
@@ -312,6 +312,8 @@ pub const GOOGLE_SCOPES: &[&str] = &[
     "https://mail.google.com/",
     "https://www.googleapis.com/auth/carddav",
     "https://www.googleapis.com/auth/calendar",
+    // Colleagues' profile photos, from the organization's directory.
+    "https://www.googleapis.com/auth/directory.readonly",
 ];
 
 /// Gets a new access token with the refresh token.

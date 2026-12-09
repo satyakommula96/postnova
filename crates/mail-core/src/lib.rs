@@ -14,6 +14,7 @@ pub mod config;
 pub mod crypto;
 pub mod dav;
 pub mod db;
+pub mod directory;
 pub mod document;
 pub mod error;
 pub mod events;
