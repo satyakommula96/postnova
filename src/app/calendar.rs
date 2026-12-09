@@ -13,6 +13,7 @@ use cosmic::iced::{Alignment, Color, Length};
 use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
 use mail_core::caldav::{AccountCalendar, AgendaItem};
+use mail_core::calendar::PartStat;
 
 use super::{App, Drawer, Message};
 use crate::fl;
@@ -285,7 +286,7 @@ impl App {
             .calendar
             .loading
             .contains(&(anchor.year(), anchor.month()));
-        let toolbar = widget::row::with_capacity(8)
+        let toolbar = widget::row::with_capacity(9)
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center)
             .push(
@@ -566,33 +567,44 @@ impl App {
             })
             .collect();
         placed.sort_by_key(|(from, to, _)| (*from, -to));
-        // Each event goes in the first lane free by its start.
-        let mut lanes: Vec<Vec<(i64, i64, &AgendaItem)>> = Vec::new();
-        for event in placed {
-            match lanes
-                .iter_mut()
-                .find(|lane| lane.last().is_none_or(|last| last.1 <= event.0))
-            {
-                Some(lane) => lane.push(event),
-                None => lanes.push(vec![event]),
-            }
-        }
         let px = |minutes: i64| minutes as f32 * HOUR / 60.0;
-        let mut row = widget::row::with_capacity(lanes.len())
-            .spacing(2)
-            .padding([0, 2]);
-        for lane in lanes {
-            let mut column = widget::column::with_capacity(lane.len() * 2);
-            let mut at = 0;
-            for (from, to, item) in lane {
-                column = column
-                    .push(widget::space::vertical().height(Length::Fixed(px(from - at))))
-                    .push(self.event_block(item, px(to - from)));
-                at = to;
+        // Events that overlap, directly or through others, share the
+        // width; each goes in the first lane of its group free by its
+        // start.
+        let mut column = widget::column::with_capacity(placed.len() * 2);
+        let mut at = 0;
+        let mut events = placed.into_iter().peekable();
+        while let Some(first) = events.next() {
+            let (start, mut end) = (first.0, first.1);
+            let mut lanes: Vec<Vec<(i64, i64, &AgendaItem)>> = vec![vec![first]];
+            while let Some(next) = events.next_if(|e| e.0 < end) {
+                end = end.max(next.1);
+                match lanes
+                    .iter_mut()
+                    .find(|lane| lane.last().is_none_or(|last| last.1 <= next.0))
+                {
+                    Some(lane) => lane.push(next),
+                    None => lanes.push(vec![next]),
+                }
             }
-            row = row.push(column.width(Length::FillPortion(1)));
+            let mut group = widget::row::with_capacity(lanes.len()).spacing(2);
+            for lane in lanes {
+                let mut lane_column = widget::column::with_capacity(lane.len() * 2);
+                let mut lane_at = start;
+                for (from, to, item) in lane {
+                    lane_column = lane_column
+                        .push(widget::space::vertical().height(Length::Fixed(px(from - lane_at))))
+                        .push(self.event_block(item, px(to - from)));
+                    lane_at = to;
+                }
+                group = group.push(lane_column.width(Length::FillPortion(1)));
+            }
+            column = column
+                .push(widget::space::vertical().height(Length::Fixed(px(start - at))))
+                .push(group.height(Length::Fixed(px(end - start))));
+            at = end;
         }
-        row.width(Length::Fill).into()
+        column.width(Length::Fill).padding([0, 2]).into()
     }
 
     fn event_block<'a>(&'a self, item: &'a AgendaItem, height: f32) -> Element<'a, Message> {
@@ -741,7 +753,7 @@ impl App {
             }
         }
         widget::scrollable(
-            widget::column::with_capacity(2)
+            widget::column::with_capacity(3)
                 .spacing(spacing.space_l)
                 .padding(spacing.space_s)
                 .push(mini)
@@ -817,6 +829,47 @@ impl App {
                     .push(icon::from_name("mark-location-symbolic").size(16))
                     .push(widget::text::body(place.clone())),
             );
+        }
+        if let Some(link) = &item.meeting {
+            column = column.push(
+                widget::button::suggested(fl!("meeting-join"))
+                    .leading_icon(icon::from_name("camera-web-symbolic"))
+                    .on_press(Message::OpenLink(link.clone())),
+            );
+        }
+        if let Some(organizer) = &item.organizer {
+            column = column.push(widget::text::body(fl!(
+                "invite-organizer",
+                name = organizer.display().to_owned()
+            )));
+        }
+        if !item.attendees.is_empty() {
+            let mut people = widget::column::with_capacity(item.attendees.len() + 1)
+                .spacing(spacing.space_xxxs)
+                .push(widget::text::heading(fl!(
+                    "event-guests",
+                    count = item.attendees.len()
+                )));
+            for attendee in &item.attendees {
+                let (icon_name, answer) = match attendee.status {
+                    PartStat::Accepted => ("object-select-symbolic", fl!("guest-yes")),
+                    PartStat::Declined => ("window-close-symbolic", fl!("guest-no")),
+                    PartStat::Tentative => ("dialog-question-symbolic", fl!("guest-maybe")),
+                    PartStat::NeedsAction => ("content-loading-symbolic", fl!("guest-waiting")),
+                };
+                people = people.push(
+                    widget::row::with_capacity(2)
+                        .spacing(spacing.space_xs)
+                        .align_y(Alignment::Center)
+                        .push(widget::tooltip(
+                            icon::from_name(icon_name).size(16),
+                            widget::text::caption(answer),
+                            widget::tooltip::Position::Left,
+                        ))
+                        .push(widget::text::body(attendee.address.display().to_owned())),
+                );
+            }
+            column = column.push(people);
         }
         if let Some(notes) = item.description.as_ref().filter(|d| !d.trim().is_empty()) {
             column = column

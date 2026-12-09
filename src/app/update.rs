@@ -32,6 +32,12 @@ impl App {
         match message {
             Message::ShowSection(section) => return self.show_section(section),
             Message::Calendar(msg) => return self.on_calendar(msg),
+            Message::Reminders(msg) => return self.on_reminder(msg),
+            Message::SetMeetingReminders(on) => {
+                self.settings.meeting_reminders = on;
+                self.settings.save();
+                return self.fetch_upcoming(true);
+            }
             Message::SetWeekStartsSunday(on) => {
                 self.settings.week_starts_sunday = on;
                 self.settings.save();

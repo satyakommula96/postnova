@@ -385,6 +385,22 @@ calendar-more = +{ $count } more
 event = Event
 week-starts-sunday = Weeks start on Sunday
 open-calendar = Open calendar
+meeting-reminders = Remind me of meetings
+meeting-now = Now
+meeting-in = { $minutes ->
+    [one] In 1 minute
+   *[other] In { $minutes } minutes
+}
+meeting-join = Join
+event-guests = { $count ->
+    [one] 1 guest
+   *[other] { $count } guests
+}
+guest-yes = Going
+guest-no = Not going
+guest-maybe = Maybe
+guest-waiting = Not answered yet
+meeting-snooze = Snooze { $minutes } min
 send-later = Send later
 send-later-placeholder = YYYY-MM-DD HH:MM
 schedule = Schedule

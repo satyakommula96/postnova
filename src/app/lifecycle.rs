@@ -122,6 +122,7 @@ impl App {
     }
 
     pub(super) fn on_pointer_moved(&mut self, x: f32) -> Task<Message> {
+        let x = x - super::layout::RAIL;
         let sidebar = if self.show_sidebar {
             self.settings.sidebar_width + SPLITTER
         } else {

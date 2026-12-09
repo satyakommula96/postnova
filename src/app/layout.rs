@@ -7,6 +7,8 @@ use super::*;
 /// A divider that can be dragged to resize the columns on either side.
 /// Space around the floating panes (top: the header bar is above).
 pub(super) const PANES_PADDING: [u16; 4] = [0, 8, 8, 8];
+/// Width of the bar of spaces down the left.
+pub(super) const RAIL: f32 = 52.0;
 
 /// An icon shipped in the binary, drawn in the text colour: COSMIC's theme
 /// has no clear icons for some actions (its mail-status icons are circles).
@@ -244,7 +246,81 @@ pub(super) fn search_id() -> widget::Id {
 
 impl App {
     /// The main window's content (see `view`, which times it).
+    /// The window: the bar of spaces (mail, calendar, contacts) down the
+    /// left, and the space on show.
     pub(super) fn main_view(&self) -> Element<'_, Message> {
+        if self.service.is_err() || self.accounts.is_empty() {
+            return self.space_view();
+        }
+        widget::row::with_capacity(2)
+            .push(self.rail())
+            .push(self.space_view())
+            .into()
+    }
+
+    /// The bar of spaces, as in Thunderbird.
+    fn rail(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let has = |service| {
+            self.accounts
+                .iter()
+                .any(|a| mail_core::dav::account_start(&a.config, service).is_some())
+        };
+        let contacts_open = self.drawer == Some(Drawer::Contacts);
+        let space = |icon_name: &'static str, label: String, on: bool, message: Message| {
+            widget::button::icon(icon::from_name(icon_name))
+                .icon_size(20)
+                .padding(spacing.space_xs)
+                .tooltip(label)
+                .class(if on {
+                    cosmic::theme::Button::Suggested
+                } else {
+                    cosmic::theme::Button::Icon
+                })
+                .on_press(message)
+        };
+        let mut top = widget::column::with_capacity(3)
+            .spacing(spacing.space_xs)
+            .align_x(Alignment::Center)
+            .push(space(
+                "mail-folder-inbox-symbolic",
+                fl!("section-mail"),
+                self.section == Section::Mail && !contacts_open,
+                Message::ShowSection(Section::Mail),
+            ));
+        if has(mail_core::dav::Service::CalDav) {
+            top = top.push(space(
+                "x-office-calendar-symbolic",
+                fl!("section-calendar"),
+                self.section == Section::Calendar,
+                Message::ShowSection(Section::Calendar),
+            ));
+        }
+        if has(mail_core::dav::Service::CardDav) {
+            top = top.push(space(
+                "x-office-address-book-symbolic",
+                fl!("contacts"),
+                contacts_open,
+                Message::OpenContacts,
+            ));
+        }
+        widget::column::with_capacity(3)
+            .push(top)
+            .push(widget::space::vertical())
+            .push(space(
+                "preferences-system-symbolic",
+                fl!("settings"),
+                self.settings_open,
+                Message::OpenSettings,
+            ))
+            .padding([0, 0, spacing.space_s, spacing.space_xxs])
+            .width(Length::Fixed(RAIL))
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .into()
+    }
+
+    fn space_view(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         if let Err(e) = &self.service {
             return widget::container(widget::text::body(fl!("storage-error", error = e.as_str())))
@@ -493,10 +569,6 @@ impl App {
                 queued: self.queued.len(),
                 agenda: self.accounts.iter().any(|a| {
                     mail_core::dav::account_start(&a.config, mail_core::dav::Service::CalDav)
-                        .is_some()
-                }),
-                contacts: self.accounts.iter().any(|a| {
-                    mail_core::dav::account_start(&a.config, mail_core::dav::Service::CardDav)
                         .is_some()
                 }),
             })

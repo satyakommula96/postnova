@@ -18,6 +18,7 @@ pub mod directory;
 pub mod document;
 pub mod error;
 pub mod events;
+pub mod google_calendar;
 pub mod http;
 pub mod imap;
 pub mod links;

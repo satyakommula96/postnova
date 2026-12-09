@@ -122,6 +122,11 @@ impl App {
                 fl!("notification-sound"),
                 widget::toggler(self.settings.notification_sound)
                     .on_toggle(Message::SetNotificationSound),
+            ))
+            .add(widget::settings::item(
+                fl!("meeting-reminders"),
+                widget::toggler(self.settings.meeting_reminders)
+                    .on_toggle(Message::SetMeetingReminders),
             ));
         // The user's own folders (Gmail labels), folded into one row; the
         // inboxes always notify.
