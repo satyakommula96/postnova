@@ -94,7 +94,7 @@ impl App {
         }
         if self.queued.is_empty() && self.drawer == Some(Drawer::Outbox) {
             self.drawer = None;
-            self.core.window.show_context = false;
+            self.core.set_show_context(false);
         }
     }
 

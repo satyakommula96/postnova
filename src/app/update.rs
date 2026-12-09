@@ -131,13 +131,13 @@ impl App {
                 self.form = None;
                 self.settings_open = false;
                 self.drawer = Some(Drawer::Outbox);
-                self.core.window.show_context = true;
+                self.core.set_show_context(true);
             }
             Message::OpenAgenda => {
                 self.form = None;
                 self.settings_open = false;
                 self.drawer = Some(Drawer::Agenda);
-                self.core.window.show_context = true;
+                self.core.set_show_context(true);
                 return self.load_agenda();
             }
             Message::AgendaLoaded(result) => self.agenda = Some(result),
@@ -610,7 +610,7 @@ impl App {
                 // closes.
                 self.form = None;
                 self.drawer = None;
-                self.core.window.show_context = false;
+                self.core.set_show_context(false);
             }
             Message::Form(msg) => return self.on_form(msg),
             Message::StartLookup(generation) => return self.on_start_lookup(generation),

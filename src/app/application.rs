@@ -478,20 +478,16 @@ impl cosmic::Application for App {
         }
     }
 
-    fn context_drawer(&self) -> Option<ContextDrawer<'_, Message>> {
-        if !self.core.window.show_context {
-            return None;
-        }
+    fn context_drawer(&self) -> ContextDrawer<'_, Message> {
         // Settings and the account form are dialogs.
-        match self.drawer? {
-            Drawer::Outbox => Some(
-                context_drawer::context_drawer(self.outbox_view(), Message::CloseDrawer)
-                    .title(fl!("outbox")),
-            ),
-            Drawer::Agenda => Some(
-                context_drawer::context_drawer(self.agenda_view(), Message::CloseDrawer)
-                    .title(fl!("agenda")),
-            ),
+        match self.drawer.filter(|_| self.core.show_context()) {
+            Some(Drawer::Outbox) => {
+                context_drawer(self.outbox_view(), Message::CloseDrawer).title(fl!("outbox"))
+            }
+            Some(Drawer::Agenda) => {
+                context_drawer(self.agenda_view(), Message::CloseDrawer).title(fl!("agenda"))
+            }
+            None => context_drawer_disabled(),
         }
     }
 
@@ -516,9 +512,9 @@ impl cosmic::Application for App {
             self.settings_open = false;
         } else if self.move_menu {
             self.move_menu = false;
-        } else if self.core.window.show_context {
+        } else if self.core.show_context() {
             self.drawer = None;
-            self.core.window.show_context = false;
+            self.core.set_show_context(false);
         } else if self.composer.as_ref().is_some_and(Composer::is_blank) {
             self.composer = None;
         } else {

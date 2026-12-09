@@ -231,7 +231,7 @@ impl App {
                     item.message,
                 ));
                 self.drawer = None;
-                self.core.window.show_context = false;
+                self.core.set_show_context(false);
                 self.reload_outbox();
                 return save;
             }
