@@ -176,8 +176,11 @@ impl Tokens {
     }
 
     pub fn from_secret(s: &str) -> Result<Self> {
-        serde_json::from_str(s)
-            .map_err(|e| Error::Secret(format!("stored sign-in is unreadable: {e}")))
+        serde_json::from_str(s).map_err(|e| {
+            Error::Secret(format!(
+                "the saved sign-in is unreadable ({e}); sign in again from the account's settings"
+            ))
+        })
     }
 }
 
