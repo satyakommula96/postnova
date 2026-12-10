@@ -1,0 +1,170 @@
+name: Flatpak manifest
+# Every version tag brings the Flatpak manifest up to date: it is pointed
+# at the tag's commit and cargo-sources.json (the crates the offline build
+# downloads) is made again from the tag's Cargo.lock. The change comes as
+# a pull request to main, checked by building the Flatpak and running
+# Flathub's linter. The same files go to Flathub's app repository.
+on:
+  push:
+    tags: ["v*"]
+  # Or by hand, for a tag that exists already (e.g. v0.4.0).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag to point the manifest at
+        required: true
+
+env:
+  APP_ID: io.github.satyakommula96.Postnova
+  MANIFEST: flatpak/io.github.satyakommula96.Postnova.json
+  # flatpak-builder-tools, pinned: the generator runs with this
+  # workflow's write access.
+  GENERATOR: https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/41c20aa10819cdb2a4f3ca171758a96d1955c018/cargo/flatpak-cargo-generator.py
+
+jobs:
+  update:
+    name: Update the manifest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      branch: ${{ steps.pr.outputs.branch }}
+    steps:
+      - name: Which tag
+        id: tag
+        env:
+          INPUT: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT:-$GITHUB_REF_NAME}"
+          case "$tag" in v[0-9]*) ;; *) echo "not a version tag: $tag"; exit 1 ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Point the manifest at the tag and list its crates
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          commit=$(git rev-list -n1 "refs/tags/$TAG")
+          python3 - "$MANIFEST" "$TAG" "$commit" <<'EOF'
+          import json, sys
+          path, tag, commit = sys.argv[1:]
+          manifest = json.load(open(path))
+          found = False
+          for module in manifest["modules"]:
+              for source in module.get("sources", []):
+                  if isinstance(source, dict) and source.get("type") == "git" \
+                          and source.get("url", "").endswith("/postnova.git"):
+                      source["tag"], source["commit"] = tag, commit
+                      found = True
+          if not found:
+              sys.exit("no git source for postnova in the manifest")
+          with open(path, "w") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          EOF
+          git show "$commit:Cargo.lock" > "$RUNNER_TEMP/Cargo.lock"
+          curl -sSfL -o "$RUNNER_TEMP/flatpak-cargo-generator.py" "$GENERATOR"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet 'aiohttp>=3.9.5,<4' 'PyYAML>=6.0.2,<7' 'tomlkit>=0.13.3,<1'
+          "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/flatpak-cargo-generator.py" \
+            "$RUNNER_TEMP/Cargo.lock" -o flatpak/cargo-sources.json
+          git diff --stat
+
+      - name: Open a pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if git diff --quiet; then
+            echo "The manifest is up to date for $TAG."
+            exit 0
+          fi
+          branch="flatpak/$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Flatpak manifest: build $TAG"
+          git push --force origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          # Needs "Allow GitHub Actions to create and approve pull requests"
+          # (Settings → Actions → General); without it, the branch waits.
+          gh pr view "$branch" >/dev/null 2>&1 || gh pr create --base main --head "$branch" \
+            --title "Flatpak manifest: build $TAG" \
+            --body "The manifest now builds $TAG, and cargo-sources.json lists that release's crates. Made by the Flatpak manifest workflow, whose build checks it." \
+          || echo "::warning::Pull request not opened; open it from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch"
+
+  build:
+    name: Build and lint
+    needs: update
+    if: needs.update.outputs.branch != ''
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.update.outputs.branch }}
+      - name: Lint the manifest
+        run: flatpak-builder-lint --exceptions manifest "$MANIFEST"
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@master
+        with:
+          bundle: postnova.flatpak
+          manifest-path: ${{ env.MANIFEST }}
+          cache-key: flatpak-builder-${{ github.sha }}
+      - name: Lint the build
+        run: flatpak-builder-lint --exceptions repo repo
+
+  flathub:
+    name: Send to Flathub
+    needs: [update, build]
+    # Once the app is on Flathub, with a token (FLATHUB_TOKEN, a
+    # fine-grained token for flathub/io.github.satyakommula96.Postnova that
+    # may push and open pull requests).
+    if: needs.update.outputs.branch != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Token
+        id: token
+        env:
+          TOKEN: ${{ secrets.FLATHUB_TOKEN }}
+        run: echo "present=$([ -n "$TOKEN" ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.present == 'yes'
+        with:
+          ref: ${{ needs.update.outputs.branch }}
+          path: postnova
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.present == 'yes'
+        with:
+          repository: flathub/${{ env.APP_ID }}
+          token: ${{ secrets.FLATHUB_TOKEN }}
+          path: flathub
+      - name: Open a pull request on Flathub
+        if: steps.token.outputs.present == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
+          BRANCH: ${{ needs.update.outputs.branch }}
+        run: |
+          tag="${BRANCH#flatpak/}"
+          cp "postnova/$MANIFEST" "flathub/$APP_ID.json"
+          cp postnova/flatpak/cargo-sources.json flathub/cargo-sources.json
+          cd flathub
+          if git diff --quiet; then
+            echo "Flathub has $tag already."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "update-$tag"
+          git commit -am "Update to $tag"
+          git push --force origin "update-$tag"
+          gh pr view "update-$tag" >/dev/null 2>&1 || gh pr create --head "update-$tag" \
+            --title "Update to $tag" \
+            --body "Postnova $tag: https://github.com/satyakommula96/postnova/releases/tag/$tag"
