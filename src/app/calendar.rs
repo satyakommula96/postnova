@@ -667,17 +667,19 @@ impl App {
         let mut all_day = widget::row::with_capacity(8)
             .push(widget::space::horizontal().width(Length::Fixed(GUTTER)));
         for &day in &days {
-            let label = day.format("%a %-d").to_string();
-            let heading: Element<'_, Message> = if day == today {
-                widget::text::heading(label)
-                    .class(cosmic::theme::Text::Accent)
-                    .into()
-            } else {
-                widget::text::heading(label).into()
-            };
+            // Today's date stands in a filled accent pill, as calendars
+            // mark it; the other days in the ordinary text colour.
+            let number = widget::container(widget::text::heading(day.format("%-d").to_string()))
+                .padding([0, 6])
+                .class(today_pill(day == today));
+            let heading = widget::row::with_capacity(2)
+                .spacing(spacing.space_xxs)
+                .align_y(cosmic::iced::Alignment::Center)
+                .push(widget::text::heading(day.format("%a").to_string()))
+                .push(number);
             names = names.push(
                 widget::button::custom(heading)
-                    .class(cosmic::theme::Button::Text)
+                    .class(super::layout::rail_button())
                     .on_press(Message::Calendar(CalMsg::Pick(day)))
                     .width(Length::FillPortion(1)),
             );
@@ -1278,6 +1280,26 @@ pub(super) fn morning_offset(items: &[AgendaItem], days: &[NaiveDate]) -> f32 {
         .min()
         .unwrap_or(8);
     first.saturating_sub(1).min(7) as f32 * HOUR
+}
+
+/// Behind a day's number in the week and day views: filled with the
+/// accent for today, nothing for other days.
+fn today_pill(today: bool) -> cosmic::theme::Container<'static> {
+    cosmic::theme::Container::custom(move |theme: &cosmic::Theme| {
+        let cosmic = theme.cosmic();
+        if !today {
+            return cosmic::iced::widget::container::Style::default();
+        }
+        cosmic::iced::widget::container::Style {
+            background: Some(cosmic::iced::Color::from(cosmic.accent.base).into()),
+            text_color: Some(cosmic.accent.on.into()),
+            border: cosmic::iced::Border {
+                radius: 12.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    })
 }
 
 #[cfg(test)]

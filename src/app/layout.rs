@@ -207,7 +207,7 @@ fn space_pill(on: bool) -> cosmic::theme::Container<'static> {
 /// A button in the rail: the theme's ordinary text colour (not the
 /// accent), a soft tint on hover, and the same look when it has no press
 /// of its own (the settings button, whose menu takes the press).
-fn rail_button() -> cosmic::theme::Button {
+pub(super) fn rail_button() -> cosmic::theme::Button {
     let style = |hovered: bool, theme: &cosmic::Theme| {
         let cosmic = theme.cosmic();
         let component = &cosmic.background(theme.transparent).component;
