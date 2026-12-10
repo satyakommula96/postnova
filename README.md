@@ -92,6 +92,21 @@ sudo apt install ./target/debian/cosmic-ext-postnova_*.deb
 sudo apt remove cosmic-ext-postnova                     # uninstall; mail cache and settings stay in ~/.local/share and ~/.config
 ```
 
+### Flatpak
+
+Each release also has a Flatpak, `postnova-<version>-x86_64.flatpak`. Its
+runtime comes from Flathub:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./postnova-*-x86_64.flatpak
+flatpak run io.github.satyakommula96.Postnova
+```
+
+The Flatpak keeps its own mail cache and settings, apart from the Debian
+package's; both can be installed side by side. The panel applet comes with
+the Debian package only.
+
 Passwords are stored in the desktop keyring (Secret Service), so a keyring
 such as gnome-keyring needs to be running.
 

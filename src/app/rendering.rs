@@ -30,20 +30,25 @@ impl App {
     /// Width of the full-width compact list: the window less the sidebar
     /// and the padding around the panes.
     pub(super) fn compact_list_width(&self) -> f32 {
-        let mut width = self.window_width - 16.0;
-        if self.show_sidebar {
-            width -= self.settings.sidebar_width + SPLITTER;
+        (self.window_width - 16.0 - self.folders_width()).max(240.0)
+    }
+
+    /// Width the folders take beside the list, with the divider after
+    /// them: nothing when hidden (☰), or on a narrow window, where they
+    /// take the whole page instead.
+    pub(super) fn folders_width(&self) -> f32 {
+        if self.show_sidebar && !self.core.is_condensed() {
+            self.settings.sidebar_width + SPLITTER
+        } else {
+            0.0
         }
-        width.max(240.0)
     }
 
     /// Before the first draw, a guess from the column widths.
     pub(super) fn estimated_reader_width(&self) -> f32 {
         let mut width = self.window_width;
         if !self.core.is_condensed() {
-            if self.show_sidebar {
-                width -= self.settings.sidebar_width + SPLITTER;
-            }
+            width -= self.folders_width();
             if !self.settings.compact_list {
                 width -= self.settings.list_width + SPLITTER;
             }

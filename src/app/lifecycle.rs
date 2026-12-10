@@ -83,7 +83,7 @@ impl App {
                     return Task::none();
                 };
                 if self.settings.notification_sound {
-                    crate::sound::play_new_mail();
+                    crate::sound::play_new_mail(&self.settings.mail_sound);
                 }
                 if !self.settings.notifications {
                     return Task::none();
@@ -126,11 +126,7 @@ impl App {
 
     pub(super) fn on_pointer_moved(&mut self, x: f32) -> Task<Message> {
         let x = x - super::layout::RAIL;
-        let sidebar = if self.show_sidebar {
-            self.settings.sidebar_width + SPLITTER
-        } else {
-            0.0
-        };
+        let sidebar = self.folders_width();
         match self.resizing {
             Some(Splitter::Sidebar) => {
                 self.settings.sidebar_width = x.clamp(SIDEBAR_RANGE.0, SIDEBAR_RANGE.1);

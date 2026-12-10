@@ -3,7 +3,8 @@ name: Flatpak manifest
 # at the tag's commit and cargo-sources.json (the crates the offline build
 # downloads) is made again from the tag's Cargo.lock. The change comes as
 # a pull request to main, checked by building the Flatpak and running
-# Flathub's linter. The same files go to Flathub's app repository.
+# Flathub's linter. The Flatpak built is attached to the tag's GitHub
+# release. The same files go to Flathub's app repository.
 on:
   push:
     tags: ["v*"]
@@ -30,6 +31,7 @@ jobs:
       pull-requests: write
     outputs:
       branch: ${{ steps.pr.outputs.branch }}
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Which tag
         id: tag
@@ -119,7 +121,48 @@ jobs:
           manifest-path: ${{ env.MANIFEST }}
           cache-key: flatpak-builder-${{ github.sha }}
       - name: Lint the build
-        run: flatpak-builder-lint --exceptions repo repo
+        # Flathub's own build mirrors the screenshots; a build anywhere
+        # else always gets these two errors, so only the others count.
+        run: |
+          flatpak-builder-lint --exceptions repo repo > lint.json || true
+          cat lint.json
+          python3 - <<'PY'
+          import json, sys
+          known = {"appstream-screenshots-not-mirrored-in-ostree", "appstream-external-screenshot-url"}
+          errors = [e for e in json.load(open("lint.json")).get("errors", []) if e not in known]
+          if errors:
+              sys.exit("Flathub's linter: " + ", ".join(errors))
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak
+          path: postnova.flatpak
+
+  attach:
+    name: Attach to the release
+    needs: [update, build]
+    if: needs.update.outputs.branch != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: flatpak
+      - name: Upload the Flatpak
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.update.outputs.tag }}
+        run: |
+          # The release workflow makes the release; wait for it.
+          for _ in $(seq 60); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          file="postnova-${TAG#v}-x86_64.flatpak"
+          mv postnova.flatpak "$file"
+          gh release upload "$TAG" "$file" --clobber
 
   flathub:
     name: Send to Flathub

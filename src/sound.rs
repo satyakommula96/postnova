@@ -1,22 +1,63 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The new-mail sound, looked up in the desktop sound theme (freedesktop
-//! sound theme spec) and played through PipeWire or PulseAudio.
+//! The sounds for new mail and meeting reminders: Postnova's own (made by
+//! `scripts/make-sounds.py`, built into the app) or the desktop sound
+//! theme's (freedesktop sound theme spec), played through PipeWire or
+//! PulseAudio.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Sound names to try, most specific first.
+/// The theme's sound names for new mail, most specific first.
 const NEW_MAIL: &[&str] = &["message-new-email", "message-new-instant", "message"];
+/// The theme's sound names for a reminder.
+const REMINDER: &[&str] = &["alarm-clock-elapsed", "bell", "message"];
 /// Themes to search, in order. Pop is COSMIC's default sound theme.
 const THEMES: &[&str] = &["Pop", "freedesktop"];
 const PLAYERS: &[&str] = &["pw-play", "paplay"];
 
-/// Plays the new-mail sound without blocking.
-pub fn play_new_mail() {
-    std::thread::spawn(|| {
-        let Some(file) = find(NEW_MAIL) else {
-            tracing::debug!("no new-mail sound found in the sound theme");
+/// The setting for the desktop theme's sound.
+pub const SYSTEM: &str = "system";
+/// The setting for no sound.
+pub const OFF: &str = "off";
+
+macro_rules! sounds {
+    ($kind:literal: $($name:literal),+ $(,)?) => {
+        &[$(($name, include_bytes!(concat!("../resources/sounds/", $kind, "-", $name, ".wav")))),+]
+    };
+}
+
+/// Postnova's new-mail chimes: the setting's value and the sound.
+pub const MAIL: &[(&str, &[u8])] = sounds!("mail":
+    "rise", "glass", "arrive", "drop", "tap-tap", "fall", "warm", "sparkle", "breeze");
+/// Postnova's reminder sounds.
+pub const REMINDERS: &[(&str, &[u8])] = sounds!("reminder": "ding-dong", "three-bells", "gather");
+
+/// Plays the new-mail sound `choice` (a name from `MAIL`, or `SYSTEM`)
+/// without blocking.
+pub fn play_new_mail(choice: &str) {
+    play(choice, "mail", MAIL, NEW_MAIL);
+}
+
+/// Plays the reminder sound `choice` (a name from `REMINDERS`, `SYSTEM`
+/// or `OFF`) without blocking.
+pub fn play_reminder(choice: &str) {
+    play(choice, "reminder", REMINDERS, REMINDER);
+}
+
+fn play(choice: &str, kind: &'static str, own: &'static [(&str, &[u8])], theme: &'static [&str]) {
+    if choice == OFF {
+        return;
+    }
+    let choice = choice.to_owned();
+    std::thread::spawn(move || {
+        let file = match own.iter().find(|(name, _)| *name == choice) {
+            Some((name, bytes)) => written(kind, name, bytes),
+            // The theme's, also for a choice this version does not have.
+            None => find(theme),
+        };
+        let Some(file) = file else {
+            tracing::debug!(kind, "no sound found in the sound theme");
             return;
         };
         for player in PLAYERS {
@@ -27,7 +68,7 @@ pub fn play_new_mail() {
                 .status()
             {
                 Ok(status) => {
-                    tracing::debug!(player, ok = status.success(), "played new-mail sound");
+                    tracing::debug!(player, kind, ok = status.success(), "played sound");
                     return;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -39,6 +80,30 @@ pub fn play_new_mail() {
         }
         tracing::debug!("no sound player (pw-play or paplay) installed");
     });
+}
+
+/// One of Postnova's sounds as a file the player can open: written to the
+/// cache once (again if it changed).
+fn written(kind: &str, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    written_in(
+        &dirs::cache_dir()?.join("postnova").join("sounds"),
+        kind,
+        name,
+        bytes,
+    )
+}
+
+fn written_in(dir: &Path, kind: &str, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let path = dir.join(format!("{kind}-{name}.wav"));
+    let current = std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64);
+    if !current {
+        std::fs::create_dir_all(dir).ok()?;
+        // Written beside and moved into place, so a player never reads half.
+        let partial = dir.join(format!(".{kind}-{name}.wav.part"));
+        std::fs::write(&partial, bytes).ok()?;
+        std::fs::rename(&partial, &path).ok()?;
+    }
+    Some(path)
 }
 
 fn find(names: &[&str]) -> Option<PathBuf> {
@@ -103,5 +168,24 @@ mod tests {
         let found = search(&tmp.path().join("Pop/stereo"), "message-new-email", 2).unwrap();
         assert!(found.ends_with("notification/message-new-email.oga"));
         assert!(search(&tmp.path().join("Pop/stereo"), "missing", 2).is_none());
+    }
+
+    #[test]
+    fn every_sound_is_a_short_wav() {
+        for (name, bytes) in MAIL.iter().chain(REMINDERS) {
+            assert_eq!(&bytes[..4], b"RIFF", "{name}");
+            assert_eq!(&bytes[8..12], b"WAVE", "{name}");
+            // 48 kHz, 16 bit, mono: under a second and a half.
+            assert!(bytes.len() < 48_000 * 2 * 3 / 2 + 100, "{name} is too long");
+        }
+    }
+
+    #[test]
+    fn a_sound_is_written_once_for_the_player() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (name, bytes) = MAIL[0];
+        let path = written_in(tmp.path(), "mail", name, bytes).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(written_in(tmp.path(), "mail", name, bytes).unwrap(), path);
     }
 }

@@ -449,6 +449,10 @@ pub enum Message {
     Quit,
     SetNotifications(bool),
     SetNotificationSound(bool),
+    /// A new-mail sound picked, by its place in the picker.
+    SetMailSound(usize),
+    /// A reminder sound picked, by its place in the picker.
+    SetReminderSound(usize),
     Search(String),
     /// Debounce finished for search generation `u64`.
     RunSearch(u64),
@@ -681,6 +685,10 @@ pub struct App {
     signature_account: usize,
     account_labels: Vec<String>,
     email_theme_labels: Vec<String>,
+    /// The choices of new-mail and reminder sound, in the pickers' order:
+    /// see `mail_sound_choices` and `reminder_sound_choices`.
+    mail_sound_labels: Vec<String>,
+    reminder_sound_labels: Vec<String>,
     /// Downloaded sender logos, and domains already asked for.
     logos: message_list::Logos,
     logos_requested: HashSet<String>,
