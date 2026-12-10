@@ -442,19 +442,33 @@ impl App {
             }
             CalView::Day => anchor.format("%A, %B %-d, %Y").to_string(),
         };
+        // Month, Week and Day as one segmented control.
         let view_button = |label: String, view: CalView| {
-            if self.calendar.view == view {
-                widget::button::suggested(label).on_press(Message::Calendar(CalMsg::View(view)))
+            let on = self.calendar.view == view;
+            widget::button::custom(widget::text::body(label).font(if on {
+                cosmic::font::semibold()
             } else {
-                widget::button::standard(label).on_press(Message::Calendar(CalMsg::View(view)))
-            }
+                cosmic::font::default()
+            }))
+            .class(segment(on))
+            .padding([spacing.space_xxs, spacing.space_s])
+            .on_press(Message::Calendar(CalMsg::View(view)))
         };
+        let views = widget::container(
+            widget::row::with_capacity(3)
+                .spacing(2)
+                .push(view_button(fl!("calendar-month"), CalView::Month))
+                .push(view_button(fl!("calendar-week"), CalView::Week))
+                .push(view_button(fl!("calendar-day"), CalView::Day)),
+        )
+        .padding(3)
+        .class(segments());
         let loading = self
             .calendar
             .loading
             .contains(&(anchor.year(), anchor.month()));
         let can_add = !self.writable_calendars().is_empty();
-        let toolbar = widget::row::with_capacity(11)
+        let toolbar = widget::row::with_capacity(10)
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center)
             .push(
@@ -462,36 +476,35 @@ impl App {
                     .leading_icon(icon::from_name("list-add-symbolic"))
                     .on_press_maybe(can_add.then_some(Message::Calendar(CalMsg::New(None, None)))),
             )
+            .push(widget::space::horizontal().width(Length::Fixed(spacing.space_s.into())))
             .push(
                 widget::button::standard(fl!("calendar-today"))
                     .on_press(Message::Calendar(CalMsg::Today)),
             )
             .push(
-                widget::button::icon(icon::from_name("go-previous-symbolic"))
-                    .tooltip(fl!("calendar-previous"))
-                    .on_press(Message::Calendar(CalMsg::Step(-1))),
+                widget::row::with_capacity(2)
+                    .push(
+                        widget::button::icon(icon::from_name("go-previous-symbolic"))
+                            .tooltip(fl!("calendar-previous"))
+                            .on_press(Message::Calendar(CalMsg::Step(-1))),
+                    )
+                    .push(
+                        widget::button::icon(icon::from_name("go-next-symbolic"))
+                            .tooltip(fl!("calendar-next"))
+                            .on_press(Message::Calendar(CalMsg::Step(1))),
+                    ),
             )
-            .push(
-                widget::button::icon(icon::from_name("go-next-symbolic"))
-                    .tooltip(fl!("calendar-next"))
-                    .on_press(Message::Calendar(CalMsg::Step(1))),
-            )
-            // The views before the title: an event open beside the
-            // calendar can cover its right side.
-            .push(
-                widget::row::with_capacity(3)
-                    .push(view_button(fl!("calendar-month"), CalView::Month))
-                    .push(view_button(fl!("calendar-week"), CalView::Week))
-                    .push(view_button(fl!("calendar-day"), CalView::Day)),
-            )
+            .push(widget::text::title3(title).wrapping(cosmic::iced::widget::text::Wrapping::None))
+            .push_maybe(loading.then(|| widget::text::caption(fl!("agenda-loading"))))
+            .push(widget::space::horizontal())
+            // On the right, as calendars have them. An event open beside
+            // the calendar covers them until it is closed.
             .push(
                 widget::button::icon(icon::from_name("view-refresh-symbolic"))
                     .tooltip(fl!("agenda-refresh"))
                     .on_press_maybe((!loading).then_some(Message::Calendar(CalMsg::Refresh))),
             )
-            .push(widget::text::title4(title).wrapping(cosmic::iced::widget::text::Wrapping::None))
-            .push(widget::space::horizontal())
-            .push_maybe(loading.then(|| widget::text::caption(fl!("agenda-loading"))));
+            .push(views);
         let body: Element<'_, Message> = match self.visible_items() {
             Some(Err(e)) => widget::container(widget::text::body(fl!(
                 "agenda-failed",
@@ -520,8 +533,12 @@ impl App {
         let mut row = widget::row::with_capacity(7);
         for day in days.iter().take(7) {
             row = row.push(
-                widget::container(widget::text::caption_heading(day.format("%a").to_string()))
-                    .center_x(Length::FillPortion(1)),
+                widget::container(
+                    widget::text::caption_heading(day.format("%a").to_string().to_uppercase())
+                        .class(muted()),
+                )
+                .center_x(Length::FillPortion(1))
+                .padding([0, 0, 4, 0]),
             );
         }
         row.into()
@@ -1297,6 +1314,66 @@ fn today_pill(today: bool) -> cosmic::theme::Container<'static> {
                 radius: 12.0.into(),
                 ..Default::default()
             },
+            ..Default::default()
+        }
+    })
+}
+
+/// The frame of the Month, Week and Day control: a rounded trough.
+fn segments() -> cosmic::theme::Container<'static> {
+    cosmic::theme::Container::custom(|theme: &cosmic::Theme| {
+        let cosmic = theme.cosmic();
+        let component = &cosmic.background(theme.transparent).component;
+        cosmic::iced::widget::container::Style {
+            background: Some(cosmic::iced::Color::from(component.base).into()),
+            border: cosmic::iced::Border {
+                radius: cosmic.corner_radii.radius_xl.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    })
+}
+
+/// One of Month, Week and Day: the chosen one filled with the accent,
+/// the others plain until hovered.
+fn segment(on: bool) -> cosmic::theme::Button {
+    let style = move |hovered: bool, theme: &cosmic::Theme| {
+        let cosmic = theme.cosmic();
+        let component = &cosmic.background(theme.transparent).component;
+        let mut s = cosmic::widget::button::Style::new();
+        s.border_radius = cosmic.corner_radii.radius_xl.into();
+        if on {
+            s.background = Some(cosmic::iced::Color::from(cosmic.accent.base).into());
+            s.text_color = Some(cosmic.accent.on.into());
+        } else {
+            s.text_color = Some(component.on.into());
+            if hovered {
+                s.background = Some(cosmic::iced::Color::from(component.hover).into());
+            }
+        }
+        s
+    };
+    cosmic::theme::Button::Custom {
+        active: Box::new(move |_, t| style(false, t)),
+        disabled: Box::new(move |t| style(false, t)),
+        hovered: Box::new(move |_, t| style(true, t)),
+        pressed: Box::new(move |_, t| style(true, t)),
+    }
+}
+
+/// Text a step quieter than the body: the month view's day names.
+fn muted() -> cosmic::theme::Text {
+    cosmic::theme::Text::Custom(|theme: &cosmic::Theme| {
+        let mut color: cosmic::iced::Color = theme
+            .cosmic()
+            .background(theme.transparent)
+            .component
+            .on
+            .into();
+        color.a = 0.6;
+        cosmic::iced::widget::text::Style {
+            color: Some(color),
             ..Default::default()
         }
     })
