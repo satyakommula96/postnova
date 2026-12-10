@@ -193,6 +193,11 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         forget_former_tables(doc);
     }
 
+    // Cells spanning columns take the width their columns' cells set.
+    if spanning_cells_follow_columns(doc) > 0 {
+        doc.resolve(0.0);
+    }
+
     // A cell's height is the least it may have, not a limit. A
     // cell holding one that grows may overflow only then: another go.
     for _ in 0..4 {

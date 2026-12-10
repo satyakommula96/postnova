@@ -1130,3 +1130,35 @@ async fn a_fixed_width_card_grows_to_hold_a_wider_table() {
     let inside = pixel(&page, 700, 5);
     assert!(inside[1] > 200 && inside[0] > 200, "card grew: {inside:?}");
 }
+
+#[tokio::test]
+async fn a_cell_spanning_columns_takes_their_widths() {
+    // A 301px cell over two columns that the row below sizes 57px and
+    // 244px: the table stays at the 527px it asks for.
+    let html = r#"<body style="margin:0"><table width="527" style="border-collapse:collapse">
+        <tr><td width="301" colspan="2" style="padding:0;background:#00ff00">a</td>
+        <td width="227" style="padding:0;background:#0000ff">b</td></tr>
+        <tr><td width="57" style="padding:0">c</td><td width="244" style="padding:0">d</td>
+        <td width="227" style="padding:0">e</td></tr></table></body>"#;
+    let page = Renderer::new()
+        .render_all(
+            1,
+            html.into(),
+            Options {
+                width: 900,
+                ..opts(false)
+            },
+        )
+        .await
+        .unwrap();
+    let blue = pixel(&page, 500, 5);
+    assert!(
+        blue[2] > 200 && blue[1] < 50,
+        "the last column ends by 527px: {blue:?}"
+    );
+    let past = pixel(&page, 600, 5);
+    assert!(
+        past[2] < 200 || past[1] > 200,
+        "nothing past the table: {past:?}"
+    );
+}

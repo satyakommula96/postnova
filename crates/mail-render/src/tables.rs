@@ -217,6 +217,84 @@ pub(crate) fn cell_heights_as_least(doc: &mut BaseDocument) -> usize {
     targets.len()
 }
 
+/// A cell spanning columns (`colspan="2"`) with a width, in a table whose
+/// single cells set their columns' widths too: a browser spreads the
+/// spanning cell's width over its columns, which the cells below already
+/// fill. Blitz gives the whole width to its first column and adds the
+/// others', so the table comes out far wider than it asks (Outlook's
+/// two-row "Register now" buttons). Such cells let their width go.
+/// Returns how many did.
+pub(crate) fn spanning_cells_follow_columns(doc: &mut BaseDocument) -> usize {
+    use blitz_traits::node_id::NodeId;
+    let tag = |doc: &BaseDocument, id: NodeId| -> Option<String> {
+        let el = doc.get_node(id)?.element_data()?;
+        Some(AsRef::<str>::as_ref(&el.name.local).to_owned())
+    };
+    let span = |doc: &BaseDocument, id: NodeId| -> u32 {
+        doc.get_node(id)
+            .and_then(|n| n.element_data())
+            .and_then(|el| el.attr(blitz_dom::local_name!("colspan")))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1)
+    };
+    // The table a cell belongs to.
+    let table_of = |doc: &BaseDocument, cell: NodeId| -> Option<NodeId> {
+        let mut up = doc.get_node(cell)?.parent;
+        while let Some(p) = up {
+            if tag(doc, p).as_deref() == Some("table") {
+                return Some(p);
+            }
+            up = doc.get_node(p)?.parent;
+        }
+        None
+    };
+    let mut sized_columns: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+    let mut spanning: Vec<(NodeId, NodeId)> = Vec::new();
+    for (id, _) in doc.tree().iter() {
+        if !matches!(tag(doc, id).as_deref(), Some("td" | "th")) {
+            continue;
+        }
+        if asked_width(doc, id).and_then(|w| absolute_px(&w)).is_none() {
+            continue;
+        }
+        let Some(table) = table_of(doc, id) else {
+            continue;
+        };
+        if span(doc, id) > 1 {
+            spanning.push((id, table));
+        } else {
+            sized_columns.insert(table);
+        }
+    }
+    let targets: Vec<(NodeId, String)> = spanning
+        .into_iter()
+        .filter(|(_, table)| sized_columns.contains(table))
+        .map(|(id, _)| {
+            let style = doc
+                .get_node(id)
+                .and_then(|n| n.element_data())
+                .and_then(|el| el.attr(blitz_dom::local_name!("style")))
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(';')
+                .to_owned();
+            (id, format!("{style};width:auto !important"))
+        })
+        .collect();
+    let mut mutator = doc.mutate();
+    for (id, css) in &targets {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("style"),
+        );
+        mutator.set_attribute(*id, name, css);
+    }
+    drop(mutator);
+    tracing::debug!(count = targets.len(), "spanning cells follow their columns");
+    targets.len()
+}
+
 /// Blitz keeps the table data (column grid, collapsed borders) of an
 /// element laid out as a table once, even after it becomes a block, and
 /// paints its collapsed borders from it: with `border-collapse: collapse`,
@@ -466,8 +544,8 @@ pub(crate) fn grow_fixed_tables_to_content(doc: &mut BaseDocument) -> usize {
             continue;
         };
         let left = node.absolute_position(0.0, 0.0).x;
-        // The widest thing inside that cannot shrink, with the room on its
-        // left taken on its right too.
+        // The widest thing inside that cannot shrink, with what lies
+        // around it.
         let mut needed: f32 = 0.0;
         let mut stack: Vec<NodeId> = node.children.to_vec();
         while let Some(c) = stack.pop() {
@@ -486,22 +564,38 @@ pub(crate) fn grow_fixed_tables_to_content(doc: &mut BaseDocument) -> usize {
             let asked = asked_width(doc, c)
                 .and_then(|w| absolute_px(&w))
                 .unwrap_or(child.final_layout().size.width);
-            let inset = (child.absolute_position(0.0, 0.0).x - left).max(0.0);
-            needed = needed.max(asked + 2.0 * inset);
+            // The padding, borders and margins between it and this table,
+            // both sides. Not its position: a centred table sits further in
+            // as this one grows, and would make it grow again.
+            let mut around = {
+                let m = child.final_layout().margin;
+                m.left.max(0.0) + m.right.max(0.0)
+            };
+            let mut up = child.parent;
+            while let Some(p) = up {
+                let Some(n) = doc.get_node(p) else { break };
+                let l = n.final_layout();
+                around += l.padding.left + l.padding.right + l.border.left + l.border.right;
+                if p == id {
+                    break;
+                }
+                up = n.parent;
+            }
+            needed = needed.max(asked + around);
         }
-        // Only as far as the box around it allows: a card in a quote
-        // stays inside the quote. Tables around it grow first, then this
-        // one on another go.
+        // Only as far as the content box around it allows (a card in a
+        // quote stays inside the quote), and never past the pane's right
+        // edge. Measured from that box's edge: centring is room too.
+        // Tables around it grow first, then this one on another go.
         let room = node
             .parent
             .and_then(|p| doc.get_node(p))
             .map(|p| {
-                p.final_layout().content_box_width()
-                    - (left - p.absolute_position(0.0, 0.0).x).max(0.0)
+                let l = p.final_layout();
+                let start = p.absolute_position(0.0, 0.0).x + l.padding.left + l.border.left;
+                l.content_box_width().min(pane - start)
             })
-            .unwrap_or(pane)
-            // Never past the pane's right edge.
-            .min(pane - left);
+            .unwrap_or(pane - left);
         if needed > width + 1.0 && needed <= room + 1.0 {
             let style = node
                 .element_data()
