@@ -1069,3 +1069,96 @@ async fn columns_of_a_pasted_spreadsheet_grow_to_their_text() {
     let date = width_of(&doc, "date");
     assert!(date > 100.0, "the date column is {date}px");
 }
+
+#[tokio::test]
+async fn a_cell_taller_than_its_height_grows() {
+    // Outlook newsletters fix their text cells' height; a browser lets the
+    // text make them taller, and what follows comes after it, not over it.
+    let html = r#"<body style="margin:0">
+        <table style="width:300px;border-collapse:collapse"><tr>
+        <td style="padding:0;height:40px;vertical-align:top">
+        <p>one</p><p>two</p><p>three</p><p>four</p><p>five</p></td></tr></table>
+        <div style="height:30px;background:#ff0000"></div></body>"#;
+    let page = Renderer::new()
+        .render_all(1, html.into(), opts(false))
+        .await
+        .unwrap();
+    assert!(page.height > 200, "every paragraph shown: {}", page.height);
+    let below = pixel(&page, 10, page.height - 10);
+    assert!(below[0] > 200 && below[1] < 50, "the red box comes last");
+}
+
+#[tokio::test]
+async fn an_empty_spacer_row_keeps_its_height() {
+    let html = r#"<body style="margin:0"><table style="width:300px;border-collapse:collapse">
+        <tr height="32" style="height:32px"><td style="padding:0"></td></tr>
+        <tr><td style="padding:0;height:20px;background:#ff0000"></td></tr></table></body>"#;
+    let page = Renderer::new()
+        .render_all(1, html.into(), opts(false))
+        .await
+        .unwrap();
+    let spacer = pixel(&page, 10, 20);
+    let red = pixel(&page, 10, 42);
+    assert!(spacer[1] > 200, "the spacer is empty: {spacer:?}");
+    assert!(
+        red[0] > 200 && red[1] < 50,
+        "the red row follows it: {red:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_fixed_width_card_grows_to_hold_a_wider_table() {
+    // A 6.25in card holding a 480pt table in a 30pt-padded cell: in a
+    // browser the card grows to 720px; its background stays behind the
+    // text.
+    let html = r#"<body style="margin:0;background:#00ff00">
+        <table style="width:6.25in;background:#ffffff;border-collapse:collapse"><tr>
+        <td style="padding:0 30pt"><table style="width:480pt"><tr><td>text</td></tr></table>
+        </td></tr></table></body>"#;
+    let page = Renderer::new()
+        .render_all(
+            1,
+            html.into(),
+            Options {
+                width: 900,
+                ..opts(false)
+            },
+        )
+        .await
+        .unwrap();
+    // Inside the card's grown part, not the page's green.
+    let inside = pixel(&page, 700, 5);
+    assert!(inside[1] > 200 && inside[0] > 200, "card grew: {inside:?}");
+}
+
+#[tokio::test]
+async fn a_cell_spanning_columns_takes_their_widths() {
+    // A 301px cell over two columns that the row below sizes 57px and
+    // 244px: the table stays at the 527px it asks for.
+    let html = r#"<body style="margin:0"><table width="527" style="border-collapse:collapse">
+        <tr><td width="301" colspan="2" style="padding:0;background:#00ff00">a</td>
+        <td width="227" style="padding:0;background:#0000ff">b</td></tr>
+        <tr><td width="57" style="padding:0">c</td><td width="244" style="padding:0">d</td>
+        <td width="227" style="padding:0">e</td></tr></table></body>"#;
+    let page = Renderer::new()
+        .render_all(
+            1,
+            html.into(),
+            Options {
+                width: 900,
+                ..opts(false)
+            },
+        )
+        .await
+        .unwrap();
+    let blue = pixel(&page, 500, 5);
+    assert!(
+        blue[2] > 200 && blue[1] < 50,
+        "the last column ends by 527px: {blue:?}"
+    );
+    let past = pixel(&page, 600, 5);
+    assert!(
+        past[2] < 200 || past[1] > 200,
+        "nothing past the table: {past:?}"
+    );
+}

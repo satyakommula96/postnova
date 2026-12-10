@@ -2,6 +2,7 @@
 //! (no content). Optionally writes the N-th page as raw RGBA for inspection.
 //! `cargo run --release -p mail-render --example render_cached [index out.rgba]`
 //!
+//! `HTML_FILE=f.html PNG_FILE=f.png` renders one file to a PNG.
 //! `ONLY_IDS=1,2,3` renders just those messages; `PNG_DIR=dir` writes each
 //! page there as `<id>.png`. `just render-diff` uses both. `REMOTE=1`
 //! downloads remote images, fonts and style sheets, as the app does when
@@ -32,6 +33,9 @@ async fn main() {
         println!("{}x{}", page.width, page.height);
         if let Some((_, path)) = &dump {
             std::fs::write(path, padded(&page)).unwrap();
+        }
+        if let Ok(out) = std::env::var("PNG_FILE") {
+            std::fs::write(out, png(page.width, page.height, &padded(&page))).unwrap();
         }
         return;
     }

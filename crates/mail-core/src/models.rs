@@ -92,6 +92,86 @@ pub struct Folder {
     /// A colour picked by the user; kept on this computer only.
     #[serde(default)]
     pub color: Option<[u8; 3]>,
+    /// How much of the folder is kept on this computer.
+    #[serde(default)]
+    pub offline: Offline,
+}
+
+/// Which of a folder's messages are downloaded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Keep {
+    /// The newest few hundred (the first sync's window).
+    #[default]
+    Newest,
+    /// Everything from the last this many days.
+    Days(u32),
+    /// Every message in the folder.
+    All,
+}
+
+impl Keep {
+    /// How it is stored: `None` for the default.
+    pub fn to_sql(self) -> Option<String> {
+        match self {
+            Self::Newest => None,
+            Self::Days(n) => Some(format!("days:{n}")),
+            Self::All => Some("all".into()),
+        }
+    }
+
+    pub fn from_sql(text: Option<&str>) -> Self {
+        match text {
+            Some("all") => Self::All,
+            Some(t) => t
+                .strip_prefix("days:")
+                .and_then(|n| n.parse().ok())
+                .map_or(Self::Newest, Self::Days),
+            None => Self::Newest,
+        }
+    }
+}
+
+/// A change made while the server could not be reached, kept to send
+/// later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PendingChange {
+    /// `\Seen`, `\Flagged` or `\Answered` set or cleared.
+    Flag { flag: PendingFlag, on: bool },
+    /// Moved to another folder (by role, or this folder id).
+    Move(PendingDestination),
+    /// Moved to Trash, or deleted for good when already there.
+    Delete,
+}
+
+impl PendingChange {
+    /// Takes the messages out of their folder.
+    pub fn removes(&self) -> bool {
+        !matches!(self, Self::Flag { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PendingFlag {
+    Seen,
+    Flagged,
+    Answered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PendingDestination {
+    Inbox,
+    Archive,
+    Junk,
+    Trash,
+    Folder(FolderId),
+}
+
+/// A folder's offline choice: which messages, and whether their bodies
+/// are downloaded ahead of time too (or only when opened).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offline {
+    pub keep: Keep,
+    pub bodies: bool,
 }
 
 /// A card in one of an account's address books.

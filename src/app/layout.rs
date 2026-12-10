@@ -480,7 +480,11 @@ impl App {
             !self.search.trim().is_empty(),
             message_list::ListStyle {
                 compact: self.settings.compact_list,
-                width: self.settings.list_width,
+                width: if self.settings.compact_list {
+                    self.compact_list_width()
+                } else {
+                    self.settings.list_width
+                },
                 selecting: self.selecting,
                 loading: self.list_loading,
                 folder_label,

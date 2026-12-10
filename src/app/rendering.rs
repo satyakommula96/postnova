@@ -27,6 +27,16 @@ impl App {
         ((self.sheet_width() as u32) / 16) * 16
     }
 
+    /// Width of the full-width compact list: the window less the sidebar
+    /// and the padding around the panes.
+    pub(super) fn compact_list_width(&self) -> f32 {
+        let mut width = self.window_width - 16.0;
+        if self.show_sidebar {
+            width -= self.settings.sidebar_width + SPLITTER;
+        }
+        width.max(240.0)
+    }
+
     /// Before the first draw, a guess from the column widths.
     pub(super) fn estimated_reader_width(&self) -> f32 {
         let mut width = self.window_width;

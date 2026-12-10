@@ -193,6 +193,20 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         forget_former_tables(doc);
     }
 
+    // Cells spanning columns take the width their columns' cells set.
+    if spanning_cells_follow_columns(doc) > 0 {
+        doc.resolve(0.0);
+    }
+
+    // A cell's height is the least it may have, not a limit. A
+    // cell holding one that grows may overflow only then: another go.
+    for _ in 0..4 {
+        if cell_heights_as_least(doc) == 0 {
+            break;
+        }
+        doc.resolve(0.0);
+    }
+
     // Inline flex boxes stop at their container's width, as in a browser.
     if fit_inline_boxes(doc) > 0 {
         doc.resolve(0.0);
@@ -201,6 +215,16 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
     // Text that may not wrap but runs past the pane or its table's box
     // wraps.
     if wrap_text_running_past_its_box(doc) > 0 {
+        doc.resolve(0.0);
+    }
+
+    // Fixed-width tables grow to hold wider tables and images, as in a
+    // browser, when the pane has room; insets change as they do, so it may
+    // take another go.
+    for _ in 0..6 {
+        if grow_fixed_tables_to_content(doc) == 0 {
+            break;
+        }
         doc.resolve(0.0);
     }
 

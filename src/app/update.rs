@@ -516,17 +516,6 @@ impl App {
             }
             Message::RetryNow => return self.on_retry_now(),
             Message::QuickReplySend => return self.on_quick_reply_send(),
-            Message::SetFullHistory(on) => {
-                self.settings.full_history = on;
-                self.settings.save();
-                if let Ok(service) = &self.service {
-                    service.set_full_history(on);
-                }
-                if on {
-                    return self.sync_all();
-                }
-                self.backfill = None;
-            }
             Message::ToggleMessageTheme(id) => {
                 // First press: the other way from the setting; second: back.
                 if self.dark_override.remove(&id).is_none() {
@@ -728,6 +717,9 @@ impl App {
                 self.folder_menu = (self.folder_menu != Some(id)).then_some(id);
             }
             Message::SetFolderColor(id, color) => return self.on_set_folder_color(id, color),
+            Message::SetFolderOffline(id, offline) => {
+                return self.on_set_folder_offline(id, offline);
+            }
             Message::DeleteFolder(id) => return self.on_delete_folder(id),
             Message::FolderDeleted(name, result) => return self.on_folder_deleted(name, result),
             Message::CloseSettings => self.settings_open = false,

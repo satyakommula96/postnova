@@ -205,10 +205,13 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         label: "Proton Mail Bridge",
         mail_hosts: &["protonmail.ch"],
-        domains: &[],
+        domains: &["proton.me", "protonmail.com", "protonmail.ch", "pm.me"],
         imap: ("127.0.0.1", 1143, Security::StartTls),
         smtp: ("127.0.0.1", 1025, Security::StartTls),
-        hint: Some("Use the password shown in Proton Mail Bridge."),
+        hint: Some(
+            "Proton Mail works through Proton Mail Bridge, which needs a paid Proton plan. \
+             Keep Bridge running and use the password it shows, not your Proton password.",
+        ),
         oauth_only: false,
         app_password_url: None,
         carddav: None,

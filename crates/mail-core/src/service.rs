@@ -64,6 +64,40 @@ pub enum Destination {
     Folder(FolderId),
 }
 
+impl From<PendingDestination> for Destination {
+    fn from(d: PendingDestination) -> Self {
+        match d {
+            PendingDestination::Inbox => Self::Inbox,
+            PendingDestination::Archive => Self::Archive,
+            PendingDestination::Junk => Self::Junk,
+            PendingDestination::Trash => Self::Trash,
+            PendingDestination::Folder(id) => Self::Folder(id),
+        }
+    }
+}
+
+impl From<Destination> for PendingDestination {
+    fn from(d: Destination) -> Self {
+        match d {
+            Destination::Inbox => Self::Inbox,
+            Destination::Archive => Self::Archive,
+            Destination::Junk => Self::Junk,
+            Destination::Trash => Self::Trash,
+            Destination::Folder(id) => Self::Folder(id),
+        }
+    }
+}
+
+impl From<Flag> for PendingFlag {
+    fn from(f: Flag) -> Self {
+        match f {
+            Flag::Seen => Self::Seen,
+            Flag::Flagged => Self::Flagged,
+            Flag::Answered => Self::Answered,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MailService {
     db: Arc<Mutex<Db>>,
@@ -84,8 +118,6 @@ pub struct MailService {
     /// Wakes the outbox sender (a message was queued or is wanted now).
     outbox_wake: Arc<tokio::sync::Notify>,
     outbox_started: Arc<std::sync::atomic::AtomicBool>,
-    /// Download every folder's older mail too, not just the newest.
-    full_history: Arc<std::sync::atomic::AtomicBool>,
     /// Addresses already looked up in their Web Key Directory this run,
     /// so a composer does not ask their server again on every change.
     wkd_tried: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -121,7 +153,6 @@ impl MailService {
             events: broadcast::channel(64).0,
             outbox_wake: Arc::default(),
             outbox_started: Arc::default(),
-            full_history: Arc::default(),
             wkd_tried: Arc::default(),
             contacts_synced: Arc::default(),
             server_filters: Arc::default(),
@@ -1011,6 +1042,12 @@ impl MailService {
             .iter()
             .partition(|f| f.role == Some(FolderRole::Inbox));
         let mut session = self.session(&account).await?;
+        // Changes made offline go first, so the sync does not undo them.
+        let replayed = self.replay_changes(&account, &mut session).await;
+        if replayed.is_err() {
+            self.release(id, session, &replayed);
+            return replayed;
+        }
         let condstore = self.has_condstore(id, &mut session).await;
         let mut full: Vec<&Folder> = Vec::new();
         let mut result = Ok(());
@@ -1086,6 +1123,11 @@ impl MailService {
         };
         let started = Instant::now();
         let mut session = self.session(&account).await?;
+        let replayed = self.replay_changes(&account, &mut session).await;
+        if replayed.is_err() {
+            self.release(id, session, &replayed);
+            return replayed;
+        }
         let condstore = self.has_condstore(id, &mut session).await;
         let result = match within(
             COMMAND_TIMEOUT,
@@ -1146,25 +1188,51 @@ impl MailService {
         );
     }
 
-    /// Downloads every folder's older mail too (headers), a few thousand
-    /// messages per sync, or only the newest (the default).
-    pub fn set_full_history(&self, on: bool) {
-        self.full_history
-            .store(on, std::sync::atomic::Ordering::Relaxed);
+    /// Sets how much of a folder is kept on this computer. Mail already
+    /// downloaded stays; more is fetched on the next sync.
+    pub fn set_folder_offline(&self, id: FolderId, offline: Offline) -> Result<()> {
+        let account = {
+            let db = self.db.lock().unwrap();
+            db.set_folder_offline(id, offline)?;
+            db.folder(id)?.account_id
+        };
+        self.emit(Event::MailboxChanged(account));
+        Ok(())
     }
 
-    /// Part of a folder's older mail, when asked for; Junk and Trash are
-    /// left alone.
+    /// Keeps every folder whole (except Junk and Trash): what the old
+    /// "Download all older mail" switch did, for those who had it on.
+    pub fn keep_all_folders(&self) -> Result<()> {
+        self.db.lock().unwrap().keep_all_folders()
+    }
+
+    /// Part of a folder's older mail (headers), as far back as the folder's
+    /// offline choice asks for: a few thousand messages per sync.
     async fn backfill(&self, session: &mut Connection, account: AccountId, folder: &Folder) {
         const BATCH: u32 = 500;
         const BATCHES_PER_SYNC: usize = 10;
-        if !self.full_history.load(std::sync::atomic::Ordering::Relaxed)
-            || matches!(folder.role, Some(FolderRole::Junk | FolderRole::Trash))
-        {
-            return;
-        }
+        let cutoff = match folder.offline.keep {
+            Keep::Newest => return,
+            Keep::All => None,
+            Keep::Days(days) => Some(chrono::Utc::now() - chrono::Duration::days(i64::from(days))),
+        };
+        let reached = |service: &Self| {
+            cutoff.is_some_and(|cutoff| {
+                service
+                    .db
+                    .lock()
+                    .unwrap()
+                    .oldest_date(folder.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|oldest| oldest <= cutoff)
+            })
+        };
         let mut fetched_any = false;
         for _ in 0..BATCHES_PER_SYNC {
+            if reached(self) {
+                break;
+            }
             match session.download_older(&self.db, folder, BATCH).await {
                 Ok((fetched, have, total)) => {
                     if fetched == 0 {
@@ -1184,6 +1252,137 @@ impl MailService {
         }
         if fetched_any {
             self.emit(Event::MailboxChanged(account));
+        }
+    }
+
+    /// Downloads the bodies of a folder's cached messages, newest first,
+    /// when the folder is kept offline with bodies. Some hundreds per sync,
+    /// so a large folder fills in over a few syncs.
+    async fn download_bodies(&self, session: &mut Connection, account: AccountId, folder: &Folder) {
+        const BATCH: usize = 25;
+        const PER_SYNC: usize = 400;
+        if !folder.offline.bodies {
+            return;
+        }
+        // Messages too large to fetch are skipped over, not asked for again
+        // and again.
+        let mut skipped = 0;
+        let mut stored = 0;
+        while stored + skipped < PER_SYNC {
+            let missing = match self
+                .db
+                .lock()
+                .unwrap()
+                .missing_bodies_from(folder.id, skipped, BATCH)
+            {
+                Ok(m) if !m.is_empty() => m,
+                _ => break,
+            };
+            let uids: Vec<u32> = missing.iter().map(|(_, uid)| *uid).collect();
+            let bodies = match session.fetch_offline_bodies(&folder.path, &uids).await {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::debug!(folder = folder.path, "bodies not downloaded: {e}");
+                    break;
+                }
+            };
+            let mut got = 0;
+            for (uid, raw) in bodies {
+                if let Some((id, _)) = missing.iter().find(|(_, u)| *u == uid)
+                    && self.store_body(*id, &raw).is_ok()
+                {
+                    got += 1;
+                }
+            }
+            stored += got;
+            skipped += missing.len() - got;
+        }
+        if stored > 0 {
+            tracing::debug!(folder = folder.path, stored, "bodies kept offline");
+            self.emit(Event::MailboxChanged(account));
+        }
+    }
+
+    // ---- changes made offline ----------------------------------------------
+
+    /// How many changes wait for the server.
+    pub fn pending_count(&self) -> Result<u32> {
+        self.db.lock().unwrap().pending_count()
+    }
+
+    /// Sends the account's changes made while offline, oldest first. Stops
+    /// at a network error (they wait for the next sync); a change the
+    /// server refuses is dropped, as the next sync shows the server's state.
+    async fn replay_changes(&self, account: &Account, session: &mut Connection) -> Result<()> {
+        let pending = self.db.lock().unwrap().pending_changes(account.id)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        tracing::info!(
+            account = account.id,
+            count = pending.len(),
+            "sending changes made offline"
+        );
+        for (id, folder, validity, uids, change) in pending {
+            let now = self.db.lock().unwrap().uid_validity(folder.id)?;
+            // The folder was renumbered: these UIDs mean other messages now.
+            if validity.is_some() && now.is_some() && validity != now {
+                self.db.lock().unwrap().done_change(id)?;
+                continue;
+            }
+            let result = match change {
+                PendingChange::Flag { flag, on } => {
+                    let flag = match flag {
+                        PendingFlag::Seen => Flag::Seen,
+                        PendingFlag::Flagged => Flag::Flagged,
+                        PendingFlag::Answered => Flag::Answered,
+                    };
+                    session.set_flag(&folder.path, &uids, flag, on).await
+                }
+                PendingChange::Move(dest) => {
+                    self.move_group(session, account, &folder, &uids, dest.into())
+                        .await
+                }
+                PendingChange::Delete => self.delete_group(session, account, &folder, &uids).await,
+            };
+            match result {
+                Err(e) if e.is_network() => return Err(e),
+                Err(e) => tracing::warn!(
+                    folder = folder.path,
+                    "a change made offline was refused: {e}"
+                ),
+                Ok(()) => {}
+            }
+            self.db.lock().unwrap().done_change(id)?;
+        }
+        self.emit(Event::MailboxChanged(account.id));
+        Ok(())
+    }
+
+    /// Keeps a change for later when `result` failed for want of a
+    /// network; it counts as done then.
+    fn queue_if_offline(
+        &self,
+        result: Result<()>,
+        folder: FolderId,
+        uids: &[u32],
+        change: PendingChange,
+    ) -> Result<bool> {
+        match result {
+            Ok(()) => Ok(false),
+            Err(e) if e.is_network() => {
+                tracing::info!(
+                    folder,
+                    count = uids.len(),
+                    "offline: change kept to send later"
+                );
+                self.db
+                    .lock()
+                    .unwrap()
+                    .queue_change(folder, uids, &change)?;
+                Ok(true)
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -1518,6 +1717,7 @@ impl MailService {
         if missing {
             self.backfill(session, account, folder).await;
         }
+        self.download_bodies(session, account, folder).await;
         Ok(true)
     }
 
@@ -1562,6 +1762,7 @@ impl MailService {
             self.emit(Event::MailboxChanged(account));
         }
         self.backfill(session, account, folder).await;
+        self.download_bodies(session, account, folder).await;
         match folder.role {
             Some(FolderRole::Inbox) => {
                 // Bodies first, so notifications can show a preview.
@@ -1740,12 +1941,20 @@ impl MailService {
         let mut result = Ok(());
         for ((account, folder), uids) in groups {
             let (account, folder) = self.account_folder(account, folder)?;
-            let mut session = self.session(&account).await?;
-            let stored = session
-                .set_flag(&folder.path, &uids, Flag::Seen, !unread)
-                .await;
-            self.release(account.id, session, &stored);
-            if let Err(e) = stored {
+            let stored = async {
+                let mut session = self.session(&account).await?;
+                let stored = session
+                    .set_flag(&folder.path, &uids, Flag::Seen, !unread)
+                    .await;
+                self.release(account.id, session, &stored);
+                stored
+            }
+            .await;
+            let change = PendingChange::Flag {
+                flag: PendingFlag::Seen,
+                on: !unread,
+            };
+            if let Err(e) = self.queue_if_offline(stored, folder.id, &uids, change) {
                 tracing::warn!(folder = folder.path, "could not store flags: {e}");
                 result = Err(e);
             }
@@ -1793,10 +2002,19 @@ impl MailService {
         local(&self.db.lock().unwrap())?;
         let (account, folder, uid) = self.locate(id)?;
         self.emit(Event::MailboxChanged(account.id));
-        let mut session = self.session(&account).await?;
-        let result = session.set_flag(&folder.path, &[uid], flag, on).await;
-        self.release(account.id, session, &result);
-        result
+        let result = async {
+            let mut session = self.session(&account).await?;
+            let result = session.set_flag(&folder.path, &[uid], flag, on).await;
+            self.release(account.id, session, &result);
+            result
+        }
+        .await;
+        let change = PendingChange::Flag {
+            flag: flag.into(),
+            on,
+        };
+        self.queue_if_offline(result, folder.id, &[uid], change)
+            .map(|_| ())
     }
 
     /// Deletes a folder (a label, on Gmail) on the server and forgets it.
@@ -1844,15 +2062,21 @@ impl MailService {
     }
 
     /// Moves messages; they may come from different folders and accounts.
+    /// Offline, the messages leave their folder at once and the move is
+    /// made on the server at the next sync.
     pub async fn move_messages(&self, ids: &[MessageId], dest: Destination) -> Result<()> {
         for ((account, folder), uids) in self.group(ids)? {
             let (account, folder) = self.account_folder(account, folder)?;
-            let mut session = self.session(&account).await?;
-            let result = self
-                .move_group(&mut session, &account, &folder, &uids, dest)
-                .await;
-            self.release(account.id, session, &result);
-            result?;
+            let result = async {
+                let mut session = self.session(&account).await?;
+                let result = self
+                    .move_group(&mut session, &account, &folder, &uids, dest)
+                    .await;
+                self.release(account.id, session, &result);
+                result
+            }
+            .await;
+            self.queue_if_offline(result, folder.id, &uids, PendingChange::Move(dest.into()))?;
             self.forget(&folder, &uids)?;
             self.emit(Event::MailboxChanged(account.id));
         }
@@ -1864,26 +2088,40 @@ impl MailService {
     pub async fn delete_messages(&self, ids: &[MessageId]) -> Result<()> {
         for ((account, folder), uids) in self.group(ids)? {
             let (account, folder) = self.account_folder(account, folder)?;
-            let trash = self
-                .db
-                .lock()
-                .unwrap()
-                .folder_by_role(account.id, FolderRole::Trash)?;
-            let mut session = self.session(&account).await?;
-            let result = match trash {
-                Some(trash) if trash.id != folder.id => {
-                    session
-                        .move_messages(&folder.path, &uids, &trash.path)
-                        .await
-                }
-                _ => session.delete_messages(&folder.path, &uids).await,
-            };
-            self.release(account.id, session, &result);
-            result?;
+            let result = async {
+                let mut session = self.session(&account).await?;
+                let result = self
+                    .delete_group(&mut session, &account, &folder, &uids)
+                    .await;
+                self.release(account.id, session, &result);
+                result
+            }
+            .await;
+            self.queue_if_offline(result, folder.id, &uids, PendingChange::Delete)?;
             self.forget(&folder, &uids)?;
             self.emit(Event::MailboxChanged(account.id));
         }
         Ok(())
+    }
+
+    async fn delete_group(
+        &self,
+        session: &mut Connection,
+        account: &Account,
+        folder: &Folder,
+        uids: &[u32],
+    ) -> Result<()> {
+        let trash = self
+            .db
+            .lock()
+            .unwrap()
+            .folder_by_role(account.id, FolderRole::Trash)?;
+        match trash {
+            Some(trash) if trash.id != folder.id => {
+                session.move_messages(&folder.path, uids, &trash.path).await
+            }
+            _ => session.delete_messages(&folder.path, uids).await,
+        }
     }
 
     fn account_folder(&self, account: AccountId, folder: FolderId) -> Result<(Account, Folder)> {

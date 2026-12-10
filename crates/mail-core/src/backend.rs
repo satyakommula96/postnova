@@ -97,6 +97,16 @@ impl Connection {
         imap::fetch_raw_many(&mut self.0, folder, uids).await
     }
 
+    /// Several whole messages for keeping offline: larger ones are taken
+    /// than when fetching ahead for previews.
+    pub async fn fetch_offline_bodies(
+        &mut self,
+        folder: &str,
+        uids: &[u32],
+    ) -> Result<Vec<(u32, Vec<u8>)>> {
+        imap::fetch_raw_many_upto(&mut self.0, folder, uids, imap::OFFLINE_MAX_BYTES).await
+    }
+
     /// Sets or clears a flag on messages of one folder.
     pub async fn set_flag(
         &mut self,

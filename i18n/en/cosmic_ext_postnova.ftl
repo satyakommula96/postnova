@@ -531,8 +531,11 @@ about-report-issue = Report an issue
 about-releases = Releases
 show-dark = Show this message dark
 show-light = Show this message light
-full-history = Download all older mail
-full-history-hint = So search and the list reach back further (not Junk or Trash).
+keep-offline = Keep on this computer
+keep-newest = Newest messages
+keep-days = Last { $days } days
+keep-all = Everything
+keep-offline-bodies = With message bodies
 full-history-progress = Downloading older mail: { $folder }, { $have } of { $total }
 settings-general = General
 settings-privacy = Mail & privacy
@@ -544,6 +547,10 @@ offline-retrying = Can't reach the mail server. Trying again automatically.
 offline-outbox = { $count ->
     [one] 1 message in the Outbox will be sent when you're back online.
    *[other] { $count } messages in the Outbox will be sent when you're back online.
+}
+offline-changes = { $count ->
+    [one] 1 change you made will reach the server when you're back online.
+   *[other] { $count } changes you made will reach the server when you're back online.
 }
 retry-now = Retry now
 delete-folder-title = Delete “{ $name }”?

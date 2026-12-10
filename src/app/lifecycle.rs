@@ -68,6 +68,9 @@ impl App {
             }
             Event::MailboxChanged(_) => {
                 self.reload();
+                if let Ok(service) = &self.service {
+                    self.pending_changes = service.pending_count().unwrap_or_default();
+                }
                 return self.load_missing_bodies();
             }
             Event::NewMail(account, messages) => {

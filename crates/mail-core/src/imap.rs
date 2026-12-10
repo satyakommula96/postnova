@@ -595,9 +595,11 @@ pub async fn sync_folder(
                 tracing::debug!(folder = folder.path, removed, "messages gone from server");
             }
             let known: HashSet<u32> = cache.uids(folder.id)?.into_iter().collect();
+            // Moved or deleted offline, not on the server yet.
+            let leaving = cache.pending_removals(folder.id)?;
             alive
                 .iter()
-                .filter(|u| **u >= lowest && !known.contains(u))
+                .filter(|u| **u >= lowest && !known.contains(u) && !leaving.contains(u))
                 .copied()
                 .collect()
         };
@@ -776,6 +778,21 @@ pub async fn fetch_raw_many(
     folder: &str,
     uids: &[u32],
 ) -> Result<Vec<(u32, Vec<u8>)>> {
+    fetch_raw_many_upto(session, folder, uids, PREFETCH_MAX_BYTES).await
+}
+
+/// Largest message downloaded ahead of time for offline reading; larger
+/// ones are fetched when opened.
+pub const OFFLINE_MAX_BYTES: u32 = 25 * 1024 * 1024;
+
+/// Downloads several messages in one round trip, skipping those over
+/// `max_bytes`.
+pub async fn fetch_raw_many_upto(
+    session: &mut Session,
+    folder: &str,
+    uids: &[u32],
+    max_bytes: u32,
+) -> Result<Vec<(u32, Vec<u8>)>> {
     if uids.is_empty() {
         return Ok(vec![]);
     }
@@ -783,7 +800,7 @@ pub async fn fetch_raw_many(
     let sizes: Vec<_> = uid_fetch_all(session, uid_set(uids), "(UID RFC822.SIZE)").await?;
     let small: Vec<u32> = sizes
         .iter()
-        .filter(|f| f.size.is_some_and(|s| s <= PREFETCH_MAX_BYTES))
+        .filter(|f| f.size.is_some_and(|s| s <= max_bytes))
         .filter_map(|f| f.uid)
         .collect();
     if small.is_empty() {

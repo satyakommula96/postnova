@@ -118,6 +118,7 @@ impl cosmic::Application for App {
             invite_answers: HashMap::new(),
             secure: HashMap::new(),
             queued: Vec::new(),
+            pending_changes: 0,
             about: cosmic::widget::about::About::default()
                 .name(fl!("app-title"))
                 .icon(widget::icon::from_svg_bytes(include_bytes!(
@@ -164,12 +165,23 @@ impl cosmic::Application for App {
             None => Task::none(),
         };
         let sync = app.sync_all();
-        let full_history = app.settings.full_history;
+        // "Download all older mail" became a choice per folder: those who
+        // had it on keep every folder whole.
+        if app.settings.full_history
+            && let Ok(service) = &app.service
+        {
+            match service.keep_all_folders() {
+                Ok(()) => {
+                    app.settings.full_history = false;
+                    app.settings.save();
+                }
+                Err(e) => tracing::warn!("could not carry over full history: {e}"),
+            }
+        }
         let watch = match app.service.clone() {
             Ok(service) => cosmic::task::future(async move {
                 service.watch_all();
                 service.run_outbox();
-                service.set_full_history(full_history);
                 Message::Done(Ok(()))
             }),
             Err(_) => Task::none(),

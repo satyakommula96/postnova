@@ -33,7 +33,8 @@ pub struct Settings {
     pub email_theme: EmailTheme,
     /// Show senders' website icons instead of initials (downloads them).
     pub sender_logos: bool,
-    /// Download every folder's older mail (headers), not just the newest.
+    /// The old "Download all older mail" switch, now a choice per folder;
+    /// read once to carry it over.
     pub full_history: bool,
     /// New messages are written in a window of their own.
     pub composer_window: bool,

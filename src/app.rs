@@ -319,7 +319,6 @@ pub enum Message {
     SettingsTab(settings_page::SettingsTab),
     /// Show or hide the list of folders that can notify.
     ToggleNotifyFolders,
-    SetFullHistory(bool),
     /// Show one message dark or light (or back to the setting).
     ToggleMessageTheme(MessageId),
     /// A popup (right-click menu) asks libcosmic to show or hide itself.
@@ -417,6 +416,8 @@ pub enum Message {
     ToggleFolderMenu(mail_core::models::FolderId),
     /// Sets or clears a folder's (or label's) colour.
     SetFolderColor(mail_core::models::FolderId, Option<[u8; 3]>),
+    /// Sets how much of a folder is kept offline.
+    SetFolderOffline(mail_core::models::FolderId, mail_core::models::Offline),
     DeleteFolder(mail_core::models::FolderId),
     FolderDeleted(String, Result<(), String>),
     RemoveAccount(AccountId),
@@ -745,6 +746,9 @@ pub struct App {
     about: cosmic::widget::about::About,
     /// Messages waiting in the outbox (scheduled, or kept while offline).
     queued: Vec<mail_core::db::Queued>,
+    /// Changes (read, starred, moved, deleted) made offline, waiting to be
+    /// sent to the server.
+    pending_changes: u32,
     /// The side panel shown, if any.
     drawer: Option<Drawer>,
     /// Mail or the calendar.

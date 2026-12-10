@@ -159,21 +159,25 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
                 Mailbox::Folder(folder.id),
                 1,
             );
-            // Your own folders and labels have a menu on right click: a
-            // colour, or Delete.
-            list = list.push(if folder.role.is_none() {
+            // Every folder has a menu on right click: how much of it is
+            // kept offline; your own folders and labels also a colour, and
+            // Delete.
+            list = list.push(
                 cosmic::iced::widget::mouse_area(row)
-                    .on_right_press(Message::ToggleFolderMenu(folder.id))
-                    .into()
-            } else {
-                row
-            });
-            if folder.role.is_none() && d.folder_menu == Some(folder.id) {
-                list = list.push(color_picker(folder)).push(menu_row(
-                    "user-trash-symbolic",
-                    fl!("delete-folder"),
-                    Message::AskDeleteFolder(folder.id),
-                ));
+                    .on_right_press(Message::ToggleFolderMenu(folder.id)),
+            );
+            if d.folder_menu == Some(folder.id) {
+                if folder.role.is_none() {
+                    list = list.push(color_picker(folder));
+                }
+                list = list.push(offline_picker(folder));
+                if folder.role.is_none() {
+                    list = list.push(menu_row(
+                        "user-trash-symbolic",
+                        fl!("delete-folder"),
+                        Message::AskDeleteFolder(folder.id),
+                    ));
+                }
             }
             // With one account there is no combined section; keep Starred handy.
             if single && folder.role == Some(FolderRole::Inbox) && matches(&fl!("starred")) {
@@ -550,6 +554,56 @@ fn color_picker<'a>(folder: &Folder) -> Element<'a, Message> {
             spacing.space_xxxs,
             spacing.space_l,
         ])
+        .into()
+}
+
+/// How much of a folder is kept on this computer: newest messages, a
+/// time span or everything, and whether bodies are downloaded too.
+fn offline_picker<'a>(folder: &Folder) -> Element<'a, Message> {
+    use mail_core::models::{Keep, Offline};
+    let spacing = cosmic::theme::spacing();
+    let id = folder.id;
+    let current = folder.offline;
+    let choice = |keep: Keep, label: String| -> Element<'a, Message> {
+        let chosen = current.keep == keep;
+        widget::button::custom(
+            widget::row::with_capacity(2)
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center)
+                .push(
+                    widget::container(
+                        chosen.then(|| icon::from_name("object-select-symbolic").size(14)),
+                    )
+                    .width(Length::Fixed(14.0)),
+                )
+                .push(widget::text::body(label)),
+        )
+        .class(row_class(false))
+        .padding([spacing.space_xxxs, spacing.space_s, spacing.space_xxxs, 44])
+        .width(Length::Fill)
+        .on_press(Message::SetFolderOffline(id, Offline { keep, ..current }))
+        .into()
+    };
+    let bodies = widget::container(
+        widget::checkbox(current.bodies)
+            .label(fl!("keep-offline-bodies"))
+            .on_toggle(move |bodies| Message::SetFolderOffline(id, Offline { bodies, ..current })),
+    )
+    .padding([spacing.space_xxs, spacing.space_s, spacing.space_xxs, 44]);
+    widget::column::with_capacity(6)
+        .push(
+            widget::container(widget::text::caption_heading(fl!("keep-offline"))).padding([
+                spacing.space_xxs,
+                spacing.space_s,
+                0,
+                44,
+            ]),
+        )
+        .push(choice(Keep::Newest, fl!("keep-newest")))
+        .push(choice(Keep::Days(30), fl!("keep-days", days = 30)))
+        .push(choice(Keep::Days(365), fl!("keep-days", days = 365)))
+        .push(choice(Keep::All, fl!("keep-all")))
+        .push(bodies)
         .into()
 }
 
