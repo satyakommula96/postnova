@@ -253,6 +253,36 @@ impl App {
         Task::none()
     }
 
+    /// A folder's offline choice changed: kept, and the account synced so
+    /// more mail (or bodies) comes down now.
+    pub(super) fn on_set_folder_offline(
+        &mut self,
+        id: mail_core::models::FolderId,
+        offline: mail_core::models::Offline,
+    ) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        if let Err(e) = service.set_folder_offline(id, offline) {
+            tracing::warn!(folder = id, "could not set what is kept offline: {e}");
+            self.notice = Some(e.to_string());
+            return Task::none();
+        }
+        self.reload();
+        let account = self
+            .folders
+            .iter()
+            .find(|(_, folders)| folders.iter().any(|f| f.id == id))
+            .map(|(account, _)| *account);
+        match account {
+            Some(account) => cosmic::task::future(async move {
+                let _ = service.sync_account(account).await;
+                Message::Done(Ok(()))
+            }),
+            None => Task::none(),
+        }
+    }
+
     pub(super) fn on_remove_account(&mut self, id: AccountId) -> Task<Message> {
         self.confirm_remove = None;
         if let Ok(service) = &self.service {

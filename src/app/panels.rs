@@ -92,6 +92,7 @@ impl App {
     pub(super) fn reload_outbox(&mut self) {
         if let Ok(service) = &self.service {
             self.queued = service.outbox().unwrap_or_default();
+            self.pending_changes = service.pending_count().unwrap_or_default();
         }
         if self.queued.is_empty() && self.drawer == Some(Drawer::Outbox) {
             self.drawer = None;
@@ -367,6 +368,12 @@ impl App {
             text = text.push(widget::text::caption(fl!(
                 "offline-outbox",
                 count = self.queued.len()
+            )));
+        }
+        if self.pending_changes > 0 {
+            text = text.push(widget::text::caption(fl!(
+                "offline-changes",
+                count = self.pending_changes
             )));
         }
         widget::container(

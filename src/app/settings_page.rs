@@ -224,12 +224,7 @@ impl App {
                                 .run_in_background
                                 .then_some(Message::SetStartAtLogin),
                         ),
-                    ))
-                    .add(
-                        widget::settings::item::builder(fl!("full-history"))
-                            .description(fl!("full-history-hint"))
-                            .toggler(self.settings.full_history, Message::SetFullHistory),
-                    ),
+                    )),
             )
             .push(
                 widget::settings::section()

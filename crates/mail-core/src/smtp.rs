@@ -337,7 +337,15 @@ pub async fn send(
     message: &Message,
 ) -> Result<()> {
     let server = &account.smtp;
-    let tls = |host: &str| TlsParameters::new(host.to_owned());
+    // A bridge on this computer (Proton Mail Bridge) has a certificate of
+    // its own making; see `tls::is_loopback`.
+    let tls = |host: &str| {
+        let local = crate::tls::is_loopback(host);
+        TlsParameters::builder(host.to_owned())
+            .dangerous_accept_invalid_certs(local)
+            .dangerous_accept_invalid_hostnames(local)
+            .build()
+    };
     let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&server.host)
         .port(server.port)
         .tls(match server.security {

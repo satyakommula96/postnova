@@ -51,7 +51,9 @@ impl Error {
     pub fn is_network(&self) -> bool {
         match self {
             Self::Io(_) | Self::Timeout => true,
-            Self::Imap(async_imap::error::Error::Io(_)) => true,
+            Self::Imap(
+                async_imap::error::Error::Io(_) | async_imap::error::Error::ConnectionLost,
+            ) => true,
             Self::Smtp(e) => never_connected(e) || e.is_timeout(),
             _ => false,
         }

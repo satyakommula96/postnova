@@ -201,6 +201,21 @@ CREATE TABLE directory_photo (
 );
 CREATE INDEX directory_photo_by_email ON directory_photo (email);
 "#,
+    r#"
+-- How much of each folder is kept offline (NULL: the newest messages),
+-- and whether bodies are downloaded ahead of time.
+ALTER TABLE folders ADD COLUMN keep TEXT;
+ALTER TABLE folders ADD COLUMN offline_bodies INTEGER NOT NULL DEFAULT 0;
+-- Changes made while the server could not be reached, sent in order on
+-- the next sync. `uids` and `change` are JSON.
+CREATE TABLE pending_changes (
+    id           INTEGER PRIMARY KEY,
+    folder_id    INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    uid_validity INTEGER,
+    uids         TEXT NOT NULL,
+    change       TEXT NOT NULL
+);
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
@@ -744,7 +759,7 @@ impl Db {
             "SELECT f.id, f.account_id, f.path, f.name, f.role,
                     (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id
                      AND (m.unread OR f.role = 'drafts')),
-                    f.color
+                    f.color, f.keep, f.offline_bodies
              FROM folders f WHERE f.account_id = ?1",
         )?;
         let mut folders: Vec<Folder> = stmt
@@ -764,7 +779,7 @@ impl Db {
                 "SELECT f.id, f.account_id, f.path, f.name, f.role,
                         (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id
                      AND (m.unread OR f.role = 'drafts')),
-                        f.color
+                        f.color, f.keep, f.offline_bodies
                  FROM folders f WHERE f.id = ?1",
                 [id],
                 folder_from_row,
@@ -774,6 +789,133 @@ impl Db {
     }
 
     /// Sets or clears (`None`) the colour of a folder or label.
+    /// Sets how much of a folder is kept offline.
+    pub fn set_folder_offline(&self, id: FolderId, offline: crate::models::Offline) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE folders SET keep = ?2, offline_bodies = ?3 WHERE id = ?1",
+            params![id, offline.keep.to_sql(), offline.bodies],
+        )?;
+        if changed == 0 {
+            return Err(Error::NotFound("folder"));
+        }
+        Ok(())
+    }
+
+    /// Keeps every folder of every account whole, except Junk, Trash and
+    /// folders given a choice already: what the old "Download all older
+    /// mail" switch did.
+    pub fn keep_all_folders(&self) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET keep = 'all'
+             WHERE keep IS NULL AND (role IS NULL OR role NOT IN ('junk', 'trash'))",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// The date of a folder's oldest cached message.
+    pub fn oldest_date(&self, folder_id: FolderId) -> Result<Option<DateTime<Utc>>> {
+        let secs: Option<i64> = self.conn.query_row(
+            "SELECT MIN(date) FROM messages WHERE folder_id = ?1",
+            [folder_id],
+            |r| r.get(0),
+        )?;
+        Ok(secs.and_then(|s| DateTime::from_timestamp(s, 0)))
+    }
+
+    // ---- changes made offline ------------------------------------------
+
+    /// Keeps a change to send when the server can be reached again.
+    pub fn queue_change(
+        &self,
+        folder_id: FolderId,
+        uids: &[u32],
+        change: &crate::models::PendingChange,
+    ) -> Result<()> {
+        let validity = self.uid_validity(folder_id)?;
+        self.conn.execute(
+            "INSERT INTO pending_changes (folder_id, uid_validity, uids, change)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                folder_id,
+                validity,
+                serde_json::to_string(uids).map_err(|e| Error::Message(e.to_string()))?,
+                serde_json::to_string(change).map_err(|e| Error::Message(e.to_string()))?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// An account's waiting changes, oldest first: (id, folder, UIDVALIDITY
+    /// when queued, UIDs, change).
+    #[allow(clippy::type_complexity)]
+    pub fn pending_changes(
+        &self,
+        account_id: AccountId,
+    ) -> Result<
+        Vec<(
+            i64,
+            Folder,
+            Option<u32>,
+            Vec<u32>,
+            crate::models::PendingChange,
+        )>,
+    > {
+        let rows: Vec<(i64, FolderId, Option<u32>, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT p.id, p.folder_id, p.uid_validity, p.uids, p.change
+                 FROM pending_changes p JOIN folders f ON f.id = p.folder_id
+                 WHERE f.account_id = ?1 ORDER BY p.id",
+            )?
+            .query_map([account_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, folder, validity, uids, change) in rows {
+            match (serde_json::from_str(&uids), serde_json::from_str(&change)) {
+                (Ok(uids), Ok(change)) => {
+                    out.push((id, self.folder(folder)?, validity, uids, change));
+                }
+                // Written by a newer version, or damaged: of no use.
+                _ => self.done_change(id)?,
+            }
+        }
+        Ok(out)
+    }
+
+    /// How many changes wait to be sent.
+    pub fn pending_count(&self) -> Result<u32> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM pending_changes", [], |r| r.get(0))?)
+    }
+
+    pub fn done_change(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM pending_changes WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// UIDs a waiting move or delete takes out of a folder: a sync must not
+    /// bring them back before the change reaches the server.
+    pub fn pending_removals(&self, folder_id: FolderId) -> Result<std::collections::HashSet<u32>> {
+        let rows: Vec<(String, String)> = self
+            .conn
+            .prepare("SELECT uids, change FROM pending_changes WHERE folder_id = ?1")?
+            .query_map([folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = std::collections::HashSet::new();
+        for (uids, change) in rows {
+            let change: Option<crate::models::PendingChange> = serde_json::from_str(&change).ok();
+            if change.is_some_and(|c| c.removes()) {
+                out.extend(serde_json::from_str::<Vec<u32>>(&uids).unwrap_or_default());
+            }
+        }
+        Ok(out)
+    }
+
     pub fn set_folder_color(&self, id: FolderId, color: Option<[u8; 3]>) -> Result<()> {
         let value =
             color.map(|[r, g, b]| (i64::from(r) << 16) | (i64::from(g) << 8) | i64::from(b));
@@ -1407,6 +1549,24 @@ impl Db {
     }
 
     /// Messages without a cached body, newest first.
+    /// Like [`Self::missing_bodies`], from the `skip`th on.
+    pub fn missing_bodies_from(
+        &self,
+        folder_id: FolderId,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<(MessageId, u32)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.uid FROM messages m LEFT JOIN bodies b ON b.message_id = m.id
+             WHERE m.folder_id = ?1 AND b.message_id IS NULL ORDER BY m.date DESC
+             LIMIT ?3 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![folder_id, skip as i64, limit as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn missing_bodies(
         &self,
         folder_id: FolderId,
@@ -1591,6 +1751,10 @@ fn folder_from_row(r: &Row<'_>) -> rusqlite::Result<Folder> {
             let [_, _, _, _, _, r, g, b] = c.to_be_bytes();
             [r, g, b]
         }),
+        offline: crate::models::Offline {
+            keep: crate::models::Keep::from_sql(r.get::<_, Option<String>>(7)?.as_deref()),
+            bodies: r.get(8)?,
+        },
     })
 }
 
@@ -1932,6 +2096,66 @@ mod tests {
         assert_eq!(db.folder(inbox).unwrap().unread, 2);
         assert_eq!(db.max_uid(inbox).unwrap(), Some(3));
         assert_eq!(db.unified_inbox(10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn folder_offline_choice_is_kept() {
+        let (db, _, inbox) = setup();
+        assert_eq!(db.folder(inbox).unwrap().offline, Offline::default());
+        let choice = Offline {
+            keep: Keep::Days(30),
+            bodies: true,
+        };
+        db.set_folder_offline(inbox, choice).unwrap();
+        assert_eq!(db.folder(inbox).unwrap().offline, choice);
+        assert_eq!(Keep::from_sql(Keep::All.to_sql().as_deref()), Keep::All);
+        assert_eq!(Keep::from_sql(None), Keep::Newest);
+    }
+
+    #[test]
+    fn old_full_history_keeps_all_but_junk_and_trash() {
+        let (mut db, account, inbox) = setup();
+        db.replace_folders(
+            account.id,
+            &[
+                ("INBOX".into(), "INBOX".into(), Some(FolderRole::Inbox)),
+                ("Trash".into(), "Trash".into(), Some(FolderRole::Trash)),
+            ],
+        )
+        .unwrap();
+        db.keep_all_folders().unwrap();
+        assert_eq!(db.folder(inbox).unwrap().offline.keep, Keep::All);
+        let trash = db
+            .folder_by_role(account.id, FolderRole::Trash)
+            .unwrap()
+            .unwrap();
+        assert_eq!(trash.offline.keep, Keep::Newest);
+    }
+
+    #[test]
+    fn changes_made_offline_wait_in_order() {
+        let (db, account, inbox) = setup();
+        db.set_uid_validity(inbox, 7).unwrap();
+        let flag = PendingChange::Flag {
+            flag: PendingFlag::Seen,
+            on: true,
+        };
+        db.queue_change(inbox, &[1, 2], &flag).unwrap();
+        db.queue_change(inbox, &[3], &PendingChange::Delete)
+            .unwrap();
+        assert_eq!(db.pending_count().unwrap(), 2);
+        // Only the delete takes messages out of the folder.
+        assert_eq!(
+            db.pending_removals(inbox).unwrap(),
+            std::collections::HashSet::from([3])
+        );
+        let pending = db.pending_changes(account.id).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].2, Some(7));
+        assert_eq!(pending[0].3, vec![1, 2]);
+        assert_eq!(pending[0].4, flag);
+        db.done_change(pending[0].0).unwrap();
+        assert_eq!(db.pending_count().unwrap(), 1);
     }
 
     #[test]

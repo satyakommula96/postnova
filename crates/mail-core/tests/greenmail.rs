@@ -3,8 +3,8 @@
 //! End-to-end test against a real IMAP/SMTP server. Opt-in:
 //!
 //! ```sh
-//! docker run -d --rm --name cm-greenmail -p 3025:3025 -p 3143:3143 \
-//!   -e GREENMAIL_OPTS="-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=$(echo {me,add,idle,drafts,outbox,offline,search,invite,older,unicode,attach,others,online,replies,folders,blocking}:secret@localhost | tr ' ' ,)" \
+//! docker run -d --rm --name cm-greenmail -p 3025:3025 -p 3143:3143 -p 3465:3465 -p 3993:3993 \
+//!   -e GREENMAIL_OPTS="-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=$(echo {me,add,idle,drafts,outbox,offline,search,invite,older,unicode,attach,others,online,replies,folders,blocking,queued,bridge}:secret@localhost | tr ' ' ,)" \
 //!   greenmail/standalone:2.1.2
 //! cargo test -p mail-core --test greenmail -- --ignored
 //! ```
@@ -765,10 +765,150 @@ async fn older_mail_is_downloaded_when_asked() {
         window <= 300,
         "a first sync fetches the newest only, got {window}"
     );
-    service.set_full_history(true);
+    let inbox = service
+        .folders(account.id)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role == Some(FolderRole::Inbox))
+        .unwrap();
+    service
+        .set_folder_offline(
+            inbox.id,
+            mail_core::models::Offline {
+                keep: mail_core::models::Keep::All,
+                bodies: true,
+            },
+        )
+        .unwrap();
     service.sync_account(account.id).await.unwrap();
     let all = cached(&service);
     assert!(all >= 310, "older mail was downloaded: {window} -> {all}");
+    // Bodies too, newest first, some hundreds per sync.
+    let messages = service.messages(inbox.id, 100_000).unwrap();
+    let with_body = messages
+        .iter()
+        .filter(|m| service.cached_body(m.id).unwrap().is_some())
+        .count();
+    assert!(with_body >= 300, "bodies kept offline: {with_body}");
+}
+
+/// A TCP relay to the test server that can be cut, as when the network
+/// goes away: connections through it close, and new ones are refused.
+struct Relay {
+    port: u16,
+    tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Relay {
+    async fn start(to: (String, u16), port: u16) -> Self {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
+        let inner = tasks.clone();
+        let accept = tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let to = to.clone();
+                inner.lock().unwrap().push(tokio::spawn(async move {
+                    if let Ok(mut server) = tokio::net::TcpStream::connect(to).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                }));
+            }
+        });
+        tasks.lock().unwrap().push(accept);
+        Self { port, tasks }
+    }
+
+    /// The network goes away.
+    fn cut(&self) {
+        for task in self.tasks.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GreenMail server"]
+async fn changes_made_offline_reach_the_server_later() {
+    mailbox("queued");
+    let (sender, me) = new_service().await;
+    let keep = uniq("starred offline");
+    let gone = uniq("deleted offline");
+    for subject in [&keep, &gone] {
+        sender.send(me, to_me(subject)).await.unwrap();
+    }
+    // Delivered before the relay is in the way.
+    assert!(find_in_inbox(&sender, me, &gone).await.is_some());
+
+    let mut through = config();
+    let server = (through.imap.host.clone(), through.imap.port);
+    let relay = Relay::start(server.clone(), 0).await;
+    through.imap.host = "127.0.0.1".into();
+    through.imap.port = relay.port;
+    let service = MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
+    let account = service.add_account(through, "secret".into()).await.unwrap();
+    service.sync_account(account.id).await.unwrap();
+    let inbox = service
+        .folders(account.id)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role == Some(FolderRole::Inbox))
+        .unwrap();
+    let find = |subject: &str| {
+        service
+            .messages(inbox.id, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.subject == subject)
+    };
+    let starred = find(&keep).expect("synced");
+    let deleted = find(&gone).expect("synced");
+
+    relay.cut();
+    service
+        .set_flagged(starred.id, true)
+        .await
+        .expect("kept for later, not an error");
+    service
+        .delete_messages(&[deleted.id])
+        .await
+        .expect("kept for later, not an error");
+    assert!(find(&gone).is_none(), "gone from the list at once");
+    assert_eq!(service.pending_count().unwrap(), 2);
+    // Still offline: a sync fails and the changes keep waiting.
+    assert!(service.sync_account(account.id).await.is_err());
+    assert_eq!(service.pending_count().unwrap(), 2);
+    assert!(
+        find(&gone).is_none(),
+        "a failed sync does not bring it back"
+    );
+
+    // Back online: a fresh view of the server shows both changes.
+    let _relay = Relay::start(server, relay.port).await;
+    service.sync_account(account.id).await.unwrap();
+    assert_eq!(service.pending_count().unwrap(), 0);
+    let (fresh, a) = new_service().await;
+    fresh.sync_account(a).await.unwrap();
+    let on_server = |subject: &str| {
+        let inbox = fresh
+            .folders(a)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.role == Some(FolderRole::Inbox))
+            .unwrap();
+        fresh
+            .messages(inbox.id, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.subject == subject)
+    };
+    assert!(
+        on_server(&keep).expect("still there").flagged,
+        "starred on the server"
+    );
+    assert!(on_server(&gone).is_none(), "deleted on the server");
 }
 
 // Edge cases: non-English text, attachments, changes made by another
@@ -1263,4 +1403,34 @@ async fn address_book_contacts_are_suggested() {
         .find(|x| x.id == a)
         .unwrap();
     assert_eq!(account.config.carddav.as_deref(), Some(start.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GreenMail server"]
+async fn a_bridge_on_this_computer_is_trusted() {
+    // GreenMail's TLS ports have a self-signed certificate, as Proton Mail
+    // Bridge does. Not on other test servers, which run elsewhere.
+    if std::env::var_os("MAIL_TEST_DOMAIN").is_some() {
+        return;
+    }
+    mailbox("bridge");
+    let mut bridge = config();
+    bridge.imap = ServerConfig {
+        host: "127.0.0.1".into(),
+        port: 3993,
+        security: Security::Tls,
+    };
+    bridge.smtp = ServerConfig {
+        host: "127.0.0.1".into(),
+        port: 3465,
+        security: Security::Tls,
+    };
+    let s = MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
+    let a = s
+        .add_account(bridge, "secret".into())
+        .await
+        .expect("a self-signed certificate on 127.0.0.1 is taken");
+    let subject = uniq("through the bridge");
+    s.send(a.id, to_me(&subject)).await.expect("sent over TLS");
+    assert!(find_in_inbox(&s, a.id, &subject).await.is_some());
 }
