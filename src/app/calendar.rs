@@ -130,6 +130,9 @@ const HOUR: f32 = 48.0;
 const GUTTER: f32 = 48.0;
 /// Events shown in a month's day before "+n more".
 const PER_DAY: usize = 3;
+/// Width the calendar's header needs on one line: New event, Today and
+/// the arrows, a title, refresh and Month · Week · Day.
+const TOOLBAR_ONE_LINE: f32 = 860.0;
 /// Height of an event bar across days.
 const BAR_HEIGHT: f32 = 20.0;
 /// For calendars without a colour of their own.
@@ -470,14 +473,34 @@ impl App {
             .loading
             .contains(&(anchor.year(), anchor.month()));
         let can_add = !self.writable_calendars().is_empty();
-        let toolbar = widget::row::with_capacity(10)
-            .spacing(spacing.space_xs)
-            .align_y(Alignment::Center)
-            .push(
+        // The calendar's own width: the window less the spaces bar, the
+        // calendars beside it and the padding.
+        let mut room = self.window_width - super::layout::RAIL - 16.0;
+        if !self.core.is_condensed() && self.drawer.is_none() {
+            room -= self.settings.sidebar_width + super::SPLITTER;
+        }
+        // Too narrow for everything on one line: the views go below.
+        let two_lines = room < TOOLBAR_ONE_LINE;
+        let new_event = if two_lines {
+            widget::button::icon(icon::from_name("list-add-symbolic"))
+                .class(cosmic::theme::Button::Suggested)
+                .tooltip(fl!("event-new"))
+                .on_press_maybe(can_add.then_some(Message::Calendar(CalMsg::New(None, None))))
+                .into()
+        } else {
+            Element::from(
                 widget::button::suggested(fl!("event-new"))
                     .leading_icon(icon::from_name("list-add-symbolic"))
                     .on_press_maybe(can_add.then_some(Message::Calendar(CalMsg::New(None, None)))),
             )
+        };
+        let refresh = widget::button::icon(icon::from_name("view-refresh-symbolic"))
+            .tooltip(fl!("agenda-refresh"))
+            .on_press_maybe((!loading).then_some(Message::Calendar(CalMsg::Refresh)));
+        let mut toolbar = widget::row::with_capacity(9)
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center)
+            .push(new_event)
             .push(widget::space::horizontal().width(Length::Fixed(spacing.space_s.into())))
             .push(
                 widget::button::standard(fl!("calendar-today"))
@@ -496,17 +519,36 @@ impl App {
                             .on_press(Message::Calendar(CalMsg::Step(1))),
                     ),
             )
-            .push(widget::text::title3(title).wrapping(cosmic::iced::widget::text::Wrapping::None))
-            .push_maybe(loading.then(|| widget::text::caption(fl!("agenda-loading"))))
-            .push(widget::space::horizontal())
-            // On the right, as calendars have them. An event open beside
-            // the calendar covers them until it is closed.
+            // The title gives way first: cut off at its end rather than
+            // pushing the buttons out of the window.
             .push(
-                widget::button::icon(icon::from_name("view-refresh-symbolic"))
-                    .tooltip(fl!("agenda-refresh"))
-                    .on_press_maybe((!loading).then_some(Message::Calendar(CalMsg::Refresh))),
+                widget::container(
+                    widget::text::title3(title)
+                        .wrapping(cosmic::iced::widget::text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .clip(true),
             )
-            .push(views);
+            .push_maybe(loading.then(|| widget::text::caption(fl!("agenda-loading"))));
+        // On the right, as calendars have them. An event open beside the
+        // calendar covers them until it is closed.
+        let toolbar: Element<'_, Message> = if two_lines {
+            widget::column::with_capacity(2)
+                .spacing(spacing.space_xs)
+                .push(toolbar)
+                .push(
+                    widget::row::with_capacity(3)
+                        .spacing(spacing.space_xs)
+                        .align_y(Alignment::Center)
+                        .push(views)
+                        .push(widget::space::horizontal())
+                        .push(refresh),
+                )
+                .into()
+        } else {
+            toolbar = toolbar.push(refresh).push(views);
+            toolbar.into()
+        };
         let body: Element<'_, Message> = match self.visible_items() {
             Some(Err(e)) => widget::container(widget::text::body(fl!(
                 "agenda-failed",
