@@ -147,6 +147,76 @@ pub(crate) fn stack_block_cells(doc: &mut BaseDocument) -> usize {
     targets.len()
 }
 
+/// In a browser a table cell's height is only its least height: taller
+/// content makes it taller. Blitz keeps it, and the content spills
+/// over what follows (Outlook newsletters give their text cells a fixed
+/// `height: 324.8pt`). Where the content is taller, such heights become
+/// least heights. Returns how many elements changed.
+pub(crate) fn cell_heights_as_least(doc: &mut BaseDocument) -> usize {
+    use style::values::specified::box_::{Display, DisplayInside};
+    let mut targets: Vec<(blitz_traits::node_id::NodeId, String)> = Vec::new();
+    for (id, node) in doc.tree().iter() {
+        let Some(styles) = node.primary_styles() else {
+            continue;
+        };
+        let display = styles.get_box().display;
+        // Cells only: Blitz places a row's cells relative to the table, so
+        // a row's own box says nothing about what overflows it.
+        let cell = display == Display::TableCell || display.inside() == DisplayInside::TableCell;
+        if !cell {
+            continue;
+        }
+        let Some(px) = (match styles.get_position().height.clone() {
+            style::values::computed::Size::LengthPercentage(lp) => lp.0.to_length().map(|l| l.px()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if px <= 0.0 {
+            continue;
+        }
+        // Only where the content is taller: elsewhere the height is right
+        // as it is (empty spacer rows keep theirs).
+        let layout = node.final_layout();
+        let bottom = node
+            .children
+            .iter()
+            .filter_map(|&c| doc.get_node(c))
+            .filter(|c| c.is_element() || c.is_anonymous())
+            .map(|c| {
+                let l = c.final_layout();
+                l.location.y + l.size.height
+            })
+            .fold(layout.scrollable_overflow_rect.rect().bottom, f32::max);
+        if bottom <= layout.size.height + 1.0 {
+            continue;
+        }
+        let style = node
+            .element_data()
+            .and_then(|el| el.attr(blitz_dom::local_name!("style")))
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches(';')
+            .to_owned();
+        targets.push((
+            id,
+            format!("{style};height:auto !important;min-height:{px}px !important"),
+        ));
+    }
+    let mut mutator = doc.mutate();
+    for (id, css) in &targets {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("style"),
+        );
+        mutator.set_attribute(*id, name, css);
+    }
+    drop(mutator);
+    tracing::debug!(count = targets.len(), "table heights made least heights");
+    targets.len()
+}
+
 /// Blitz keeps the table data (column grid, collapsed borders) of an
 /// element laid out as a table once, even after it becomes a block, and
 /// paints its collapsed borders from it: with `border-collapse: collapse`,
@@ -347,6 +417,114 @@ fn fixed_px(value: &str) -> Option<f32> {
     let v = value.to_ascii_lowercase();
     let number = v.strip_suffix("px").unwrap_or(&v).trim();
     number.parse::<f32>().ok().filter(|&n| n > 0.0)
+}
+
+/// A width in CSS pixels from any absolute length: Outlook writes widths
+/// in inches and points (`6.25in`, `480pt`).
+fn absolute_px(value: &str) -> Option<f32> {
+    let v = value.trim().to_ascii_lowercase();
+    let (number, per) = [
+        ("px", 1.0),
+        ("pt", 96.0 / 72.0),
+        ("pc", 16.0),
+        ("in", 96.0),
+        ("cm", 96.0 / 2.54),
+        ("mm", 96.0 / 25.4),
+    ]
+    .into_iter()
+    .find_map(|(unit, per)| v.strip_suffix(unit).map(|n| (n, per)))
+    .unwrap_or((v.as_str(), 1.0));
+    number
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|&n| n > 0.0)
+        .map(|n| n * per)
+}
+
+/// In a browser a table's width is the least it may have: a fixed-width
+/// table holding something wider that cannot shrink (a fixed-width table,
+/// an image) grows to fit it. Blitz keeps the width, and what is inside
+/// runs past the table's background (Outlook newsletters: a 480pt text
+/// table in a padded cell of a 6.25in card). Such tables grow when the
+/// box holding them has room for it; otherwise [`fit_nested_fixed_tables`] fits what
+/// is inside to them. Returns how many grew.
+pub(crate) fn grow_fixed_tables_to_content(doc: &mut BaseDocument) -> usize {
+    use blitz_traits::node_id::NodeId;
+    let scale = doc.viewport().scale();
+    let pane = doc.viewport().window_size.0 as f32 / scale;
+    let tag = |doc: &BaseDocument, id: NodeId| -> Option<String> {
+        let el = doc.get_node(id)?.element_data()?;
+        Some(AsRef::<str>::as_ref(&el.name.local).to_owned())
+    };
+    let mut targets: Vec<(NodeId, String)> = Vec::new();
+    for (id, node) in doc.tree().iter() {
+        if tag(doc, id).as_deref() != Some("table") {
+            continue;
+        }
+        let Some(width) = asked_width(doc, id).and_then(|w| absolute_px(&w)) else {
+            continue;
+        };
+        let left = node.absolute_position(0.0, 0.0).x;
+        // The widest thing inside that cannot shrink, with the room on its
+        // left taken on its right too.
+        let mut needed: f32 = 0.0;
+        let mut stack: Vec<NodeId> = node.children.to_vec();
+        while let Some(c) = stack.pop() {
+            let Some(child) = doc.get_node(c) else {
+                continue;
+            };
+            stack.extend(child.children.iter().copied());
+            let hard = match tag(doc, c).as_deref() {
+                Some("img") => true,
+                Some("table") => asked_width(doc, c).and_then(|w| absolute_px(&w)).is_some(),
+                _ => false,
+            };
+            if !hard {
+                continue;
+            }
+            let asked = asked_width(doc, c)
+                .and_then(|w| absolute_px(&w))
+                .unwrap_or(child.final_layout().size.width);
+            let inset = (child.absolute_position(0.0, 0.0).x - left).max(0.0);
+            needed = needed.max(asked + 2.0 * inset);
+        }
+        // Only as far as the box around it allows: a card in a quote
+        // stays inside the quote. Tables around it grow first, then this
+        // one on another go.
+        let room = node
+            .parent
+            .and_then(|p| doc.get_node(p))
+            .map(|p| {
+                p.final_layout().content_box_width()
+                    - (left - p.absolute_position(0.0, 0.0).x).max(0.0)
+            })
+            .unwrap_or(pane)
+            // Never past the pane's right edge.
+            .min(pane - left);
+        if needed > width + 1.0 && needed <= room + 1.0 {
+            let style = node
+                .element_data()
+                .and_then(|el| el.attr(blitz_dom::local_name!("style")))
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(';')
+                .to_owned();
+            targets.push((id, format!("{style};width:{needed}px !important")));
+        }
+    }
+    let mut mutator = doc.mutate();
+    for (id, css) in &targets {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("style"),
+        );
+        mutator.set_attribute(*id, name, css);
+    }
+    drop(mutator);
+    tracing::debug!(count = targets.len(), "fixed tables grown to their content");
+    targets.len()
 }
 
 /// Fixed-width tables inside another fixed-width table with less room than
