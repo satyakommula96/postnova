@@ -185,6 +185,49 @@ fn feature_icon<'a>(name: &'static str) -> Element<'a, Message> {
         .into()
 }
 
+/// Behind a space's icon in the rail: a soft accent pill when it is the
+/// space shown, as Gmail marks it; a hover tint otherwise.
+fn space_pill(on: bool) -> cosmic::theme::Container<'static> {
+    cosmic::theme::Container::custom(move |theme: &cosmic::Theme| {
+        let cosmic = theme.cosmic();
+        let mut tint: cosmic::iced::Color = cosmic.accent.base.into();
+        tint.a = 0.18;
+        cosmic::iced::widget::container::Style {
+            background: on.then(|| tint.into()),
+            icon_color: on.then(|| cosmic.accent_text_color().into()),
+            border: cosmic::iced::Border {
+                radius: 16.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    })
+}
+
+/// A button in the rail: the theme's ordinary text colour (not the
+/// accent), a soft tint on hover, and the same look when it has no press
+/// of its own (the settings button, whose menu takes the press).
+fn rail_button() -> cosmic::theme::Button {
+    let style = |hovered: bool, theme: &cosmic::Theme| {
+        let cosmic = theme.cosmic();
+        let component = &cosmic.background(theme.transparent).component;
+        let mut s = cosmic::widget::button::Style::new();
+        s.border_radius = cosmic.corner_radii.radius_m.into();
+        s.text_color = Some(component.on.into());
+        s.icon_color = Some(component.on.into());
+        if hovered {
+            s.background = Some(cosmic::iced::Color::from(component.hover).into());
+        }
+        s
+    };
+    cosmic::theme::Button::Custom {
+        active: Box::new(move |_, t| style(false, t)),
+        disabled: Box::new(move |t| style(false, t)),
+        hovered: Box::new(move |_, t| style(true, t)),
+        pressed: Box::new(move |_, t| style(true, t)),
+    }
+}
+
 /// A floating pane: a rounded card on the window background.
 pub(super) fn pane<'a>(
     content: impl Into<Element<'a, Message>>,
@@ -258,7 +301,9 @@ impl App {
             .into()
     }
 
-    /// The bar of spaces, as in Thunderbird.
+    /// The bar of spaces, as in Gmail: ☰ for the folders at the top, then
+    /// Mail, Calendar and Contacts, each an icon with its name below, and
+    /// the settings at the bottom.
     fn rail(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let has = |service| {
@@ -268,24 +313,52 @@ impl App {
         };
         let contacts_open = self.drawer == Some(Drawer::Contacts);
         let space = |icon_name: &'static str, label: String, on: bool, message: Message| {
-            widget::button::icon(icon::from_name(icon_name))
-                .icon_size(20)
-                .padding(spacing.space_xs)
-                .tooltip(label)
-                .class(if on {
-                    cosmic::theme::Button::Suggested
-                } else {
-                    cosmic::theme::Button::Icon
-                })
-                .on_press(message)
+            widget::button::custom(
+                widget::column::with_capacity(2)
+                    .spacing(2)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .push(
+                        widget::container(icon::from_name(icon_name).size(18))
+                            .center_x(Length::Fixed(40.0))
+                            .padding([4, 0])
+                            .class(space_pill(on)),
+                    )
+                    .push(
+                        widget::text(label)
+                            .size(10)
+                            .font(if on {
+                                cosmic::font::semibold()
+                            } else {
+                                cosmic::font::default()
+                            })
+                            .wrapping(cosmic::iced::widget::text::Wrapping::None),
+                    ),
+            )
+            .class(rail_button())
+            .padding([spacing.space_xxs, 0])
+            .width(Length::Fill)
+            .on_press(message)
         };
-        let mut top = widget::column::with_capacity(3)
+        let mail = self.section == Section::Mail && !contacts_open;
+        // The folders' ☰: Mail's own, so only there.
+        let folders = widget::button::icon(icon::from_name("open-menu-symbolic"))
+            .icon_size(20)
+            .padding(spacing.space_xs)
+            .tooltip(if self.show_sidebar {
+                fl!("hide-sidebar")
+            } else {
+                fl!("show-sidebar")
+            })
+            .on_press_maybe(mail.then_some(Message::ToggleSidebar));
+        let mut top = widget::column::with_capacity(4)
             .spacing(spacing.space_xs)
             .align_x(Alignment::Center)
+            .push(folders)
             .push(space(
                 "mail-folder-inbox-symbolic",
                 fl!("section-mail"),
-                self.section == Section::Mail && !contacts_open,
+                mail,
                 Message::ShowSection(Section::Mail),
             ));
         if has(mail_core::dav::Service::CalDav) {
@@ -311,7 +384,9 @@ impl App {
             .class(if self.settings_open {
                 cosmic::theme::Button::Suggested
             } else {
-                cosmic::theme::Button::Icon
+                // The menu bar takes the press, so the button has none of
+                // its own: without this it is drawn greyed out.
+                rail_button()
             });
         let settings = {
             use cosmic::widget::menu;
@@ -332,7 +407,7 @@ impl App {
             .push(top)
             .push(widget::space::vertical())
             .push(settings)
-            .padding([0, 0, spacing.space_s, spacing.space_xxs])
+            .padding([spacing.space_xs, 0, spacing.space_s, 0])
             .width(Length::Fixed(RAIL))
             .height(Length::Fill)
             .align_x(Alignment::Center)
@@ -364,19 +439,6 @@ impl App {
                 spacing.space_xxs,
                 spacing.space_s,
             ])
-            .push(
-                widget::button::icon(icon::from_name(if self.show_sidebar {
-                    "navbar-open-symbolic"
-                } else {
-                    "navbar-closed-symbolic"
-                }))
-                .tooltip(if self.show_sidebar {
-                    fl!("hide-sidebar")
-                } else {
-                    fl!("show-sidebar")
-                })
-                .on_press(Message::ToggleSidebar),
-            )
             .push(self.list_heading())
             .push(
                 widget::button::icon(bundled_icon(include_bytes!(
@@ -577,21 +639,21 @@ impl App {
             .into(),
         };
 
-        let sidebar = || {
-            sidebar::view(sidebar::SidebarData {
-                accounts: &self.accounts,
-                folders: &self.folders,
-                starred: self.starred,
-                snoozed: self.snoozed,
-                active: self.active,
-                collapsed: &self.collapsed,
-                filter: &self.folder_filter,
-                account_menu: self.account_menu,
-                folder_menu: self.folder_menu,
-                width: self.settings.sidebar_width,
-                queued: self.queued.len(),
-            })
+        let folders = || sidebar::SidebarData {
+            accounts: &self.accounts,
+            folders: &self.folders,
+            starred: self.starred,
+            snoozed: self.snoozed,
+            active: self.active,
+            collapsed: &self.collapsed,
+            filter: &self.folder_filter,
+            account_menu: self.account_menu,
+            folder_menu: self.folder_menu,
+            width: self.settings.sidebar_width,
+            queued: self.queued.len(),
         };
+        let sidebar = || sidebar::view(folders());
+        // Collapsed (☰): the folders as a column of icons beside the list.
 
         if self.core.is_condensed() {
             let page = if self.show_sidebar {

@@ -165,6 +165,8 @@ impl cosmic::Application for App {
             None => Task::none(),
         };
         let sync = app.sync_all();
+        // The folders shown or hidden, as they were left.
+        app.show_sidebar = !app.settings.folders_collapsed;
         // "Download all older mail" became a choice per folder: those who
         // had it on keep every folder whole.
         if app.settings.full_history

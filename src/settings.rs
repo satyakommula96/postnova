@@ -21,6 +21,8 @@ pub struct Settings {
     /// One line per message, using the full width; the reader replaces
     /// the list while a message is open.
     pub compact_list: bool,
+    /// The folders hidden with the ☰ button.
+    pub folders_collapsed: bool,
     /// Column widths in logical pixels, set by dragging the dividers.
     /// Show conversations as chat bubbles instead of stacked messages.
     pub chat_view: bool,
@@ -83,6 +85,7 @@ impl Default for Settings {
             notifications: true,
             notification_sound: true,
             compact_list: false,
+            folders_collapsed: false,
             chat_view: false,
             trusted_image_senders: Vec::new(),
             trusted_image_domains: Vec::new(),

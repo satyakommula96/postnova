@@ -262,6 +262,12 @@ impl App {
             Message::FolderFilter(text) => self.folder_filter = text,
             Message::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
+                // On a narrow window the folders take the whole page for a
+                // moment; only the wide layout's choice is kept.
+                if !self.core.is_condensed() {
+                    self.settings.folders_collapsed = !self.show_sidebar;
+                    self.settings.save();
+                }
                 return self.settle_width_later();
             }
             Message::LoadImages(id) => {
