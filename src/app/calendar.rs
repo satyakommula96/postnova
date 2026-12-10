@@ -130,6 +130,8 @@ const HOUR: f32 = 48.0;
 const GUTTER: f32 = 48.0;
 /// Events shown in a month's day before "+n more".
 const PER_DAY: usize = 3;
+/// Height of an event bar across days.
+const BAR_HEIGHT: f32 = 20.0;
 /// For calendars without a colour of their own.
 const PALETTE: [[u8; 3]; 6] = [
     [0x3d, 0x7e, 0xd9],
@@ -554,38 +556,17 @@ impl App {
             .spacing(1)
             .push(self.weekday_headings(&days));
         for week in days.chunks(7) {
-            let mut row = widget::row::with_capacity(7).spacing(1);
+            // Whole-day and many-day events as bars across their days,
+            // in lanes; the rest under their day.
+            let bars = week_bars(items, week, |i| i.all_day() || many_days(i));
+            let lanes = bars.iter().map(|b| b.lane + 1).max().unwrap_or(0);
+            let shown = lanes.min(PER_DAY);
+
+            // Below: each day's background, where a click adds an event.
+            let mut cells = widget::row::with_capacity(7).spacing(1);
             for &day in week {
-                let on_day: Vec<&AgendaItem> = items
-                    .iter()
-                    .copied()
-                    .filter(|i| mail_core::caldav::days_of(i, &[day]).contains(&day))
-                    .collect();
-                let number = widget::button::text(day.format("%-d").to_string())
-                    .class(if day == today {
-                        cosmic::theme::Button::Suggested
-                    } else {
-                        cosmic::theme::Button::Text
-                    })
-                    .padding([0, spacing.space_xxs])
-                    .on_press(Message::Calendar(CalMsg::OpenDay(day)));
-                let mut cell = widget::column::with_capacity(PER_DAY + 2)
-                    .spacing(2)
-                    .push(number);
-                for item in on_day.iter().take(PER_DAY) {
-                    cell = cell.push(self.event_chip(item, day));
-                }
-                if on_day.len() > PER_DAY {
-                    let more = on_day.len() - PER_DAY;
-                    cell = cell.push(
-                        widget::button::text(fl!("calendar-more", count = more))
-                            .padding([0, spacing.space_xxs])
-                            .on_press(Message::Calendar(CalMsg::OpenDay(day))),
-                    );
-                }
                 let other_month = day.month() != anchor.month();
-                let cell = widget::container(cell)
-                    .padding(spacing.space_xxxs)
+                let cell = widget::container(widget::Space::new())
                     .width(Length::FillPortion(1))
                     .height(Length::Fill)
                     .class(cosmic::theme::Container::custom(move |theme| {
@@ -605,16 +586,148 @@ impl App {
                             ..Default::default()
                         }
                     }));
-                // A click on the day, beside its events, adds one.
                 let mut cell = widget::mouse_area(cell);
                 if can_add {
                     cell = cell.on_press(Message::Calendar(CalMsg::New(Some(day), None)));
                 }
-                row = row.push(cell);
+                cells = cells.push(cell);
             }
-            grid = grid.push(row.height(Length::FillPortion(1)));
+
+            // Above: the dates, the bars' lanes, then each day's other events.
+            let mut numbers = widget::row::with_capacity(7).spacing(1);
+            let mut others = widget::row::with_capacity(7).spacing(1);
+            for (col, &day) in week.iter().enumerate() {
+                let number = widget::button::text(day.format("%-d").to_string())
+                    .class(if day == today {
+                        cosmic::theme::Button::Suggested
+                    } else {
+                        cosmic::theme::Button::Text
+                    })
+                    .padding([0, spacing.space_xxs])
+                    .on_press(Message::Calendar(CalMsg::OpenDay(day)));
+                numbers = numbers.push(
+                    widget::container(number)
+                        .padding([
+                            spacing.space_xxxs,
+                            spacing.space_xxxs,
+                            0,
+                            spacing.space_xxxs,
+                        ])
+                        .width(Length::FillPortion(1)),
+                );
+                let timed: Vec<&AgendaItem> = items
+                    .iter()
+                    .copied()
+                    .filter(|i| !(i.all_day() || many_days(i)))
+                    .filter(|i| mail_core::caldav::days_of(i, &[day]).contains(&day))
+                    .collect();
+                let room = PER_DAY.saturating_sub(shown).max(1);
+                let hidden_bars = bars
+                    .iter()
+                    .filter(|b| b.lane >= shown && (b.first..=b.last).contains(&col))
+                    .count();
+                let more = hidden_bars + timed.len().saturating_sub(room);
+                let mut column = widget::column::with_capacity(room + 1).spacing(2);
+                for item in timed.iter().take(room) {
+                    column = column.push(self.event_chip(item, day));
+                }
+                if more > 0 {
+                    column = column.push(
+                        widget::button::text(fl!("calendar-more", count = more))
+                            .padding([0, spacing.space_xxs])
+                            .on_press(Message::Calendar(CalMsg::OpenDay(day))),
+                    );
+                }
+                others = others.push(
+                    widget::container(column)
+                        .padding([0, spacing.space_xxxs])
+                        .width(Length::FillPortion(1)),
+                );
+            }
+            let mut layers = widget::column::with_capacity(shown + 2)
+                .spacing(2)
+                .push(numbers);
+            for lane in 0..shown {
+                layers = layers.push(self.lane_row(&bars, lane, week.len()));
+            }
+            layers = layers.push(others);
+            grid = grid.push(
+                widget::container(cosmic::iced::widget::stack![cells, layers])
+                    .height(Length::FillPortion(1)),
+            );
         }
         grid.into()
+    }
+
+    /// One lane of bars across `width` days: each bar spans its days, with
+    /// empty room between.
+    fn lane_row<'a>(&'a self, bars: &[Bar<'a>], lane: usize, width: usize) -> Element<'a, Message> {
+        let mut row = widget::row::with_capacity(2 * width + 1).spacing(1);
+        let mut col = 0;
+        for bar in bars.iter().filter(|b| b.lane == lane) {
+            if bar.first > col {
+                row = row.push(
+                    widget::Space::new().width(Length::FillPortion((bar.first - col) as u16)),
+                );
+            }
+            row = row.push(
+                widget::container(self.event_bar(bar))
+                    .padding([0, 2])
+                    .width(Length::FillPortion((bar.last - bar.first + 1) as u16)),
+            );
+            col = bar.last + 1;
+        }
+        if col < width {
+            row = row.push(widget::Space::new().width(Length::FillPortion((width - col) as u16)));
+        }
+        row.height(Length::Fixed(BAR_HEIGHT)).into()
+    }
+
+    /// A whole-day or many-day event as one bar across its days, square at
+    /// a side where it goes on into the week before or after.
+    fn event_bar<'a>(&'a self, bar: &Bar<'a>) -> Element<'a, Message> {
+        let item = bar.item;
+        let color = self.calendar_color(&item.calendar);
+        let (left, right) = (
+            if bar.before { 0.0 } else { 4.0 },
+            if bar.after { 0.0 } else { 4.0 },
+        );
+        let label = if item.all_day() || bar.before {
+            title_of(item)
+        } else {
+            // A timed one starting here: its time first.
+            let (start, _) = item.span();
+            format!(
+                "{} {}",
+                start.with_timezone(&Local).format("%H:%M"),
+                title_of(item)
+            )
+        };
+        let content = widget::container(
+            widget::text::caption(label).wrapping(cosmic::iced::widget::text::Wrapping::None),
+        )
+        .padding([1, 6])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .class(cosmic::theme::Container::custom(move |_| {
+            cosmic::iced::widget::container::Style {
+                background: Some(color.into()),
+                text_color: Some(on_color(color)),
+                border: cosmic::iced::Border {
+                    radius: [left, right, right, left].into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }));
+        widget::button::custom(content)
+            .class(cosmic::theme::Button::Text)
+            .padding(0)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .on_press(Message::Calendar(CalMsg::Open(Box::new(item.clone()))))
+            .into()
     }
 
     /// An event in a month's day: a coloured bar for whole days, the time
@@ -681,8 +794,16 @@ impl App {
         // Day names, then the whole-day events.
         let mut names = widget::row::with_capacity(8)
             .push(widget::space::horizontal().width(Length::Fixed(GUTTER)));
-        let mut all_day = widget::row::with_capacity(8)
-            .push(widget::space::horizontal().width(Length::Fixed(GUTTER)));
+        let bars = week_bars(items, &days, AgendaItem::all_day);
+        let lanes = bars.iter().map(|b| b.lane + 1).max().unwrap_or(0);
+        let mut all_day = widget::column::with_capacity(lanes).spacing(2);
+        for lane in 0..lanes {
+            all_day = all_day.push(
+                widget::row::with_capacity(2)
+                    .push(widget::space::horizontal().width(Length::Fixed(GUTTER)))
+                    .push(self.lane_row(&bars, lane, days.len())),
+            );
+        }
         for &day in &days {
             // Today's date stands in a filled accent pill, as calendars
             // mark it; the other days in the ordinary text colour.
@@ -700,14 +821,6 @@ impl App {
                     .on_press(Message::Calendar(CalMsg::Pick(day)))
                     .width(Length::FillPortion(1)),
             );
-            let mut column = widget::column::with_capacity(4).spacing(2);
-            for item in items
-                .iter()
-                .filter(|i| i.all_day() && mail_core::caldav::days_of(i, &[day]).contains(&day))
-            {
-                column = column.push(self.event_chip(item, day));
-            }
-            all_day = all_day.push(column.width(Length::FillPortion(1)).padding([0, 1]));
         }
 
         // The hours, and each day's timed events.
@@ -1319,6 +1432,78 @@ fn today_pill(today: bool) -> cosmic::theme::Container<'static> {
     })
 }
 
+/// An event drawn as a bar across the days it covers in a week.
+struct Bar<'a> {
+    item: &'a AgendaItem,
+    /// Its first and last column in the week.
+    first: usize,
+    last: usize,
+    /// Which row of bars it is in, from the top.
+    lane: usize,
+    /// It began before the week, or goes on after it.
+    before: bool,
+    after: bool,
+}
+
+/// The events `as_bar` picks that fall in `week`, as bars in lanes: each
+/// in the topmost lane free for all its days, the earliest and then the
+/// longest placed first, so long ones stay on top as calendars show them.
+fn week_bars<'a>(
+    items: &[&'a AgendaItem],
+    week: &[NaiveDate],
+    as_bar: impl Fn(&AgendaItem) -> bool,
+) -> Vec<Bar<'a>> {
+    let (Some(&start), Some(&end)) = (week.first(), week.last()) else {
+        return Vec::new();
+    };
+    let edges = [
+        start - chrono::Duration::days(1),
+        end + chrono::Duration::days(1),
+    ];
+    let mut bars: Vec<Bar<'a>> = items
+        .iter()
+        .copied()
+        .filter(|i| as_bar(i))
+        .filter_map(|item| {
+            let days = mail_core::caldav::days_of(item, week);
+            let cols = days.iter().filter_map(|d| week.iter().position(|w| w == d));
+            let (first, last) = cols.fold(None, |range: Option<(usize, usize)>, c| {
+                Some(range.map_or((c, c), |(a, b)| (a.min(c), b.max(c))))
+            })?;
+            let beyond = mail_core::caldav::days_of(item, &edges);
+            Some(Bar {
+                item,
+                first,
+                last,
+                lane: 0,
+                before: first == 0 && beyond.contains(&edges[0]),
+                after: last == week.len() - 1 && beyond.contains(&edges[1]),
+            })
+        })
+        .collect();
+    bars.sort_by_key(|b| (b.first, std::cmp::Reverse(b.last - b.first)));
+    // The last column used in each lane so far.
+    let mut lanes: Vec<usize> = Vec::new();
+    for bar in &mut bars {
+        bar.lane = match lanes.iter().position(|&end| end < bar.first) {
+            Some(lane) => lane,
+            None => {
+                lanes.push(0);
+                lanes.len() - 1
+            }
+        };
+        lanes[bar.lane] = bar.last;
+    }
+    bars
+}
+
+/// A timed event that runs past midnight into another day.
+fn many_days(item: &AgendaItem) -> bool {
+    let (start, end) = item.span();
+    let (start, end) = (start.with_timezone(&Local), end.with_timezone(&Local));
+    (end - chrono::Duration::seconds(1)).date_naive() > start.date_naive()
+}
+
 /// The frame of the Month, Week and Day control: a rounded trough.
 fn segments() -> cosmic::theme::Container<'static> {
     cosmic::theme::Container::custom(|theme: &cosmic::Theme| {
@@ -1395,5 +1580,56 @@ mod tests {
         assert_eq!(add_months(d(2026, 1, 31), 1), d(2026, 2, 28));
         assert_eq!(add_months(d(2026, 1, 15), -1), d(2025, 12, 15));
         assert_eq!(add_months(d(2026, 12, 1), 1), d(2027, 1, 1));
+    }
+
+    fn whole_days(summary: &str, from: NaiveDate, days: i64) -> AgendaItem {
+        use mail_core::calendar::When;
+        AgendaItem {
+            account: 1,
+            calendar: String::new(),
+            uid: summary.into(),
+            summary: summary.into(),
+            location: None,
+            description: None,
+            start: When::Day(from),
+            end: Some(When::Day(from + chrono::Duration::days(days))),
+            recurrence: None,
+            rrule: None,
+            alarms: Vec::new(),
+            meeting: None,
+            organizer: None,
+            attendees: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn many_day_events_are_one_bar_in_lanes() {
+        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        // The week of Monday 28 December.
+        let week = week_of(d(12, 28), Weekday::Mon);
+        // Away from the 24th to 4 January: across the whole week, and
+        // beyond it on both sides.
+        let away = whole_days("Away", d(12, 24), 12);
+        // Tuesday and Wednesday, then Wednesday alone, then Friday.
+        let trip = whole_days("Trip", d(12, 29), 2);
+        let call = whole_days("Call", d(12, 30), 1);
+        let party = whole_days("Party", d(11, 2), 1);
+        let fri = whole_days("Fri", NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), 1);
+        let items = [&call, &trip, &away, &party, &fri];
+        let bars = week_bars(&items, &week, |_| true);
+        let find = |name: &str| bars.iter().find(|b| b.item.summary == name).unwrap();
+
+        let away = find("Away");
+        assert_eq!((away.first, away.last, away.lane), (0, 6, 0));
+        assert!(away.before && away.after);
+        let trip = find("Trip");
+        assert_eq!((trip.first, trip.last, trip.lane), (1, 2, 1));
+        assert!(!trip.before && !trip.after);
+        // Wednesday is taken in lane 1, so the call goes below.
+        assert_eq!(find("Call").lane, 2);
+        // Friday is free again in lane 1.
+        assert_eq!((find("Fri").first, find("Fri").lane), (4, 1));
+        // Nothing of it in this week.
+        assert!(bars.iter().all(|b| b.item.summary != "Party"));
     }
 }
