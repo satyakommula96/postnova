@@ -45,8 +45,8 @@
         {
           "type": "git",
           "url": "https://github.com/satyakommula96/postnova.git",
-          "tag": "v0.2.1",
-          "commit": "4e3368819033b752f8d47e52709109ad3054bb08"
+          "tag": "v0.4.0",
+          "commit": "34e4748e2242336cf3446c6efbb798dbea8d537b"
         },
         "cargo-sources.json"
       ]
