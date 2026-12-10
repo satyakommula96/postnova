@@ -103,6 +103,14 @@ impl cosmic::Application for App {
                 fl!("email-theme-dark"),
                 fl!("email-theme-match"),
             ],
+            mail_sound_labels: super::settings_page::mail_sound_choices()
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect(),
+            reminder_sound_labels: super::settings_page::reminder_sound_choices()
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect(),
             pending: Vec::new(),
             pending_gen: 0,
             outbox: Vec::new(),

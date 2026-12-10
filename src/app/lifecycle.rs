@@ -83,7 +83,7 @@ impl App {
                     return Task::none();
                 };
                 if self.settings.notification_sound {
-                    crate::sound::play_new_mail();
+                    crate::sound::play_new_mail(&self.settings.mail_sound);
                 }
                 if !self.settings.notifications {
                     return Task::none();

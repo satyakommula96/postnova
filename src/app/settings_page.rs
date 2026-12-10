@@ -122,12 +122,36 @@ impl App {
                 fl!("notification-sound"),
                 widget::toggler(self.settings.notification_sound)
                     .on_toggle(Message::SetNotificationSound),
-            ))
-            .add(widget::settings::item(
-                fl!("meeting-reminders"),
-                widget::toggler(self.settings.meeting_reminders)
-                    .on_toggle(Message::SetMeetingReminders),
             ));
+        if self.settings.notification_sound {
+            section = section.add(widget::settings::item(
+                fl!("mail-sound"),
+                widget::dropdown(
+                    &self.mail_sound_labels,
+                    mail_sound_choices()
+                        .iter()
+                        .position(|(id, _)| *id == self.settings.mail_sound),
+                    Message::SetMailSound,
+                ),
+            ));
+        }
+        section = section.add(widget::settings::item(
+            fl!("meeting-reminders"),
+            widget::toggler(self.settings.meeting_reminders)
+                .on_toggle(Message::SetMeetingReminders),
+        ));
+        if self.settings.meeting_reminders {
+            section = section.add(widget::settings::item(
+                fl!("reminder-sound"),
+                widget::dropdown(
+                    &self.reminder_sound_labels,
+                    reminder_sound_choices()
+                        .iter()
+                        .position(|(id, _)| *id == self.settings.reminder_sound),
+                    Message::SetReminderSound,
+                ),
+            ));
+        }
         // The user's own folders (Gmail labels), folded into one row; the
         // inboxes always notify.
         let several = self.accounts.len() > 1;
@@ -443,4 +467,64 @@ fn account_form_dialog(form: &Form) -> Element<'_, Message> {
             widget::button::standard(fl!("cancel")).on_press(Message::CloseAccountForm),
         )
         .into()
+}
+/// The new-mail sounds to pick from: the setting's value and its name,
+/// Postnova's chimes first, then the desktop's own.
+pub(super) fn mail_sound_choices() -> Vec<(&'static str, String)> {
+    let mut choices: Vec<(&'static str, String)> = crate::sound::MAIL
+        .iter()
+        .map(|(id, _)| (*id, sound_label(id)))
+        .collect();
+    choices.push((crate::sound::SYSTEM, fl!("sound-system")));
+    choices
+}
+
+/// The reminder sounds to pick from, then the desktop's own, then none.
+pub(super) fn reminder_sound_choices() -> Vec<(&'static str, String)> {
+    let mut choices: Vec<(&'static str, String)> = crate::sound::REMINDERS
+        .iter()
+        .map(|(id, _)| (*id, sound_label(id)))
+        .collect();
+    choices.push((crate::sound::SYSTEM, fl!("sound-system")));
+    choices.push((crate::sound::OFF, fl!("sound-off")));
+    choices
+}
+
+fn sound_label(id: &str) -> String {
+    match id {
+        "rise" => fl!("sound-rise"),
+        "glass" => fl!("sound-glass"),
+        "arrive" => fl!("sound-arrive"),
+        "drop" => fl!("sound-drop"),
+        "tap-tap" => fl!("sound-tap-tap"),
+        "fall" => fl!("sound-fall"),
+        "warm" => fl!("sound-warm"),
+        "sparkle" => fl!("sound-sparkle"),
+        "breeze" => fl!("sound-breeze"),
+        "ding-dong" => fl!("sound-ding-dong"),
+        "three-bells" => fl!("sound-three-bells"),
+        "gather" => fl!("sound-gather"),
+        other => other.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sound_has_a_name_and_the_defaults_are_offered() {
+        let mail = mail_sound_choices();
+        let reminders = reminder_sound_choices();
+        for (id, label) in mail.iter().chain(&reminders) {
+            assert_ne!(label, id, "no name for the sound {id}");
+        }
+        let defaults = crate::settings::Settings::default();
+        assert!(mail.iter().any(|(id, _)| *id == defaults.mail_sound));
+        assert!(
+            reminders
+                .iter()
+                .any(|(id, _)| *id == defaults.reminder_sound)
+        );
+    }
 }

@@ -145,6 +145,10 @@ impl App {
             .partition(|(at, _)| *at <= now);
         self.reminders.snoozed = later;
         due.extend(now_due.into_iter().map(|(_, item)| item));
+        // One sound, however many meetings are due at once.
+        if !due.is_empty() {
+            crate::sound::play_reminder(&self.settings.reminder_sound);
+        }
         due.into_iter()
             .inspect(|item| tracing::info!(uid = %item.uid, "meeting reminder"))
             .map(|item| crate::notifications::meeting(item, now))

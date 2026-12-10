@@ -595,7 +595,22 @@ impl App {
                 self.settings.notification_sound = on;
                 self.settings.save();
                 if on {
-                    crate::sound::play_new_mail();
+                    crate::sound::play_new_mail(&self.settings.mail_sound);
+                }
+            }
+            Message::SetMailSound(index) => {
+                if let Some((id, _)) = super::settings_page::mail_sound_choices().get(index) {
+                    self.settings.mail_sound = (*id).to_owned();
+                    self.settings.save();
+                    // Heard once, to know what was picked.
+                    crate::sound::play_new_mail(id);
+                }
+            }
+            Message::SetReminderSound(index) => {
+                if let Some((id, _)) = super::settings_page::reminder_sound_choices().get(index) {
+                    self.settings.reminder_sound = (*id).to_owned();
+                    self.settings.save();
+                    crate::sound::play_reminder(id);
                 }
             }
             Message::Done(result) => {
