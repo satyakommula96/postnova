@@ -87,6 +87,7 @@
           <li>The compact list shows each message as a card on one line</li>
           <li>A ☰ button at the top of the bar on the left shows and hides the folders; the bar names Mail, Calendar and Contacts</li>
           <li>Calendar: events over several days are one bar across them; today stands out in the week and day views; a tidier header that fits narrow windows</li>
+          <li>Postnova's own sounds: nine chimes for new mail and three for meeting reminders, picked in Settings, or the desktop's sound</li>
           <li>A Flatpak with each release</li>
         </ul>
         <p>Fixed:</p>
