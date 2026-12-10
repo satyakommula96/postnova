@@ -133,7 +133,9 @@ pub struct MailService {
 impl MailService {
     /// Opens the cache in the user's data directory with the system keyring.
     pub fn open_default() -> Result<Self> {
-        Self::open(&default_db_path(), Arc::new(Keyring))
+        let db = Db::open(&default_db_path())?;
+        let keyring = Keyring::new(db.keyring_name()?);
+        Ok(Self::with_db(db, Arc::new(keyring)))
     }
 
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self> {
@@ -749,6 +751,32 @@ impl MailService {
         tracing::info!(account = id, login_changed, "account updated");
         self.emit(Event::MailboxChanged(id));
         Ok(Account { id, config, color })
+    }
+
+    /// Signs a Google or Microsoft account in again through the browser,
+    /// for when its saved sign-in was revoked, expired or lost. The new
+    /// sign-in is checked, saved and the account's connections restarted;
+    /// its mail and settings stay.
+    pub async fn sign_in_again(
+        &self,
+        id: AccountId,
+        open_browser: impl FnOnce(&str) + Send,
+    ) -> Result<Account> {
+        let account = self.db.lock().unwrap().account(id)?;
+        let provider = account.config.auth.provider().map_err(Error::Auth)?;
+        let tokens = crate::oauth::sign_in(&provider, &account.config.email, open_browser).await?;
+        let credential = Credential::Token(tokens.access_token.clone());
+        Connection::connect(&account.config, &credential)
+            .await?
+            .logout()
+            .await;
+        self.secrets.set(id, &tokens.to_secret())?;
+        self.unwatch(id);
+        self.pool.lock().unwrap().remove(&id);
+        self.watch(id);
+        tracing::info!(account = id, provider = provider.name, "signed in again");
+        self.emit(Event::MailboxChanged(id));
+        Ok(account)
     }
 
     pub fn set_signature(&self, id: AccountId, signature: &str) -> Result<()> {

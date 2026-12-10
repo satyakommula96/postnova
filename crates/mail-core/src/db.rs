@@ -216,6 +216,14 @@ CREATE TABLE pending_changes (
     change       TEXT NOT NULL
 );
 "#,
+    r#"
+-- Facts about this database itself, such as the name its accounts'
+-- passwords have in the keyring.
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)
+"#,
 ];
 
 /// The current time in SQL, as an integer (the dates' type).
@@ -322,12 +330,37 @@ impl Db {
             ))?;
         }
         let db = Self { conn };
+        db.name_keyring_entries(version == 0)?;
         db.backfill_contacts()?;
         db.backfill_text_index()?;
         if fill_attachments {
             db.backfill_attachments()?;
         }
         Ok(db)
+    }
+
+    /// Gives the database its keyring name once. A new database gets a
+    /// random one, so that two installs side by side (the Flatpak and a
+    /// package, say), which both number their accounts from 1, never
+    /// share a password. One from before keeps the plain names its
+    /// passwords are already saved under.
+    fn name_keyring_entries(&self, new: bool) -> Result<()> {
+        let name = if new { random_name() } else { String::new() };
+        self.conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('keyring', ?1)",
+            [name],
+        )?;
+        Ok(())
+    }
+
+    /// The name that sets this database's passwords apart in the keyring;
+    /// empty for one made before there were names.
+    pub fn keyring_name(&self) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'keyring'", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// Fills the contacts table from cached mail the first time it is empty.
@@ -1925,6 +1958,20 @@ fn unpack_color(c: i64) -> [u8; 3] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
+/// Sixteen random hex digits.
+fn random_name() -> String {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 8];
+    if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
+        // Not worth failing over: the time is unique enough per computer.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        bytes = (now.as_nanos() as u64).to_be_bytes();
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2096,6 +2143,38 @@ mod tests {
         assert_eq!(db.folder(inbox).unwrap().unread, 2);
         assert_eq!(db.max_uid(inbox).unwrap(), Some(3));
         assert_eq!(db.unified_inbox(10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_new_database_has_its_own_keyring_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.sqlite3");
+        let name = Db::open(&path).unwrap().keyring_name().unwrap();
+        assert_eq!(name.len(), 16);
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
+        // Kept on the next start.
+        assert_eq!(Db::open(&path).unwrap().keyring_name().unwrap(), name);
+        // And another database gets another.
+        let other = dir.path().join("other.sqlite3");
+        assert_ne!(Db::open(&other).unwrap().keyring_name().unwrap(), name);
+    }
+
+    #[test]
+    fn an_older_database_keeps_the_plain_keyring_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.sqlite3");
+        // A database as the version before the names left it.
+        let conn = Connection::open(&path).unwrap();
+        let before = MIGRATIONS.len() - 1;
+        for (i, sql) in MIGRATIONS[..before].iter().enumerate() {
+            conn.execute_batch(&format!(
+                "BEGIN; {sql}; PRAGMA user_version = {}; COMMIT;",
+                i + 1
+            ))
+            .unwrap();
+        }
+        drop(conn);
+        assert_eq!(Db::open(&path).unwrap().keyring_name().unwrap(), "");
     }
 
     #[test]

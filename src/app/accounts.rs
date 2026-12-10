@@ -34,6 +34,29 @@ impl App {
         if let add_account::Msg::OpenLink(url) = msg {
             return self.on_open_link(url.to_owned());
         }
+        if let add_account::Msg::SignInAgain = msg
+            && let Some(id) = form.editing
+        {
+            let Ok(service) = self.service.clone() else {
+                return Task::none();
+            };
+            form.busy = true;
+            form.error = None;
+            let form = form.clone();
+            return cosmic::task::future(async move {
+                let open = |url: &str| {
+                    if let Err(e) = open::that_detached(url) {
+                        tracing::warn!("could not open the browser: {e}");
+                    }
+                };
+                Message::AccountUpdated(
+                    service
+                        .sign_in_again(id, open)
+                        .await
+                        .map_err(|e| form.describe_error(&e)),
+                )
+            });
+        }
         if let add_account::Msg::Choose(choice) = msg
             && let Some(builtin) = choice.browser()
         {

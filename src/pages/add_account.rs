@@ -44,6 +44,8 @@ pub enum Msg {
     Choose(Choice),
     /// Back from a provider's form to the choice of providers.
     Back,
+    /// Browser sign-in again for the account being edited.
+    SignInAgain,
 }
 
 /// The big providers, offered as buttons before the address form.
@@ -317,7 +319,7 @@ impl Form {
             Msg::OAuthScopes(v) => self.oauth_scopes = v,
             Msg::Label(v) => self.label = v,
             Msg::Color(c) => self.color = c,
-            Msg::OpenLink(_) => {}
+            Msg::OpenLink(_) | Msg::SignInAgain => {}
             Msg::Choose(c) => {
                 self.choice = Some(c);
                 // Browser sign-in needs nothing more from the form.
@@ -638,6 +640,18 @@ impl Form {
             Builtin::for_imap_host(&self.imap_host).map(Builtin::provider)
         {
             account = account.add(widget::warning(why));
+        } else if self.editing.is_some() {
+            let label = match Builtin::for_imap_host(&self.imap_host) {
+                Some(b) => fl!("sign-in-again-with", provider = b.label()),
+                None => fl!("sign-in-again"),
+            };
+            let mut again = widget::button::standard(label);
+            if !self.busy {
+                again = again.on_press(Msg::SignInAgain);
+            }
+            account = account
+                .add(settings::item_row(vec![again.into()]))
+                .add(widget::text::caption(fl!("sign-in-again-hint")));
         }
         if let Some(status) = self.lookup_status() {
             account = account.add(widget::text::caption(status));
