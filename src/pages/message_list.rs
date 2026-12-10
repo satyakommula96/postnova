@@ -123,7 +123,7 @@ pub fn view<'a>(
             None => sender_avatar(pictures, m.from.display(), &m.from.email),
         };
         let item = if compact {
-            compact_row(m, highlighted, account, face, labels)
+            compact_row(m, highlighted, account, width, face, labels)
         } else {
             card(m, highlighted, account, width, face, labels)
         };
@@ -341,78 +341,206 @@ fn card<'a>(
         .into()
 }
 
-/// A single-line row for the compact, full-width list.
+/// A single-line card for the compact, full-width list. Every row shares
+/// one grid, so senders, subjects and previews line up in columns: chips
+/// sit inside the preview's column and the icons in a slot of their own.
+/// Text is cut to fit `width`, so no row grows taller than one line; the
+/// preview is the first to go when the window is narrow.
 fn compact_row<'a>(
     m: &'a MessageSummary,
     selected: bool,
     account: Option<(&'a str, [u8; 3])>,
+    width: f32,
     face: Element<'a, Message>,
     labels: Vec<Label<'_>>,
 ) -> Element<'a, Message> {
+    use cosmic::iced::widget::text::Wrapping;
     let spacing = cosmic::theme::spacing();
+    let gap = f32::from(spacing.space_s);
     let strong = |t: String| {
         if m.unread {
             widget::text::heading(t)
         } else {
             widget::text::body(t)
         }
+        .wrapping(Wrapping::None)
     };
+
+    let code = code_chip(m);
+    let fit = compact_fit(
+        m,
+        width,
+        account.is_some(),
+        code.is_some(),
+        labels.len(),
+        gap,
+    );
 
     let mut sender = widget::row::with_capacity(2)
         .spacing(spacing.space_xxs)
         .align_y(Alignment::Center)
-        .push(strong(truncate(m.from.display(), 26)));
+        .push(strong(truncate(m.from.display(), fit.sender_chars)));
     if m.unread {
         sender = sender.push(dot(None, 7.0));
     }
     let subject = if m.subject.is_empty() {
         fl!("no-subject")
     } else {
-        truncate(&m.subject, 70)
+        truncate(&m.subject, fit.subject_chars)
     };
 
-    let mut row = widget::row::with_capacity(9)
-        .spacing(spacing.space_s)
-        .align_y(Alignment::Center)
-        .push(face)
-        .push(widget::container(sender).width(Length::Fixed(200.0)))
-        .push(widget::container(strong(subject)).width(Length::FillPortion(2)));
-    if let Some(chip) = code_chip(m) {
-        row = row.push(chip);
+    // Chips first, then as much of the preview as fits.
+    let mut preview = widget::row::with_capacity(4)
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center);
+    if fit.preview_chars > 0 {
+        preview = preview.push_maybe(code);
+        if fit.labels {
+            for label in labels {
+                preview = preview.push(label_chip(label));
+            }
+        }
+        preview = preview.push(
+            widget::text::caption(truncate(&m.preview, fit.preview_chars)).wrapping(Wrapping::None),
+        );
     }
-    for label in labels {
-        row = row.push(label_chip(label));
-    }
-    row = row.push(
-        widget::container(widget::text::caption(truncate(&m.preview, 90)))
-            .width(Length::FillPortion(3)),
-    );
+
+    // Thread size, replied and attachment marks, star: right-aligned in a
+    // slot every row has, so they never push the columns about.
+    let mut marks = widget::row::with_capacity(3)
+        .spacing(spacing.space_xxs)
+        .align_y(Alignment::Center);
     if m.thread_count > 1 {
-        row = row.push(
+        marks = marks.push(
             widget::container(widget::text::caption(m.thread_count.to_string()))
                 .padding([0, 6])
                 .class(cosmic::theme::Container::Secondary),
         );
     }
-    row = row.push_maybe(markers(m));
+    marks = marks.push_maybe(markers(m));
     if m.flagged {
-        row = row.push(star(m));
+        marks = marks.push(star(m));
     }
+
+    let mut row = widget::row::with_capacity(8)
+        .spacing(spacing.space_s)
+        .align_y(Alignment::Center)
+        .push(face)
+        .push(
+            widget::container(sender)
+                .width(Length::Fixed(fit.sender_px))
+                .clip(true),
+        )
+        .push(
+            widget::container(strong(subject))
+                .width(Length::Fixed(fit.subject_px))
+                .clip(true),
+        )
+        .push(widget::container(preview).width(Length::Fill).clip(true))
+        .push(
+            widget::container(marks)
+                .width(Length::Fixed(MARKS_PX))
+                .align_x(Alignment::End),
+        );
     if let Some((name, color)) = account {
-        row = row.push(account_tag(name, color));
+        row = row.push(
+            widget::container(account_tag(name, color))
+                .width(Length::Fixed(ACCOUNT_PX))
+                .clip(true),
+        );
     }
     row = row.push(
-        widget::container(widget::text::caption(short_date(m.date)))
-            .width(Length::Fixed(56.0))
+        widget::container(widget::text::caption(short_date(m.date)).wrapping(Wrapping::None))
+            .width(Length::Fixed(DATE_PX))
             .align_x(Alignment::End),
     );
 
     widget::button::custom(row)
         .on_press(Message::ListClick(m.id))
-        .class(row_class(selected))
+        .class(card_class(selected, m.unread))
         .padding([spacing.space_xs, spacing.space_s])
         .width(Length::Fill)
         .into()
+}
+
+/// Width of the date at the end of a compact row.
+const DATE_PX: f32 = 56.0;
+/// The slot for thread size, replied, attachment and star.
+const MARKS_PX: f32 = 84.0;
+/// The account's tag, in the combined views.
+const ACCOUNT_PX: f32 = 110.0;
+
+/// How the text of one compact row is shared out.
+#[derive(Debug, PartialEq)]
+struct CompactFit {
+    sender_px: f32,
+    sender_chars: usize,
+    subject_px: f32,
+    subject_chars: usize,
+    preview_chars: usize,
+    labels: bool,
+}
+
+/// Shares the row's width between sender, subject and preview after the
+/// fixed slots (avatar, marks, account, date) have taken theirs. The
+/// columns depend on the width alone, never on the message, so every row
+/// lines up.
+fn compact_fit(
+    m: &MessageSummary,
+    width: f32,
+    account: bool,
+    code: bool,
+    labels: usize,
+    gap: f32,
+) -> CompactFit {
+    // Card and list padding on both sides, and the scrollbar.
+    let mut room = width - 4.0 * gap - 20.0;
+    room -= AVATAR + gap;
+    room -= MARKS_PX + gap;
+    room -= DATE_PX + gap;
+    if account {
+        room -= ACCOUNT_PX + gap;
+    }
+    let room = room.max(160.0);
+
+    let sender_px = (room * 0.2).clamp(96.0, 200.0);
+    let rest = room - sender_px - 2.0 * gap;
+    // Below this the preview would be a few words: give it all to the subject.
+    let (subject_px, preview_px) = if rest < 420.0 {
+        (rest.max(64.0), 0.0)
+    } else {
+        let subject = (rest * 0.42).clamp(260.0, 560.0);
+        (subject, rest - subject)
+    };
+    // Chips come out of the preview's column, labels only with room to spare.
+    let mut text_px = preview_px;
+    if code {
+        text_px -= 110.0 + gap;
+    }
+    let labels_px = labels as f32 * (100.0 + gap);
+    let show_labels = labels > 0 && text_px - labels_px > 240.0;
+    if show_labels {
+        text_px -= labels_px;
+    }
+    // Bold text is wider.
+    let subject_char = if m.unread {
+        BODY_CHAR_PX + 0.6
+    } else {
+        BODY_CHAR_PX
+    };
+    let chars = |px: f32, per: f32| ((px / per) as usize).max(4);
+    CompactFit {
+        sender_px,
+        sender_chars: chars(sender_px - 12.0, subject_char),
+        subject_px,
+        subject_chars: chars(subject_px, subject_char),
+        preview_chars: if preview_px > 0.0 {
+            chars(text_px.max(0.0), CAPTION_CHAR_PX)
+        } else {
+            0
+        },
+        labels: show_labels,
+    }
 }
 
 /// A verification code found in the message, shown as a chip that copies it.
@@ -443,15 +571,10 @@ fn small_avatar<'a>(pictures: Pictures<'_>, name: &str, email: &str) -> Element<
 /// Card background, with an accent outline when selected and a faint
 /// accent wash when unread.
 fn card_class(selected: bool, unread: bool) -> cosmic::theme::Button {
-    card_style(selected, true, unread)
+    card_style(selected, unread)
 }
 
-/// Compact rows stay flat; cards get a surface, border and accent outline.
-fn row_class(selected: bool) -> cosmic::theme::Button {
-    card_style(selected, false, false)
-}
-
-fn card_style(selected: bool, card: bool, unread: bool) -> cosmic::theme::Button {
+fn card_style(selected: bool, unread: bool) -> cosmic::theme::Button {
     let style = move |hovered: bool, theme: &cosmic::Theme| {
         let cosmic = theme.cosmic();
         let component = &cosmic.background(theme.transparent).component;
@@ -465,8 +588,8 @@ fn card_style(selected: bool, card: bool, unread: bool) -> cosmic::theme::Button
             component.base.into()
         };
         let accent: Color = cosmic.accent.base.into();
-        match (selected, card) {
-            (true, _) => {
+        match selected {
+            true => {
                 // Accent-tinted surface with an accent outline.
                 let tint = Color { a: 0.16, ..accent };
                 let mix = |a: f32, b: f32| a * (1.0 - tint.a) + b * tint.a;
@@ -478,10 +601,10 @@ fn card_style(selected: bool, card: bool, unread: bool) -> cosmic::theme::Button
                     )
                     .into(),
                 );
-                s.border_width = if card { 1.5 } else { 0.0 };
+                s.border_width = 1.5;
                 s.border_color = accent;
             }
-            (false, true) => {
+            false => {
                 let wash = if unread { 0.07 } else { 0.0 };
                 let mix = |a: f32, b: f32| a * (1.0 - wash) + b * wash;
                 s.background = Some(
@@ -498,9 +621,6 @@ fn card_style(selected: bool, card: bool, unread: bool) -> cosmic::theme::Button
                 } else {
                     Color::from(cosmic.background(theme.transparent).divider)
                 };
-            }
-            (false, false) => {
-                s.background = hovered.then(|| surface.into());
             }
         }
         s
@@ -755,5 +875,48 @@ mod tests {
     fn truncates_on_char_boundary() {
         assert_eq!(truncate("héllo wörld", 6), "héllo…");
         assert_eq!(truncate("short", 10), "short");
+    }
+
+    fn summary() -> MessageSummary {
+        MessageSummary {
+            id: 1,
+            account_id: 1,
+            folder_id: 1,
+            uid: 1,
+            from: mail_core::models::Address {
+                name: None,
+                email: "dev.bot@example.com".into(),
+            },
+            to: vec![],
+            cc: vec![],
+            subject: "Validation pipeline [OS: 2.2] [BQ-TPC-DS]".into(),
+            preview: "Release validation — pipeline failed after 5h 20m".into(),
+            date: Utc::now(),
+            unread: false,
+            flagged: false,
+            message_id: None,
+            thread_key: None,
+            answered: false,
+            has_attachments: false,
+            labels: vec![],
+            thread_count: 1,
+        }
+    }
+
+    #[test]
+    fn narrow_compact_rows_drop_the_preview() {
+        let fit = compact_fit(&summary(), 640.0, false, false, 0, 12.0);
+        assert_eq!(fit.preview_chars, 0);
+        assert!(fit.subject_chars > 20);
+    }
+
+    #[test]
+    fn wide_compact_rows_share_subject_and_preview() {
+        let m = summary();
+        let fit = compact_fit(&m, 1600.0, false, false, 0, 12.0);
+        assert!(fit.preview_chars > 40);
+        assert!(fit.sender_px <= 200.0);
+        // Never wider than the row: the parts and the fixed bits fit.
+        assert!(fit.sender_px + fit.subject_px < 1600.0 - AVATAR - DATE_PX);
     }
 }
