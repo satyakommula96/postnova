@@ -6,7 +6,7 @@ Stalwart (fictional people and companies), never from real mail. To make
 them again:
 
 ```sh
-docker run -d --rm --name cm-greenmail -p 3025:3025 -p 3143:3143 \
+docker run -d --rm --name pn-demo-greenmail -p 3025:3025 -p 3143:3143 \
   -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alex:demo@example.com -Dgreenmail.users.login=email' \
   greenmail/standalone:2.1.2
 python3 packaging/screenshots/seed_demo.py
@@ -25,3 +25,12 @@ POSTNOVA_SCREENSHOTS=$PWD/resources/screenshots cargo run
 
 The app opens each view in turn (`src/screenshots.rs`), saves the window
 as a PNG and quits. It runs beside a Postnova that is already open.
+
+## The README's GIF
+
+`packaging/screenshots/record-tour.sh` starts the same demo, opens Postnova
+on it beside your own, and records the window while you click through it
+(GPU Screen Recorder, `com.dec05eba.gpu_screen_recorder`). Press Enter to
+start and to stop; it then makes `resources/demo.gif` from the recording
+(`TRIM_START`, `TRIM_END`, `WIDTH` and `FPS` adjust it) and removes the
+demo account and its password.

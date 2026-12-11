@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Fills a GreenMail mailbox with realistic, fictional mail for screenshots.
 
-    docker run -d --rm --name cm-greenmail -p 3025:3025 -p 3143:3143 \
+    docker run -d --rm --name pn-demo-greenmail -p 3025:3025 -p 3143:3143 \
       -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alex:demo@example.com -Dgreenmail.users.login=email' \
       greenmail/standalone:2.1.2
     python3 packaging/screenshots/seed_demo.py

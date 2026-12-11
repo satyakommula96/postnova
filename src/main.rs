@@ -56,9 +56,9 @@ fn main() -> cosmic::iced::Result {
         .exit_on_close(false)
         .no_main_window(hidden);
 
-    // Screenshots are taken on a demo profile while the real Postnova may
-    // be running: a separate instance, not a hand-over to that one.
-    if screenshots::dir().is_some() {
+    // A separate profile (the demo, for screenshots and recordings) runs
+    // beside the real Postnova instead of handing over to it.
+    if screenshots::dir().is_some() || std::env::var_os("POSTNOVA_KEYRING_SERVICE").is_some() {
         return cosmic::app::run::<app::App>(settings, flags);
     }
     // A second launch shows the running instance's window instead.

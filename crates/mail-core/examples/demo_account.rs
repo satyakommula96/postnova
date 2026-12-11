@@ -12,8 +12,9 @@
 //! cargo run -p mail-core --example demo_account
 //! ```
 //!
-//! `POSTNOVA_KEYRING_SERVICE` is required: passwords are keyed by account
-//! number, so the demo's account 1 would otherwise replace the real one's.
+//! `POSTNOVA_KEYRING_SERVICE` is required: it keeps the demo's password
+//! apart from the real ones. `--remove` takes the demo account away again,
+//! with its password.
 
 use mail_core::MailService;
 use mail_core::config::{AccountConfig, Security, ServerConfig};
@@ -48,6 +49,13 @@ fn main() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let service = MailService::open_default().unwrap();
+        if std::env::args().any(|a| a == "--remove") {
+            for account in service.accounts().unwrap() {
+                service.remove_account(account.id).unwrap();
+            }
+            println!("demo profile emptied");
+            return;
+        }
         if service.accounts().unwrap().is_empty() {
             let account = service.add_account(config, "demo".into()).await.unwrap();
             service.sync_account(account.id).await.unwrap();
