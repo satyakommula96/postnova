@@ -67,9 +67,16 @@ fn play(choice: &str, kind: &'static str, own: &'static [(&str, &[u8])], theme: 
                 .stderr(Stdio::null())
                 .status()
             {
-                Ok(status) => {
-                    tracing::debug!(player, kind, ok = status.success(), "played sound");
+                Ok(status) if status.success() => {
+                    tracing::debug!(player, kind, "played sound");
                     return;
+                }
+                // Installed but could not play: in a Flatpak, pw-play has
+                // no PipeWire socket while paplay reaches the PulseAudio
+                // one. Try the next player.
+                Ok(status) => {
+                    tracing::debug!(player, kind, %status, "player failed, trying the next");
+                    continue;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
@@ -78,7 +85,7 @@ fn play(choice: &str, kind: &'static str, own: &'static [(&str, &[u8])], theme: 
                 }
             }
         }
-        tracing::debug!("no sound player (pw-play or paplay) installed");
+        tracing::debug!("no sound player (pw-play or paplay) could play");
     });
 }
 
