@@ -504,6 +504,12 @@ fn sound_label(id: &str) -> String {
         "ding-dong" => fl!("sound-ding-dong"),
         "three-bells" => fl!("sound-three-bells"),
         "gather" => fl!("sound-gather"),
+        "gong" => fl!("sound-gong"),
+        "glow" => fl!("sound-glow"),
+        "steps" => fl!("sound-steps"),
+        "heads-up" => fl!("sound-heads-up"),
+        "wind-chime" => fl!("sound-wind-chime"),
+        "pulse" => fl!("sound-pulse"),
         other => other.to_owned(),
     }
 }

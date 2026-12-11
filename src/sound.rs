@@ -31,7 +31,10 @@ macro_rules! sounds {
 pub const MAIL: &[(&str, &[u8])] = sounds!("mail":
     "rise", "glass", "arrive", "drop", "tap-tap", "fall", "warm", "sparkle", "breeze");
 /// Postnova's reminder sounds.
-pub const REMINDERS: &[(&str, &[u8])] = sounds!("reminder": "ding-dong", "three-bells", "gather");
+pub const REMINDERS: &[(&str, &[u8])] = sounds!(
+    "reminder": "ding-dong", "three-bells", "gather", "gong", "glow", "steps", "heads-up",
+    "wind-chime", "pulse"
+);
 
 /// Plays the new-mail sound `choice` (a name from `MAIL`, or `SYSTEM`)
 /// without blocking.
