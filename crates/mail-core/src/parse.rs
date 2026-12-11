@@ -115,12 +115,9 @@ pub fn body(id: MessageId, raw: &[u8]) -> MessageBody {
             protection: None,
         };
     };
-    let attachments = m
-        .attachments()
-        // Signatures and encryption envelopes are not files to show.
-        .filter(|part| !is_crypto_part(part))
+    let attachments = shown_attachments(&m)
         .map(|part| Attachment {
-            name: part.attachment_name().unwrap_or("attachment").to_owned(),
+            name: file_name_of(part),
             mime_type: part
                 .content_type()
                 .map(|c| match c.subtype() {
@@ -166,6 +163,37 @@ pub fn body(id: MessageId, raw: &[u8]) -> MessageBody {
         invite: invite(&m),
         protection: protection(&m),
     }
+}
+
+/// The attachments to list, in the order `attachment` counts them:
+/// signatures and encryption envelopes are not files to show, and neither
+/// is an invitation's own calendar part (the unnamed one the reader shows
+/// as the invitation, with Accept and Decline); an attached `.ics` stays.
+fn shown_attachments<'a>(
+    m: &'a mail_parser::Message<'a>,
+) -> impl Iterator<Item = &'a mail_parser::MessagePart<'a>> {
+    let invitation = invite(m).is_some();
+    m.attachments().filter(move |part| {
+        !is_crypto_part(part)
+            && !(invitation && is_calendar(part) && part.attachment_name().is_none())
+    })
+}
+
+/// A part's file name, or one fitting its type when it has none.
+fn file_name_of(part: &mail_parser::MessagePart<'_>) -> String {
+    match part.attachment_name() {
+        Some(name) => name.to_owned(),
+        None if is_calendar(part) => "invite.ics".to_owned(),
+        None => "attachment".to_owned(),
+    }
+}
+
+/// A calendar (`text/calendar`, or `application/ics` as some send it).
+fn is_calendar(part: &mail_parser::MessagePart<'_>) -> bool {
+    matches!(
+        mime_of(part),
+        (t, s) if (t == "text" && s == "calendar") || (t == "application" && s == "ics")
+    )
 }
 
 fn mime_of(part: &mail_parser::MessagePart<'_>) -> (String, String) {
@@ -247,7 +275,7 @@ pub fn normalize_id(id: &str) -> String {
 /// The `index`-th attachment of a raw message: (file name, MIME type, bytes).
 pub fn attachment(raw: &[u8], index: usize) -> Option<(String, String, Vec<u8>)> {
     let m = MessageParser::default().parse(raw)?;
-    let part = m.attachments().nth(index)?;
+    let part = shown_attachments(&m).nth(index)?;
     let mime = part
         .content_type()
         .map(|c| match c.subtype() {
@@ -256,7 +284,7 @@ pub fn attachment(raw: &[u8], index: usize) -> Option<(String, String, Vec<u8>)>
         })
         .unwrap_or_else(|| "application/octet-stream".into());
     Some((
-        safe_file_name(part.attachment_name().unwrap_or("attachment")),
+        safe_file_name(&file_name_of(part)),
         mime,
         part.contents().to_vec(),
     ))
@@ -313,6 +341,38 @@ fn to_address(a: &mail_parser::Addr<'_>) -> Option<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Exchange-style invitation: the meeting inline as an unnamed
+    /// text/calendar part, the same again attached as invite.ics, and a
+    /// PDF after them.
+    fn invitation() -> Vec<u8> {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nDTSTAMP:20261211T090000Z\r\nDTSTART:20261212T100000Z\r\nDTEND:20261212T110000Z\r\nSUMMARY:Planning\r\nORGANIZER:mailto:org@example.com\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        format!(
+            "From: org@example.com\r\nTo: me@example.com\r\nSubject: Planning\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
+--m\r\nContent-Type: multipart/alternative; boundary=\"a\"\r\n\r\n\
+--a\r\nContent-Type: text/plain\r\n\r\nPlanning tomorrow.\r\n\
+--a\r\nContent-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n{ics}\r\n\
+--a--\r\n\
+--m\r\nContent-Type: application/ics; name=\"invite.ics\"\r\nContent-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n{ics}\r\n\
+--m\r\nContent-Type: application/pdf; name=\"agenda.pdf\"\r\nContent-Disposition: attachment; filename=\"agenda.pdf\"\r\n\r\n%PDF-1.4\r\n\
+--m--\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn an_invitation_lists_its_ics_once() {
+        let raw = invitation();
+        let body = body(1, &raw);
+        assert!(body.invite.is_some());
+        let names: Vec<&str> = body.attachments.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["invite.ics", "agenda.pdf"]);
+        // Open and Save count the same way as the list.
+        assert_eq!(attachment(&raw, 0).unwrap().0, "invite.ics");
+        assert_eq!(attachment(&raw, 1).unwrap().0, "agenda.pdf");
+        assert!(attachment(&raw, 2).is_none());
+    }
 
     const RAW: &[u8] = b"From: Ada Lovelace <ada@example.org>\r\n\
 To: me@example.com, Bob <bob@example.com>\r\n\

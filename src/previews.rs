@@ -35,6 +35,10 @@ pub fn is_text(mime: &str, name: &str) -> bool {
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
+    // A calendar file is text, but its lines mean nothing to read.
+    if mime == "text/calendar" || mime == "application/ics" || ext == "ics" || ext == "vcs" {
+        return false;
+    }
     (mime.starts_with("text/") && mime != "text/html")
         || matches!(
             mime.as_str(),
@@ -155,6 +159,8 @@ mod tests {
         assert!(is_text("application/octet-stream", "data.CSV"));
         assert!(!is_text("text/html", "page.html"));
         assert!(!is_text("image/png", "a.png"));
+        assert!(!is_text("text/calendar", "attachment"));
+        assert!(!is_text("application/ics", "invite.ics"));
         assert!(is_pdf("application/octet-stream", "Invoice.PDF"));
     }
 
