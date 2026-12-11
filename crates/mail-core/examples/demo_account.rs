@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Adds the demo account (the GreenMail mailbox filled by
-//! `packaging/screenshots/seed_demo.py`) to a separate profile, for
+//! `packaging/screenshots/seed_demo.py`, and the calendar filled by
+//! `seed_dav.py`) to a separate profile, for
 //! screenshots. Run it with that profile's environment:
 //!
 //! ```sh
@@ -11,8 +12,9 @@
 //! cargo run -p mail-core --example demo_account
 //! ```
 //!
-//! `POSTNOVA_KEYRING_SERVICE` is required: passwords are keyed by account
-//! number, so the demo's account 1 would otherwise replace the real one's.
+//! `POSTNOVA_KEYRING_SERVICE` is required: it keeps the demo's password
+//! apart from the real ones. `--remove` takes the demo account away again,
+//! with its password.
 
 use mail_core::MailService;
 use mail_core::config::{AccountConfig, Security, ServerConfig};
@@ -30,21 +32,30 @@ fn main() {
         security: Security::None,
     };
     let config = AccountConfig {
-        carddav: None,
-        caldav: None,
+        // The demo calendar and address book (a local Stalwart,
+        // packaging/screenshots/README.md).
+        carddav: Some("http://127.0.0.1:18081/.well-known/carddav".into()),
+        caldav: Some("http://127.0.0.1:18081/.well-known/caldav".into()),
         sieve: None,
         auth: Default::default(),
         signature: "Alex Morgan\nLumenworks".into(),
         label: "Work".into(),
         name: "Alex Morgan".into(),
         email: "alex@example.com".into(),
-        username: "alex".into(),
+        username: "alex@example.com".into(),
         imap: server(3143),
         smtp: server(3025),
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let service = MailService::open_default().unwrap();
+        if std::env::args().any(|a| a == "--remove") {
+            for account in service.accounts().unwrap() {
+                service.remove_account(account.id).unwrap();
+            }
+            println!("demo profile emptied");
+            return;
+        }
         if service.accounts().unwrap().is_empty() {
             let account = service.add_account(config, "demo".into()).await.unwrap();
             service.sync_account(account.id).await.unwrap();

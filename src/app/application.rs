@@ -211,6 +211,17 @@ impl cosmic::Application for App {
                 tokio::time::sleep(crate::screenshots::START).await;
                 Message::Tour(0)
             })
+        } else if crate::screenshots::record_dir().is_some() {
+            Task::batch([
+                cosmic::task::future(async {
+                    tokio::time::sleep(crate::screenshots::START).await;
+                    Message::Scene(0)
+                }),
+                cosmic::task::future(async {
+                    tokio::time::sleep(crate::screenshots::START).await;
+                    Message::Frame
+                }),
+            ])
         } else {
             Task::none()
         };

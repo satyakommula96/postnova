@@ -435,6 +435,11 @@ pub enum Message {
     /// Screenshot tour: capture the window for step `usize`.
     TourShot(usize),
     TourSaved(usize, cosmic::iced::window::Screenshot),
+    /// Recording: play scene `usize` ([`crate::screenshots::SCENES`]).
+    Scene(usize),
+    /// Recording: capture a frame, and one saved.
+    Frame,
+    FrameSaved(cosmic::iced::window::Screenshot),
     /// What the keyring says for the message being written.
     KeysChecked(composer::KeyCheck, (bool, String)),
     /// The result of sending the outbox message of this generation: its

@@ -15,6 +15,7 @@
     "--socket=wayland",
     "--socket=fallback-x11",
     "--device=dri",
+    "--socket=pulseaudio",
     "--talk-name=com.system76.CosmicSettingsDaemon",
     "--talk-name=com.system76.CosmicSettingsDaemon.*",
     "--filesystem=xdg-config/cosmic:ro",

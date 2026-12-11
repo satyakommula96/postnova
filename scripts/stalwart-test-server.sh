@@ -10,7 +10,8 @@
 # For tests only: logins without TLS and weak passwords are allowed.
 # Environment: NAME (container, default pn-stalwart), IMAGE, IMAP_PORT (3143),
 # SMTP_PORT (3025), HTTP_PORT (18080, address books, calendars and
-# administration), SIEVE_PORT (34190, ManageSieve).
+# administration), SIEVE_PORT (34190, ManageSieve), USERS (space-separated,
+# default the tests' users), PASSWORD (secret) and DOMAIN (example.org).
 set -euo pipefail
 
 name=${NAME:-pn-stalwart}
@@ -20,7 +21,9 @@ smtp_port=${SMTP_PORT:-3025}
 http_port=${HTTP_PORT:-18080}
 sieve_port=${SIEVE_PORT:-34190}
 admin=admin:test-admin-password
-users=(me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking sieve queued bridge)
+read -ra users <<<"${USERS:-me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking sieve queued bridge}"
+password=${PASSWORD:-secret}
+domain_name=${DOMAIN:-example.org}
 
 # Settings live in Stalwart's data store; the config file only names it.
 etc=$(mktemp -d)
@@ -78,7 +81,7 @@ jmap "[
   [\"x:NetworkListener/set\", {\"accountId\":\"$account\", \"create\":{
     \"imap\":$(listener imap 143 imap),
     \"submission\":$(listener submission 587 smtp)}}, \"3\"],
-  [\"x:Domain/set\", {\"accountId\":\"$account\", \"create\":{\"d\":{\"name\":\"example.org\"}}}, \"4\"]
+  [\"x:Domain/set\", {\"accountId\":\"$account\", \"create\":{\"d\":{\"name\":\"$domain_name\"}}}, \"4\"]
 ]" >/dev/null
 
 # The tests send hundreds of messages from one address within seconds, and
@@ -102,7 +105,7 @@ domain=$(jmap "[[\"x:Domain/query\", {\"accountId\":\"$account\"}, \"0\"]]" |
 create=""
 for user in "${users[@]}"; do
   create+="\"$user\":{\"@type\":\"User\",\"name\":\"$user\",\"domainId\":\"$domain\",
-    \"credentials\":{\"0\":{\"@type\":\"Password\",\"secret\":\"secret\"}}},"
+    \"credentials\":{\"0\":{\"@type\":\"Password\",\"secret\":\"$password\"}}},"
 done
 jmap "[[\"x:Account/set\", {\"accountId\":\"$account\", \"create\":{${create%,}}}, \"0\"]]" >/dev/null
 

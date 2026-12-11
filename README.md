@@ -7,7 +7,7 @@
   </p>
 </div>
 
-![Postnova: a conversation, the message list and folders](resources/screenshots/1-conversation.png)
+![Postnova: a conversation, the chat view, a newsletter, an invitation, search, the calendar and contacts](resources/demo.gif)
 
 A lightweight email client for the [COSMIC™](https://system76.com/cosmic) desktop, built with
 [libcosmic](https://github.com/pop-os/libcosmic) (iced) and Rust.
@@ -18,9 +18,9 @@ A lightweight email client for the [COSMIC™](https://system76.com/cosmic) desk
 
 > **Status:** in active development and usable day to day: IMAP accounts (password, Google or
 > Microsoft sign-in) with push, a native HTML renderer, conversations, search with operators,
-> a composer with send later and an offline outbox, calendar invitations, notifications and a
-> panel applet, and PGP / S/MIME signing and encryption through GnuPG. See
-> [docs/PLAN.md](docs/PLAN.md).
+> a composer with send later and an offline outbox, a calendar and contacts, notifications and a
+> panel applet, and PGP / S/MIME signing and encryption through GnuPG. What is planned is in
+> [the issues](https://github.com/satyakommula96/postnova/issues?q=is%3Aissue+is%3Aopen+label%3Aenhancement).
 
 Mail is cached in `~/.local/share/postnova/`; passwords are kept in the desktop keyring.
 

@@ -56,6 +56,11 @@ fn main() -> cosmic::iced::Result {
         .exit_on_close(false)
         .no_main_window(hidden);
 
+    // A separate profile (the demo, for screenshots and recordings) runs
+    // beside the real Postnova instead of handing over to it.
+    if screenshots::dir().is_some() || std::env::var_os("POSTNOVA_KEYRING_SERVICE").is_some() {
+        return cosmic::app::run::<app::App>(settings, flags);
+    }
     // A second launch shows the running instance's window instead.
     cosmic::app::run_single_instance::<app::App>(settings, flags)
 }
