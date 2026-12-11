@@ -1084,6 +1084,39 @@ impl cosmic::iced::clipboard::mime::AsMimeTypes for FileDrag {
 
 /// An attachment: thumbnail for images, name, size, Open and Save. It can
 /// be dragged out to a folder or another app.
+/// About as many characters of a file name as fit on a card's line.
+const CARD_NAME_CHARS: usize = 26;
+
+/// `name` in at most `max` characters: when longer, its start and its end
+/// (with the extension) around an ellipsis.
+fn short_name(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max {
+        return name.to_owned();
+    }
+    let tail = (max / 2).max(4);
+    let head = max.saturating_sub(tail + 1);
+    let start: String = chars[..head].iter().collect();
+    let end: String = chars[chars.len() - tail..].iter().collect();
+    format!("{start}…{end}")
+}
+
+/// What kind of file it is, for people: its extension in capitals (CSV,
+/// PDF, DOCX), else its MIME type. Many senders give every file the
+/// generic application/octet-stream, which says nothing.
+fn file_kind(mime: &str, name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && (1..=5).contains(&ext.len())
+                && ext.chars().all(char::is_alphanumeric) =>
+        {
+            ext.to_uppercase()
+        }
+        _ => mime.to_owned(),
+    }
+}
+
 fn attachment_card<'a>(
     id: MessageId,
     index: usize,
@@ -1128,12 +1161,21 @@ fn attachment_card<'a>(
                 .spacing(spacing.space_xxs)
                 .align_y(Alignment::Center)
                 .push(icon::from_name("mail-attachment-symbolic").size(16))
-                .push(widget::text::body(a.name.as_str()).width(Length::Fill)),
+                .push(
+                    // One line, shortened in the middle so the end and
+                    // the extension show; the whole name on hover.
+                    widget::tooltip(
+                        widget::text::body(short_name(&a.name, CARD_NAME_CHARS))
+                            .wrapping(cosmic::iced::widget::text::Wrapping::None),
+                        widget::text::caption(a.name.as_str()),
+                        widget::tooltip::Position::Top,
+                    ),
+                ),
         )
         .push(widget::text::caption(format!(
             "{} · {}",
             human_size(a.size),
-            a.mime_type
+            file_kind(&a.mime_type, &a.name)
         )))
         .push(
             widget::row::with_capacity(3)
@@ -1491,7 +1533,28 @@ fn when_text(start: When, end: Option<When>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::chat_text;
+    use super::{CARD_NAME_CHARS, chat_text, file_kind, short_name};
+
+    #[test]
+    fn long_file_names_keep_their_start_and_extension() {
+        let name = "spark_perf_bigquery_debian12-bigquery-perf-tpcds-1tb-ffd509.csv";
+        let short = short_name(name, CARD_NAME_CHARS);
+        assert_eq!(short.chars().count(), CARD_NAME_CHARS);
+        assert!(short.starts_with("spark_perf_"));
+        assert!(short.ends_with("-ffd509.csv"));
+        assert_eq!(short_name("report.pdf", CARD_NAME_CHARS), "report.pdf");
+    }
+
+    #[test]
+    fn a_file_kind_comes_from_its_extension() {
+        assert_eq!(file_kind("application/octet-stream", "results.csv"), "CSV");
+        assert_eq!(file_kind("application/pdf", "Claim form.PDF"), "PDF");
+        assert_eq!(
+            file_kind("application/octet-stream", "README"),
+            "application/octet-stream"
+        );
+        assert_eq!(file_kind("text/plain", ".bashrc"), "text/plain");
+    }
 
     #[test]
     fn chat_text_drops_link_annotations_and_gaps() {
