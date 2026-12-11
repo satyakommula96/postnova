@@ -304,7 +304,9 @@ pub fn split_saved(text: &str, html: Option<&str>) -> (String, Option<Quote>) {
 
 /// Plain text as simple HTML: escaped, line breaks kept.
 fn plain_to_html(text: &str) -> String {
-    let body = escape_html(text.trim_end()).replace('\n', "<br>\n");
+    // Each line break once: as <br>. A newline left beside it would count
+    // again under pre-wrap (kept for runs of spaces), doubling every line.
+    let body = escape_html(text.trim_end()).replace('\n', "<br>");
     format!("<div style=\"white-space:pre-wrap\">{body}</div>")
 }
 
@@ -568,7 +570,7 @@ mod tests {
         assert!(text.contains("> Hi & bye"));
         let html = html.unwrap();
         assert!(
-            html.starts_with("<div style=\"white-space:pre-wrap\">Thanks &lt;3<br>\nSee you</div>")
+            html.starts_with("<div style=\"white-space:pre-wrap\">Thanks &lt;3<br>See you</div>")
         );
         assert!(html.contains("color:red"));
     }
@@ -644,6 +646,15 @@ mod tests {
         );
         assert_eq!(place_signature("", "", "Satya"), "\n\n-- \nSatya");
         assert_eq!(place_signature("\n\n-- \nSatya", "Satya", ""), "");
+    }
+
+    #[test]
+    fn plain_text_keeps_each_line_break_once() {
+        let html = plain_to_html("Hi,\n\nPlease find the form attached.\n\nThanks,\nSatya\n");
+        assert_eq!(
+            html,
+            "<div style=\"white-space:pre-wrap\">Hi,<br><br>Please find the form attached.<br><br>Thanks,<br>Satya</div>"
+        );
     }
 
     #[test]

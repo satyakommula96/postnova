@@ -81,15 +81,28 @@ pub fn view<'a>(
             .into();
     };
 
-    let mut page = widget::column::with_capacity(conversation.len() + 2)
+    // The actions stay at the top while the conversation scrolls under
+    // them, so Reply is at hand at the end of a long message.
+    let bar = widget::container(actions(
+        head,
+        role,
+        html.move_targets.get(&head.account_id),
+        html.move_menu,
+    ))
+    .padding([
+        spacing.space_s,
+        spacing.space_l,
+        spacing.space_xs,
+        spacing.space_l,
+    ]);
+    let mut page = widget::column::with_capacity(conversation.len() + 1)
         .spacing(spacing.space_s)
-        .padding(spacing.space_l)
-        .push(actions(
-            head,
-            role,
-            html.move_targets.get(&head.account_id),
-            html.move_menu,
-        ))
+        .padding([
+            spacing.space_xs,
+            spacing.space_l,
+            spacing.space_l,
+            spacing.space_l,
+        ])
         .push(subject_line(head, conversation.len(), html.subject_select));
 
     let latest = conversation.last().map(|m| m.id);
@@ -103,7 +116,8 @@ pub fn view<'a>(
             }
         }
         // A reply bar under the conversation, as in chat apps.
-        return widget::column::with_capacity(2)
+        return widget::column::with_capacity(3)
+            .push(bar)
             .push(widget::scrollable(page).height(Length::Fill))
             .push(reply_bar(html.quick_reply))
             .into();
@@ -135,7 +149,10 @@ pub fn view<'a>(
         page = page.push(message_panel(head, true, bodies.get(&head.id), html));
     }
 
-    widget::scrollable(page).height(Length::Fill).into()
+    widget::column::with_capacity(2)
+        .push(bar)
+        .push(widget::scrollable(page).height(Length::Fill))
+        .into()
 }
 
 fn actions<'a>(

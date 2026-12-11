@@ -208,6 +208,16 @@ fn input<'a>(placeholder: String, value: &'a str, msg: fn(String) -> Msg) -> Ele
 }
 
 /// The editor without a frame; the card around it is the frame.
+/// The body's keys, less Ctrl+Enter: that sends (a shortcut), and the
+/// editor would first put a line break where the cursor is.
+fn body_keys(press: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>> {
+    use cosmic::iced::keyboard::{Key, key::Named};
+    if press.modifiers.control() && press.key == Key::Named(Named::Enter) {
+        return None;
+    }
+    text_editor::Binding::from_key_press(press)
+}
+
 fn editor_style(theme: &cosmic::Theme, _status: text_editor::Status) -> text_editor::Style {
     let cosmic = theme.cosmic();
     let on: cosmic::iced::Color = cosmic.background(theme.transparent).component.on.into();
@@ -1384,6 +1394,7 @@ impl Composer {
             None => card.push(
                 text_editor(&self.body)
                     .on_action(Msg::Edit)
+                    .key_binding(body_keys)
                     .placeholder(fl!("write-message"))
                     .padding(spacing.space_m)
                     .class(cosmic::theme::iced::TextEditor::Custom(Box::new(
