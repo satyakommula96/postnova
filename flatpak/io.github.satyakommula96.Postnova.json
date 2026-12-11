@@ -5,7 +5,9 @@
   "base": "com.system76.Cosmic.BaseApp",
   "base-version": "stable",
   "sdk": "org.freedesktop.Sdk",
-  "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
   "command": "cosmic-ext-postnova",
   "finish-args": [
     "--share=ipc",
@@ -45,8 +47,8 @@
         {
           "type": "git",
           "url": "https://github.com/satyakommula96/postnova.git",
-          "tag": "v0.4.0",
-          "commit": "34e4748e2242336cf3446c6efbb798dbea8d537b"
+          "tag": "v0.4.1",
+          "commit": "02d27398237fdf53a79fbf5df743db23ce11ad05"
         },
         "cargo-sources.json"
       ]
