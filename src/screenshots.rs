@@ -15,16 +15,20 @@ pub fn dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// One view to show and capture: the conversation whose subject contains
-/// `subject`, its HTML scaled to the pane's width when `fit`.
+/// One view to show and capture.
 #[derive(Debug, Clone, Copy)]
-pub struct Step {
-    pub subject: &'static str,
-    pub fit: bool,
+pub enum Step {
+    /// The conversation whose subject contains `subject`, its HTML scaled
+    /// to the pane's width when `fit`.
+    Open { subject: &'static str, fit: bool },
+    /// The calendar, as it opens.
+    Calendar,
+    /// The contacts, beside the mail.
+    Contacts,
 }
 
 const fn open(subject: &'static str, fit: bool) -> Step {
-    Step { subject, fit }
+    Step::Open { subject, fit }
 }
 
 /// The views, and the file each is saved to. (The composer is left out:
@@ -37,6 +41,8 @@ pub const TOUR: &[(Step, &str)] = &[
         open("Photos from the mountain trip", false),
         "4-attachments.png",
     ),
+    (Step::Calendar, "5-calendar.png"),
+    (Step::Contacts, "6-contacts.png"),
 ];
 
 /// Time for a view to load and render before it is captured.

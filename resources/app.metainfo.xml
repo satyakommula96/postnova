@@ -69,6 +69,14 @@
       <caption>Attachments with image previews</caption>
       <image type="source" width="1200" height="800">https://raw.githubusercontent.com/satyakommula96/postnova/main/resources/screenshots/4-attachments.png</image>
     </screenshot>
+    <screenshot>
+      <caption>A calendar for every account, with events across several days</caption>
+      <image type="source" width="1200" height="800">https://raw.githubusercontent.com/satyakommula96/postnova/main/resources/screenshots/5-calendar.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Contacts from your address books, beside your mail</caption>
+      <image type="source" width="1200" height="800">https://raw.githubusercontent.com/satyakommula96/postnova/main/resources/screenshots/6-contacts.png</image>
+    </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <branding>

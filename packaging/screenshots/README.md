@@ -1,14 +1,18 @@
 # Screenshots
 
 The store screenshots in `resources/screenshots/` come from a demo mailbox
-(fictional people and companies) on a local GreenMail server, never from
-real mail. To make them again:
+on a local GreenMail server and a demo calendar and address book on a local
+Stalwart (fictional people and companies), never from real mail. To make
+them again:
 
 ```sh
 docker run -d --rm --name cm-greenmail -p 3025:3025 -p 3143:3143 \
-  -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alex:demo@example.com' \
+  -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alex:demo@example.com -Dgreenmail.users.login=email' \
   greenmail/standalone:2.1.2
 python3 packaging/screenshots/seed_demo.py
+NAME=pn-demo-stalwart IMAP_PORT=3144 SMTP_PORT=3026 HTTP_PORT=18081 SIEVE_PORT=34191 \
+  USERS=alex PASSWORD=demo DOMAIN=example.com scripts/stalwart-test-server.sh
+python3 packaging/screenshots/seed_dav.py
 
 # A separate profile, with its own keyring entry (required: passwords are
 # keyed by account number, so the demo would replace your real account's).
@@ -20,4 +24,4 @@ POSTNOVA_SCREENSHOTS=$PWD/resources/screenshots cargo run
 ```
 
 The app opens each view in turn (`src/screenshots.rs`), saves the window
-as a PNG and quits.
+as a PNG and quits. It runs beside a Postnova that is already open.

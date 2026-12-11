@@ -99,22 +99,33 @@ impl App {
         let Some((what, _)) = TOUR.get(step) else {
             return cosmic::iced::exit();
         };
-        let found = self
-            .messages
-            .iter()
-            .find(|m| m.subject.contains(what.subject))
-            .map(|m| m.id);
-        let show = match found {
-            Some(id) => {
-                self.composer = None;
-                if what.fit {
-                    self.fit_width.insert(id);
-                }
-                cosmic::Application::update(self, Message::Open(id))
+        let show = match *what {
+            crate::screenshots::Step::Contacts => Task::batch([
+                cosmic::Application::update(self, Message::ShowSection(super::Section::Mail)),
+                cosmic::Application::update(self, Message::OpenContacts),
+            ]),
+            crate::screenshots::Step::Calendar => {
+                cosmic::Application::update(self, Message::ShowSection(super::Section::Calendar))
             }
-            None => {
-                tracing::warn!(subject = what.subject, "screenshot tour: message not found");
-                Task::none()
+            crate::screenshots::Step::Open { subject, fit } => {
+                let found = self
+                    .messages
+                    .iter()
+                    .find(|m| m.subject.contains(subject))
+                    .map(|m| m.id);
+                match found {
+                    Some(id) => {
+                        self.composer = None;
+                        if fit {
+                            self.fit_width.insert(id);
+                        }
+                        cosmic::Application::update(self, Message::Open(id))
+                    }
+                    None => {
+                        tracing::warn!(subject, "screenshot tour: message not found");
+                        Task::none()
+                    }
+                }
             }
         };
         let shot = cosmic::task::future(async move {
