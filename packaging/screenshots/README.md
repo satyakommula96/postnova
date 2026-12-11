@@ -28,9 +28,10 @@ as a PNG and quits. It runs beside a Postnova that is already open.
 
 ## The README's GIF
 
-`packaging/screenshots/record-tour.sh` starts the same demo, opens Postnova
-on it beside your own, and records the window while you click through it
-(GPU Screen Recorder, `com.dec05eba.gpu_screen_recorder`). Press Enter to
-start and to stop; it then makes `resources/demo.gif` from the recording
-(`TRIM_START`, `TRIM_END`, `WIDTH` and `FPS` adjust it) and removes the
-demo account and its password.
+`packaging/screenshots/record-tour.sh` starts the same demo and opens
+Postnova on it, beside your own. The app plays the tour itself (`SCENES` in
+`src/screenshots.rs`: a conversation, the chat view, a newsletter, an
+invitation, search, hiding the folders, the calendar and contacts) and
+saves its window about 8 times a second; the script makes
+`resources/demo.gif` from the frames and removes the demo account and its
+password. Nothing to click.

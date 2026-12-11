@@ -1,26 +1,32 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Records a short tour of Postnova on the demo profile (fictional mail,
-# calendar and contacts; never real mail) and makes the README's GIF.
+# Records a tour of Postnova on the demo profile (fictional mail, calendar
+# and contacts; never real mail) and makes the README's GIF. Nothing to
+# click: the app plays the tour itself (`SCENES` in src/screenshots.rs) and
+# saves its window about 8 times a second.
 #
 #     packaging/screenshots/record-tour.sh [output.gif]
 #
-# Needs Docker and the GPU Screen Recorder Flatpak
-# (com.dec05eba.gpu_screen_recorder), whose ffmpeg also makes the GIF.
-# The demo runs beside a Postnova that is already open.
-# Environment: TRIM_START and TRIM_END (seconds cut from the start and
-# end of the recording), WIDTH (of the GIF, 900) and FPS (12).
+# Needs Docker, and ffmpeg: the system's, or the one in the GPU Screen
+# Recorder Flatpak (com.dec05eba.gpu_screen_recorder). The demo runs
+# beside a Postnova that is already open; its window shows for about 40
+# seconds. Environment: WIDTH (of the GIF, 900) and FPS (12).
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 gif=$(realpath -m "${1:-$repo/resources/demo.gif}")
-videos=$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")
-mkdir -p "$videos"
-video=$videos/postnova-tour-$(date +%Y%m%d-%H%M%S).mp4
-recorder=(flatpak run --command=gpu-screen-recorder com.dec05eba.gpu_screen_recorder)
-ffmpeg=(flatpak run --command=ffmpeg com.dec05eba.gpu_screen_recorder)
-ffprobe=(flatpak run --command=ffprobe com.dec05eba.gpu_screen_recorder)
+if command -v ffmpeg >/dev/null; then
+  ffmpeg=(ffmpeg)
+  work=$(mktemp -d)
+else
+  # With the real data folder: the demo profile's below would hide apps
+  # installed for the user.
+  ffmpeg=(env XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+    flatpak run --command=ffmpeg com.dec05eba.gpu_screen_recorder)
+  # The Flatpak sees the home folder but not /tmp.
+  work=$(mktemp -d "$HOME/.postnova-tour-XXXXXX")
+fi
 
 running() { docker ps --format '{{.Names}}' | grep -qx "$1"; }
 # Docker takes connections before the server inside answers: wait for its
@@ -52,60 +58,48 @@ echo "== Building Postnova"
 (cd "$repo" && cargo build -q && cargo build -q -p mail-core --example demo_account)
 
 # A separate profile with its own keyring name, taken away at the end.
-profile=$(mktemp -d)
-export XDG_DATA_HOME=$profile/data XDG_CONFIG_HOME=$profile/config \
-  XDG_CACHE_HOME=$profile/cache XDG_STATE_HOME=$profile/state \
+export XDG_DATA_HOME=$work/profile/data XDG_CONFIG_HOME=$work/profile/config \
+  XDG_CACHE_HOME=$work/profile/cache XDG_STATE_HOME=$work/profile/state \
   POSTNOVA_KEYRING_SERVICE=io.github.satyakommula96.Postnova.Demo
-app=""
-recording=""
 cleanup() {
-  [[ -n $recording ]] && kill -INT "$recording" 2>/dev/null || true
-  [[ -n $app ]] && kill "$app" 2>/dev/null || true
   "$repo/target/debug/examples/demo_account" --remove >/dev/null 2>&1 || true
-  rm -rf "$profile"
+  rm -rf "$work"
 }
 trap cleanup EXIT
 "$repo/target/debug/examples/demo_account"
 
-"$repo/target/debug/cosmic-ext-postnova" >/dev/null 2>&1 &
-app=$!
-sleep 6
+echo "== Recording (the demo window plays the tour and closes)"
+POSTNOVA_RECORD=$work/frames timeout 300 "$repo/target/debug/cosmic-ext-postnova" >/dev/null 2>&1 || true
+frames=$(find "$work/frames" -name 'frame-*.png' 2>/dev/null | wc -l)
+if ((frames < 10)); then
+  echo "Only $frames frames were saved." >&2
+  exit 1
+fi
 
-cat <<'EOF'
-
-== Ready. The demo Postnova window is open (account alex@example.com).
-A tour of about 30 to 40 seconds, for example:
-  1. Inbox: open "Re: Q1 roadmap review" and scroll; Reply stays at the top.
-  2. Settings (gear) > Chat-style conversations on, back to Mail: the same
-     conversation as chat bubbles, with a reply box at the bottom. Turn it
-     off again afterwards if you like.
-  3. Open "Issue 42" (a rich newsletter), then the "Design review" invitation.
-  4. Search: from:jonas
-  5. ☰ hides and shows the folders.
-  6. Calendar: Month, Week, Day, then Today.
-  7. Contacts: type "lumen" in the search.
-  8. New message: start typing "pri" in To and pick Priya.
-
-EOF
-read -rp "Press Enter to start recording, then pick the demo Postnova window in the dialog. "
-"${recorder[@]}" -w portal -f 30 -o "$video" >/dev/null 2>&1 &
-recording=$!
-sleep 1
-read -rp "Recording. Press Enter to stop. "
-kill -INT "$recording"
-wait "$recording" || true
-recording=""
-echo "Video: $video"
-
-echo "== Making the GIF"
-length=$("${ffprobe[@]}" -v error -show_entries format=duration -of csv=p=0 "$video")
-start=${TRIM_START:-0}
-end=$(python3 -c "print(max(0.5, $length - ${TRIM_END:-0} - $start))")
-# Videos (where the recording is) is shared with the recorder's sandbox;
-# the GIF is made there too and then moved into place.
-tmp_gif=$videos/.postnova-tour-$$.gif
-"${ffmpeg[@]}" -v error -y -ss "$start" -t "$end" -i "$video" -vf \
+echo "== Making the GIF from $frames frames"
+# Each frame lasts until the next one was taken (the ms in its name).
+(
+  cd "$work/frames"
+  echo "ffconcat version 1.0"
+  previous=""
+  for frame in $(ls frame-*.png | sort); do
+    ms=${frame##*-}
+    ms=$((10#${ms%.png}))
+    if [[ -n $previous ]]; then
+      echo "file '$previous'"
+      echo "duration $(printf '%d.%03d' $(((ms - previous_ms) / 1000)) $(((ms - previous_ms) % 1000)))"
+    fi
+    previous=$frame
+    previous_ms=$ms
+  done
+  # The last frame held a moment, and named again: ffmpeg ignores the last
+  # duration otherwise.
+  echo "file '$previous'"
+  echo "duration 1.000"
+  echo "file '$previous'"
+) >"$work/frames/list.txt"
+"${ffmpeg[@]}" -v error -y -f concat -safe 0 -i "$work/frames/list.txt" -vf \
   "fps=${FPS:-12},scale=${WIDTH:-900}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" \
-  "$tmp_gif"
-mv "$tmp_gif" "$gif"
+  "$work/tour.gif"
+mv "$work/tour.gif" "$gif"
 echo "GIF: $gif ($(du -h "$gif" | cut -f1))"

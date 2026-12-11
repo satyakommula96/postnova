@@ -210,6 +210,21 @@ impl App {
                 return cosmic::iced::window::screenshot(id)
                     .map(move |shot| cosmic::Action::App(Message::TourSaved(step, shot)));
             }
+            Message::Scene(scene) => return self.on_scene(scene),
+            Message::Frame => {
+                let Some(id) = self.core.main_window_id() else {
+                    return cosmic::iced::exit();
+                };
+                return cosmic::iced::window::screenshot(id)
+                    .map(|shot| cosmic::Action::App(Message::FrameSaved(shot)));
+            }
+            Message::FrameSaved(shot) => {
+                crate::screenshots::save_frame(shot);
+                return cosmic::task::future(async {
+                    tokio::time::sleep(crate::screenshots::FRAME_EVERY).await;
+                    Message::Frame
+                });
+            }
             Message::TourSaved(step, shot) => {
                 if let Some((_, file)) = crate::screenshots::TOUR.get(step) {
                     match crate::screenshots::save(&shot, file) {

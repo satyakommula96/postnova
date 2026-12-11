@@ -94,6 +94,66 @@ impl App {
         Task::none()
     }
 
+    /// Recording: plays scene `scene` and, after its time, the next; after
+    /// the last, quits (frames are taken all the while, see `Message::Frame`).
+    pub(super) fn on_scene(&mut self, scene: usize) -> Task<Message> {
+        use crate::screenshots::{SCENES, Scene};
+        let Some(&(what, hold)) = SCENES.get(scene) else {
+            // A moment for the last frames to be written.
+            return cosmic::task::future(async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Message::Quit
+            });
+        };
+        let update = |app: &mut Self, message| cosmic::Application::update(app, message);
+        let show = match what {
+            Scene::Inbox => Task::none(),
+            Scene::Open(subject, fit) => {
+                match self
+                    .messages
+                    .iter()
+                    .find(|m| m.subject.contains(subject))
+                    .map(|m| m.id)
+                {
+                    Some(id) => {
+                        if fit {
+                            self.fit_width.insert(id);
+                        }
+                        update(self, Message::Open(id))
+                    }
+                    None => {
+                        tracing::warn!(subject, "recording: message not found");
+                        Task::none()
+                    }
+                }
+            }
+            Scene::Chat(on) => update(self, Message::SetChatView(on)),
+            Scene::Search(query) => update(self, Message::Search(query.to_owned())),
+            Scene::Folders => update(self, Message::ToggleSidebar),
+            Scene::Month | Scene::Week | Scene::Day => {
+                let view = match what {
+                    Scene::Week => super::calendar::CalView::Week,
+                    Scene::Day => super::calendar::CalView::Day,
+                    _ => super::calendar::CalView::Month,
+                };
+                Task::batch([
+                    update(self, Message::ShowSection(super::Section::Calendar)),
+                    update(self, Message::Calendar(super::calendar::CalMsg::View(view))),
+                ])
+            }
+            Scene::Contacts => Task::batch([
+                update(self, Message::ShowSection(super::Section::Mail)),
+                update(self, Message::OpenContacts),
+            ]),
+            Scene::FindContact(text) => update(self, Message::ContactsFilter(text.to_owned())),
+        };
+        let next = cosmic::task::future(async move {
+            tokio::time::sleep(Duration::from_millis(hold)).await;
+            Message::Scene(scene + 1)
+        });
+        Task::batch([show, next])
+    }
+
     pub(super) fn on_tour(&mut self, step: usize) -> Task<Message> {
         use crate::screenshots::{SETTLE, TOUR};
         let Some((what, _)) = TOUR.get(step) else {
