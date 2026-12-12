@@ -267,13 +267,6 @@ impl App {
                     self.collapsed.insert(id);
                 }
             }
-            Message::ToggleAccountMenu(id) => {
-                self.account_menu = if self.account_menu == Some(id) {
-                    None
-                } else {
-                    Some(id)
-                };
-            }
             Message::FolderFilter(text) => self.folder_filter = text,
             Message::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
@@ -665,7 +658,6 @@ impl App {
             Message::EditAccount(id) => {
                 if let Some(account) = self.accounts.iter().find(|a| a.id == id) {
                     self.form = Some(Form::for_account(account));
-                    self.account_menu = None;
                 }
             }
             Message::AccountUpdated(result) => return self.on_account_updated(result),
