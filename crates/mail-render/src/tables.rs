@@ -1037,13 +1037,14 @@ pub(crate) fn break_long_words_in_cells(doc: &mut BaseDocument) -> usize {
     changed
 }
 
-/// Elements with `word-break: break-word`, as browsers treat it: a word
+/// Elements with `word-break: break-word` keep their words whole: a word
 /// breaks only where it would not fit on its own line, and a column's
 /// narrowest is still its longest word (`overflow-wrap: break-word`).
-/// Blitz takes it as the specification words it, `overflow-wrap:
-/// anywhere`, so a column of commands or error messages may shrink to a
-/// few letters while its neighbours keep their whole words. Set where the
-/// value starts (it is inherited). Returns how many changed.
+/// The specification, Blitz and Chrome take it as `overflow-wrap:
+/// anywhere`, so in a table short of room a column of commands or error
+/// messages may shrink below its longest word while its neighbours keep
+/// theirs. Readability over fidelity: commands and paths stay legible.
+/// Set where the value starts (it is inherited). Returns how many changed.
 pub(crate) fn break_words_as_browsers(doc: &mut BaseDocument) -> usize {
     use blitz_traits::node_id::NodeId;
     use style::computed_values::overflow_wrap::T as OverflowWrap;

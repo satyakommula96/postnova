@@ -177,67 +177,6 @@ pub(crate) fn rtl_list_markers_inside(doc: &mut BaseDocument) -> usize {
     targets.len()
 }
 
-/// Blitz paints no border on a rounded box whose sides differ, such as
-/// `border-left: 4px solid; border-radius: 6px` (an accent bar on a
-/// heading). Those boxes lose their rounding instead, which keeps the bar.
-/// Returns how many changed.
-pub(crate) fn square_one_sided_borders(doc: &mut BaseDocument) -> usize {
-    use style::values::specified::BorderStyle;
-    let targets: Vec<(blitz_traits::node_id::NodeId, String)> = doc
-        .tree()
-        .iter()
-        .filter_map(|(id, node)| {
-            let el = node.element_data()?;
-            let styles = node.primary_styles()?;
-            let b = styles.get_border();
-            let width = |w: style::values::computed::Au, s: BorderStyle| {
-                if matches!(s, BorderStyle::None | BorderStyle::Hidden) {
-                    0.0
-                } else {
-                    w.to_f32_px()
-                }
-            };
-            let w = [
-                width(b.border_top_width.0, b.border_top_style),
-                width(b.border_right_width.0, b.border_right_style),
-                width(b.border_bottom_width.0, b.border_bottom_style),
-                width(b.border_left_width.0, b.border_left_style),
-            ];
-            let one_sided =
-                w.iter().any(|&x| x > 0.0) && w.iter().any(|&x| (x - w[0]).abs() > 0.01);
-            let zero = <style::values::computed::BorderCornerRadius as style::Zero>::zero();
-            let rounded = [
-                &b.border_top_left_radius,
-                &b.border_top_right_radius,
-                &b.border_bottom_right_radius,
-                &b.border_bottom_left_radius,
-            ]
-            .iter()
-            .any(|r| **r != zero);
-            (one_sided && rounded).then(|| {
-                let style = el
-                    .attr(blitz_dom::local_name!("style"))
-                    .unwrap_or("")
-                    .trim()
-                    .trim_end_matches(';')
-                    .to_owned();
-                (id, format!("{style};border-radius:0 !important"))
-            })
-        })
-        .collect();
-    let mut mutator = doc.mutate();
-    for (id, css) in &targets {
-        let name = blitz_dom::QualName::new(
-            None,
-            blitz_dom::Namespace::from(""),
-            blitz_dom::local_name!("style"),
-        );
-        mutator.set_attribute(*id, name, css);
-    }
-    drop(mutator);
-    targets.len()
-}
-
 /// Blitz sizes an `inline-flex` or `inline-grid` box to its content on one
 /// line, however wide that is; a browser stops it at the width its
 /// container has, and the text inside wraps. Jira notifications set their
