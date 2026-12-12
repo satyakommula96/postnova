@@ -161,7 +161,7 @@ pub(crate) fn start(
     open_details(&mut doc);
     // Long paths and IDs in cells may break anywhere, so they fit.
     break_long_words_in_cells(&mut doc);
-    doc.resolve(0.0);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
 
     // Remote style sheets hold back layout until they arrive, so with
     // remote content the fixes wait for [`finish`], made on the layout
@@ -184,18 +184,18 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
     // `word-break: break-word` keeps words whole where they fit, as in
     // browsers, so columns are not squeezed to a few letters.
     if break_words_as_browsers(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Cells a mobile layout turns into blocks stack, instead of vanishing.
     if stack_block_cells(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
         forget_former_tables(doc);
     }
 
     // Cells spanning columns take the width their columns' cells set.
     if spanning_cells_follow_columns(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // A cell's height is the least it may have, not a limit. A
@@ -204,18 +204,18 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         if cell_heights_as_least(doc) == 0 {
             break;
         }
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Inline flex boxes stop at their container's width, as in a browser.
     if fit_inline_boxes(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Text that may not wrap but runs past the pane or its table's box
     // wraps.
     if wrap_text_running_past_its_box(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Fixed-width tables grow to hold wider tables and images, as in a
@@ -225,23 +225,23 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         if grow_fixed_tables_to_content(doc) == 0 {
             break;
         }
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Fixed-width tables nested in a card too narrow for them fit it.
     if fit_nested_fixed_tables(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Columns of tables too narrow for their content share the width as
     // in a browser.
     if share_column_widths(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Bullets of right-to-left lists go on the right.
     if rtl_list_markers_inside(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Tables wider than their box only because of the column widths they
@@ -251,7 +251,7 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         if relax_overflowing_columns(doc) == 0 {
             break;
         }
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
     // Tables whose content needs more room than that let their cells'
     // padding give way too.
@@ -259,49 +259,49 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         if squeeze_cell_padding(doc) == 0 {
             break;
         }
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Identifiers and paths in tables that still do not fit wrap at their
     // `_`, `.` and `/`, and camelCase names between their parts.
     if break_identifiers_in_overflowing_tables(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
         // That may leave little enough over for the padding to give.
         for _ in 0..3 {
             if squeeze_cell_padding(doc) == 0 {
                 break;
             }
-            doc.resolve(0.0);
+            doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
         }
     }
 
     // Scroll areas inside the email cannot scroll in a painted page, so they
     // are expanded to show all of their content.
     if expand && expand_scroll_areas(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Columns too narrow for their unbreakable content get widened.
     if widen_squeezed_columns(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Words a little too wide for their cell stay whole, running into its
     // padding as in a browser.
     if keep_words_whole_in_cells(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Text cut short by its box ends in "…", once the boxes have their
     // final widths.
     if ellipsize_overflowing_text(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
     // Lines between rows that Blitz's collapsed borders would lose, and
     // one-sided borders (accent bars) on rounded boxes.
     if separate_collapsed_borders(doc) + square_one_sided_borders(doc) > 0 {
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 }
 
@@ -319,7 +319,7 @@ pub(crate) fn finish(started: Started) -> (BaseDocument, Painting, Page) {
     let physical_width = (width as f32 * scale).round() as u32;
     if options.allow_remote {
         doc.handle_messages();
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
         fix_up(&mut doc, expand);
     }
 
@@ -354,12 +354,12 @@ pub(crate) fn finish(started: Started) -> (BaseDocument, Painting, Page) {
     // if it does, the canvas follows once more.
     let mut canvas = Canvas::new(css_width, content_height(&doc), scale);
     doc.set_viewport(canvas.viewport());
-    doc.resolve(0.0);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     let measured = Canvas::new(css_width, content_height(&doc), scale);
     if measured.height.abs_diff(canvas.height) > 1 {
         canvas = measured;
         doc.set_viewport(canvas.viewport());
-        doc.resolve(0.0);
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
     if canvas.scale < scale {
         tracing::debug!(
