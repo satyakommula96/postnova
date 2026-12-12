@@ -647,7 +647,6 @@ impl App {
             active: self.active,
             collapsed: &self.collapsed,
             filter: &self.folder_filter,
-            account_menu: self.account_menu,
             folder_menu: self.folder_menu,
             width: self.settings.sidebar_width,
             queued: self.queued.len(),

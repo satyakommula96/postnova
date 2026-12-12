@@ -468,7 +468,6 @@ pub enum Message {
     /// the request's number.
     ListLoaded(u64, Vec<MessageSummary>),
     ToggleAccount(AccountId),
-    ToggleAccountMenu(AccountId),
     FolderFilter(String),
     ToggleSidebar,
     /// Open the previous (-1) or next (+1) conversation in the list.
@@ -625,7 +624,6 @@ pub struct App {
     starred: u32,
     collapsed: HashSet<AccountId>,
     folder_filter: String,
-    account_menu: Option<AccountId>,
     /// The folder whose menu (colours, Delete) is open in the sidebar.
     folder_menu: Option<FolderId>,
     /// Selection mode in the message list (checkboxes; clicks pick).

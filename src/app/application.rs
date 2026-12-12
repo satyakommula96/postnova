@@ -52,7 +52,6 @@ impl cosmic::Application for App {
             starred: 0,
             collapsed: HashSet::new(),
             folder_filter: String::new(),
-            account_menu: None,
             folder_menu: None,
             selecting: false,
             show_sidebar: true,

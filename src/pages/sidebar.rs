@@ -34,7 +34,6 @@ pub struct SidebarData<'a> {
     pub active: Mailbox,
     pub collapsed: &'a HashSet<AccountId>,
     pub filter: &'a str,
-    pub account_menu: Option<AccountId>,
     /// The folder whose menu (colours, Delete) is open.
     pub folder_menu: Option<FolderId>,
     /// Current sidebar width, to shorten long names to fit.
@@ -114,30 +113,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
     list = list.push(section_title(fl!("accounts")));
     for account in d.accounts {
         let collapsed = d.collapsed.contains(&account.id) && filter.is_empty();
-        list = list.push(account_row(
-            account,
-            collapsed,
-            d.account_menu == Some(account.id),
-            d.width,
-        ));
-        if d.account_menu == Some(account.id) {
-            list = list
-                .push(menu_row(
-                    "view-refresh-symbolic",
-                    fl!("refresh"),
-                    Message::SyncAccount(account.id),
-                ))
-                .push(menu_row(
-                    "pencil-symbolic",
-                    fl!("edit-account"),
-                    Message::EditAccount(account.id),
-                ))
-                .push(menu_row(
-                    "user-trash-symbolic",
-                    fl!("remove-account"),
-                    Message::AskRemoveAccount(account.id),
-                ));
-        }
+        list = list.push(account_row(account, collapsed, d.width));
         if collapsed {
             continue;
         }
@@ -257,15 +233,10 @@ fn section_title<'a>(title: String) -> Element<'a, Message> {
         .into()
 }
 
-fn account_row<'a>(
-    account: &'a Account,
-    collapsed: bool,
-    menu_open: bool,
-    width: f32,
-) -> Element<'a, Message> {
-    // Room left for the text beside the chevron, avatar and menu button,
-    // in characters of caption text (about 6.5 px each).
-    let fits = ((width - 120.0) / 6.5).max(10.0) as usize;
+fn account_row<'a>(account: &'a Account, collapsed: bool, width: f32) -> Element<'a, Message> {
+    // Room left for the text beside the chevron and avatar, in characters
+    // of caption text (about 6.5 px each).
+    let fits = ((width - 84.0) / 6.5).max(10.0) as usize;
     let spacing = cosmic::theme::spacing();
     let [r, g, b] = account.color;
     let initials: String = account
@@ -301,7 +272,7 @@ fn account_row<'a>(
         )
         .push(
             // One line, shortened to fit; if the estimate is off it breaks
-            // anywhere rather than running under the menu button.
+            // anywhere rather than running past the sidebar's edge.
             widget::text::caption(ellipsize(&account.config.email, fits))
                 .wrapping(cosmic::iced::widget::text::Wrapping::WordOrGlyph),
         )
@@ -313,17 +284,12 @@ fn account_row<'a>(
         "pan-down-symbolic"
     })
     .size(16);
-    let content = widget::row::with_capacity(4)
+    let content = widget::row::with_capacity(3)
         .spacing(spacing.space_xs)
         .align_y(Alignment::Center)
         .push(chevron)
         .push(avatar)
-        .push(names)
-        .push(
-            widget::button::icon(icon::from_name("view-more-horizontal-symbolic"))
-                .selected(menu_open)
-                .on_press(Message::ToggleAccountMenu(account.id)),
-        );
+        .push(names);
     widget::button::custom(content)
         .class(row_class(false))
         .padding([spacing.space_xxs, spacing.space_xxs])
