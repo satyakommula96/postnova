@@ -1118,8 +1118,8 @@ impl Composer {
             .into(),
             text_tool("</>", fl!("code"), Format::Code).into(),
             sep(),
-            // Icons of our own: COSMIC's theme has no list icons, and a
-            // "•" text button is too small to see.
+            // Bundled icons (see resources/icons/toolbar): COSMIC's theme
+            // has no list icons, and a "•" text button is too small to see.
             bundled_tool(
                 include_bytes!("../../resources/icons/toolbar/list-bullet-symbolic.svg"),
                 fl!("bullet-list"),
