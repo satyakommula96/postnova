@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="resources/icons/hicolor/scalable/apps/io.github.satyakommula96.Postnova.svg" width="128" height="128" alt="Postnova icon: an envelope in orbit" />
+  <img src="resources/icons/hicolor/scalable/apps/io.github.satyakommula96.Postnova.svg" width="128" height="128" alt="Postnova icon: a ribbon P with an envelope fold" />
   <h1>Postnova</h1>
   <p><strong>Private, fast email for the COSMIC™ desktop.</strong></p>
   <p>
