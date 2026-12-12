@@ -298,9 +298,8 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
-    // Lines between rows that Blitz's collapsed borders would lose, and
-    // one-sided borders (accent bars) on rounded boxes.
-    if separate_collapsed_borders(doc) + square_one_sided_borders(doc) > 0 {
+    // Lines between rows that Blitz's collapsed borders would lose.
+    if separate_collapsed_borders(doc) > 0 {
         doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 }
