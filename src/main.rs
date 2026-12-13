@@ -16,6 +16,7 @@ mod screenshots;
 mod settings;
 mod shortcuts;
 mod sound;
+mod upcoming;
 
 fn main() -> cosmic::iced::Result {
     if std::env::args().any(|a| a == "--test-notification") {

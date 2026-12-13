@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! COSMIC panel applet: Postnova's icon with the inboxes' unread count.
-//! Clicking it shows the newest unread messages (click one to read it) and
-//! New message, Check for new mail, Open Postnova and Quit Postnova
-//! (which stops its background checks too).
+//! Clicking it shows the newest unread messages (click one to read it),
+//! the coming events of today and tomorrow (click one to see its day in the
+//! calendar), and New message, Check for new mail, Open Postnova and Quit
+//! Postnova (which stops its background checks too).
 //!
-//! The mail comes from Postnova's database (read-only), read at start,
-//! every half minute and when the popup opens; the count also follows the
-//! app at once through the launcher badge signal it sends
-//! (`com.canonical.Unity.LauncherEntry`). Actions start `cosmic-ext-postnova` with
-//! an option, which a running app receives (it is a single-instance app).
+//! The mail comes from Postnova's database (read-only), the events from
+//! the `upcoming.json` the app saves beside it each time it reads them;
+//! both are read at start, every half minute and when the popup opens. The
+//! count also follows the app at once through the launcher badge signal it
+//! sends (`com.canonical.Unity.LauncherEntry`). Actions start
+//! `cosmic-ext-postnova` with an option, which a running app receives (it
+//! is a single-instance app).
 
 use std::time::Duration;
 
@@ -26,6 +29,8 @@ const MAIL_ID: &str = "io.github.satyakommula96.Postnova";
 const REFRESH: Duration = Duration::from_secs(30);
 /// Unread messages listed in the popup.
 const RECENT: usize = 5;
+/// Coming events listed in the popup.
+const EVENTS: usize = 4;
 /// Postnova's own symbolic icon (an envelope): the icon theme's mail
 /// status icons are plain circles in COSMIC's theme.
 const ICON: &[u8] = include_bytes!(
@@ -58,9 +63,21 @@ struct Mail {
     recent: Vec<Unread>,
 }
 
+/// A coming event, as the app saved it.
+#[derive(Debug, Clone, PartialEq)]
+struct Coming {
+    title: String,
+    start: chrono::DateTime<chrono::Local>,
+    end: chrono::DateTime<chrono::Local>,
+    all_day: bool,
+    /// The day it starts on (YYYY-MM-DD), to open the calendar there.
+    day: String,
+}
+
 struct Applet {
     core: Core,
     mail: Mail,
+    events: Vec<Coming>,
     popup: Option<Id>,
     /// Whether Postnova is running (it owns its name on the session bus).
     /// When it is not, no mail is checked and the count may be old.
@@ -101,6 +118,7 @@ impl cosmic::Application for Applet {
             Self {
                 core,
                 mail,
+                events: read_events(),
                 popup: None,
                 // Until the bus says otherwise.
                 running: true,
@@ -119,6 +137,7 @@ impl cosmic::Application for Applet {
                 if let Some(mail) = read_mail() {
                     self.mail = mail;
                 }
+                self.events = read_events();
             }
             Message::Count(n) => {
                 tracing::debug!(n, "Postnova announced its unread count");
@@ -174,10 +193,11 @@ impl cosmic::Application for Applet {
                 None => Message::Surface(app_popup::<Applet>(
                     |_| Default::default(),
                     move |state: &mut Applet| {
-                        // Fresh mail when the popup opens.
+                        // Fresh mail and events when the popup opens.
                         if let Some(mail) = read_mail() {
                             state.mail = mail;
                         }
+                        state.events = read_events();
                         let id = Id::unique();
                         state.popup = Some(id);
                         let mut settings = state.core.applet.get_popup_settings(
@@ -259,7 +279,7 @@ impl Applet {
             1 => "1 unread message".to_owned(),
             n => format!("{n} unread messages"),
         };
-        let mut column = widget::column::with_capacity(RECENT + 6)
+        let mut column = widget::column::with_capacity(RECENT + EVENTS + 8)
             .spacing(spacing.space_xxxs)
             .padding([spacing.space_xs, 0])
             .width(Length::Fixed(340.0))
@@ -306,6 +326,42 @@ impl Applet {
             column = column.push(
                 widget::container(widget::text::caption(format!("and {more} more")))
                     .padding([0, spacing.space_s]),
+            );
+        }
+        let now = chrono::Local::now();
+        let coming: Vec<&Coming> = self
+            .events
+            .iter()
+            .filter(|e| e.end > now)
+            .take(EVENTS)
+            .collect();
+        if !coming.is_empty() {
+            column = column.push(widget::divider::horizontal::light()).push(
+                widget::container(widget::text::heading("Coming up"))
+                    .padding([spacing.space_xxs, spacing.space_s]),
+            );
+        }
+        for event in coming {
+            column = column.push(
+                widget::button::custom(
+                    widget::row::with_capacity(2)
+                        .spacing(spacing.space_s)
+                        .align_y(Alignment::Center)
+                        .push(
+                            widget::text::caption(event_time(event, now))
+                                .width(Length::Fixed(96.0))
+                                .wrapping(cosmic::iced::widget::text::Wrapping::None),
+                        )
+                        .push(
+                            widget::text::body(event.title.clone())
+                                .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                                .width(Length::Fill),
+                        ),
+                )
+                .class(cosmic::theme::Button::MenuItem)
+                .padding([spacing.space_xxs, spacing.space_s])
+                .width(Length::Fill)
+                .on_press(launch(&["--calendar", &event.day])),
             );
         }
         column
@@ -355,16 +411,73 @@ fn when(date: chrono::DateTime<chrono::Local>) -> String {
     }
 }
 
+/// When an event is, shortly: "Now", "14:05", "Tomorrow 09:30", "All day"
+/// or "Tomorrow".
+fn event_time(event: &Coming, now: chrono::DateTime<chrono::Local>) -> String {
+    let today = now.date_naive();
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let day = event.start.date_naive();
+    if event.all_day {
+        return match day {
+            d if d <= today => "All day".to_owned(),
+            d if d == tomorrow => "Tomorrow".to_owned(),
+            d => d.format("%a %-d").to_string(),
+        };
+    }
+    if event.start <= now {
+        return "Now".to_owned();
+    }
+    let time = event.start.format("%H:%M");
+    match day {
+        d if d == today => time.to_string(),
+        d if d == tomorrow => format!("Tomorrow {time}"),
+        d => format!("{} {time}", d.format("%a")),
+    }
+}
+
+/// Postnova's data folder. Before the app first starts as Postnova, its
+/// cache is still in the old folder ("COSMIC Mail").
+fn data_folder() -> Option<std::path::PathBuf> {
+    let data = dirs::data_dir()?;
+    [data.join("postnova"), data.join("cosmic-mail")]
+        .into_iter()
+        .find(|dir| dir.join("mail.sqlite3").exists())
+}
+
+/// The coming events the app saved, soonest first: none when it has not
+/// saved any (no calendar, or an older version).
+fn read_events() -> Vec<Coming> {
+    let Some(text) = data_folder().and_then(|d| std::fs::read(d.join("upcoming.json")).ok()) else {
+        return Vec::new();
+    };
+    events_in(&text)
+}
+
+fn events_in(json: &[u8]) -> Vec<Coming> {
+    let value: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
+    let local = |v: &serde_json::Value| {
+        chrono::DateTime::from_timestamp(v.as_i64()?, 0).map(|t| t.with_timezone(&chrono::Local))
+    };
+    value["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            Some(Coming {
+                title: e["title"].as_str()?.to_owned(),
+                start: local(&e["start"])?,
+                end: local(&e["end"])?,
+                all_day: e["all_day"].as_bool().unwrap_or(false),
+                day: e["day"].as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
 /// Unread inbox mail from Postnova's database. `None` when it cannot be
 /// read (not set up yet).
 fn read_mail() -> Option<Mail> {
-    let data = dirs::data_dir()?;
-    // Before the app first starts as Postnova, its cache is still in the old
-    // folder ("COSMIC Mail").
-    let path = [data.join("postnova"), data.join("cosmic-mail")]
-        .into_iter()
-        .map(|dir| dir.join("mail.sqlite3"))
-        .find(|p| p.exists())?;
+    let path = data_folder()?.join("mail.sqlite3");
     let conn = rusqlite::Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -509,6 +622,42 @@ mod tests {
     fn counts_are_short() {
         assert_eq!(count_label(7), "7");
         assert_eq!(count_label(120), "99+");
+    }
+
+    #[test]
+    fn reads_saved_events() {
+        let json = br#"{"saved":1,"events":[
+            {"title":"Standup","start":1765530000,"end":1765530900,"all_day":false,"day":"2025-12-12"},
+            {"title":"Broken"}]}"#;
+        let events = events_in(json);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].title, "Standup");
+        assert_eq!(events[0].day, "2025-12-12");
+        assert!(events_in(b"not json").is_empty());
+    }
+
+    #[test]
+    fn event_times_are_short() {
+        use chrono::TimeZone;
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 14, 10, 0, 0)
+            .unwrap();
+        let at = |d: u32, h: u32, m: u32, all_day: bool| Coming {
+            title: String::new(),
+            start: chrono::Local
+                .with_ymd_and_hms(2026, 12, d, h, m, 0)
+                .unwrap(),
+            end: chrono::Local
+                .with_ymd_and_hms(2026, 12, d, h + 1, m, 0)
+                .unwrap(),
+            all_day,
+            day: String::new(),
+        };
+        assert_eq!(event_time(&at(14, 9, 30, false), now), "Now");
+        assert_eq!(event_time(&at(14, 14, 5, false), now), "14:05");
+        assert_eq!(event_time(&at(15, 9, 30, false), now), "Tomorrow 09:30");
+        assert_eq!(event_time(&at(14, 0, 0, true), now), "All day");
+        assert_eq!(event_time(&at(15, 0, 0, true), now), "Tomorrow");
     }
 
     #[test]

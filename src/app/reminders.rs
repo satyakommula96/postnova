@@ -4,7 +4,8 @@
 //! its own reminders give (or ten minutes before, when it has none), with
 //! Join for video meetings and Snooze. The next two days' events are read
 //! every few minutes and checked every half minute, also while the app
-//! runs without a window.
+//! runs without a window. Each read is also saved for the panel applet,
+//! which lists the coming events (see `crate::upcoming`).
 
 use std::collections::HashSet;
 use std::time::{Duration as StdDuration, Instant};
@@ -63,6 +64,10 @@ impl App {
                 match result {
                     Ok(items) => {
                         self.reminders.fetched = Some(Instant::now());
+                        let hidden = &self.settings.hidden_calendars;
+                        crate::upcoming::save(items.iter().filter(|item| {
+                            !hidden.contains(&item.calendar) && !self.declined(item)
+                        }));
                         self.reminders.upcoming = items;
                         Task::batch(self.due_reminders(Utc::now()))
                     }
@@ -81,23 +86,31 @@ impl App {
             }
             RemindMsg::Show(item) => {
                 let day = item.span().0.with_timezone(&chrono::Local).date_naive();
-                let focus = match self.core.main_window_id() {
-                    Some(id) => cosmic::iced::window::gain_focus(id),
-                    None => self.show_window(),
-                };
                 Task::batch([
-                    focus,
-                    self.show_section(Section::Calendar),
-                    self.on_calendar(super::CalMsg::Pick(day)),
+                    self.open_calendar_day(day),
                     self.on_calendar(super::CalMsg::Open(item)),
                 ])
             }
         }
     }
 
-    /// Reads the coming events again, when due (or `now`).
+    /// Shows the window on the calendar, at `day`.
+    pub(super) fn open_calendar_day(&mut self, day: chrono::NaiveDate) -> Task<Message> {
+        let focus = match self.core.main_window_id() {
+            Some(id) => cosmic::iced::window::gain_focus(id),
+            None => self.show_window(),
+        };
+        Task::batch([
+            focus,
+            self.show_section(Section::Calendar),
+            self.on_calendar(super::CalMsg::Pick(day)),
+        ])
+    }
+
+    /// Reads the coming events again, when due (or `now`). Also with
+    /// reminders turned off: the panel applet lists them.
     pub(super) fn fetch_upcoming(&mut self, now: bool) -> Task<Message> {
-        if !self.settings.meeting_reminders || self.reminders.fetching {
+        if self.reminders.fetching {
             return Task::none();
         }
         let stale = self

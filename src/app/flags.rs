@@ -20,13 +20,18 @@ pub struct Flags {
     pub refresh: bool,
     /// `--quit`: stop a running instance (from the panel applet).
     pub quit: bool,
+    /// `--calendar <YYYY-MM-DD>`: show the calendar on this day (from the
+    /// panel applet's events).
+    pub calendar: Option<chrono::NaiveDate>,
     /// `open` as typed, handed to a running instance.
     open_arg: Option<String>,
+    /// `calendar` as typed, handed to a running instance.
+    calendar_arg: Option<String>,
 }
 
 impl Flags {
     /// Reads the command line: `--background`, `--compose`, `--open <id>`,
-    /// `--refresh`, or a `mailto:` link.
+    /// `--calendar <day>`, `--refresh`, `--quit`, or a `mailto:` link.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         let mut flags = Self::default();
         let mut args = args.into_iter().peekable();
@@ -39,6 +44,10 @@ impl Flags {
                 "--open" => {
                     flags.open_arg = args.next();
                     flags.open = flags.open_arg.as_deref().and_then(|id| id.parse().ok());
+                }
+                "--calendar" => {
+                    flags.calendar_arg = args.next();
+                    flags.calendar = flags.calendar_arg.as_deref().and_then(parse_day);
                 }
                 a if a
                     .get(..7)
@@ -58,7 +67,12 @@ impl Flags {
             && self.mailto.is_none()
             && !self.compose
             && self.open.is_none()
+            && self.calendar.is_none()
     }
+}
+
+fn parse_day(text: &str) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
 }
 
 /// Action sent to an already running instance by a hidden start: it has
@@ -69,6 +83,9 @@ pub(super) const HIDDEN_ACTION: &str = "background";
 pub(super) const COMPOSE_ACTION: &str = "compose";
 /// Action to show a message; its id is the argument.
 pub(super) const OPEN_ACTION: &str = "open";
+/// Action to show the calendar on a day; the day (YYYY-MM-DD) is the
+/// argument.
+pub(super) const CALENDAR_ACTION: &str = "calendar";
 /// Action to check for new mail.
 pub(super) const REFRESH_ACTION: &str = "refresh";
 /// Action to quit, background checks included.
@@ -85,6 +102,8 @@ impl cosmic::app::CosmicFlags for Flags {
             Some(&COMPOSE_ACTION)
         } else if self.open.is_some() {
             Some(&OPEN_ACTION)
+        } else if self.calendar.is_some() {
+            Some(&CALENDAR_ACTION)
         } else if self.refresh {
             Some(&REFRESH_ACTION)
         } else {
@@ -93,9 +112,12 @@ impl cosmic::app::CosmicFlags for Flags {
     }
 
     fn args(&self) -> Vec<&str> {
-        match (&self.mailto, &self.open_arg) {
-            (Some(url), _) => vec![url.as_str()],
-            (None, Some(id)) if !self.compose => vec![id.as_str()],
+        match (&self.mailto, &self.open_arg, &self.calendar_arg) {
+            (Some(url), ..) => vec![url.as_str()],
+            (None, Some(id), _) if !self.compose => vec![id.as_str()],
+            (None, None, Some(day)) if !self.compose && self.calendar.is_some() => {
+                vec![day.as_str()]
+            }
             _ => Vec::new(),
         }
     }
@@ -125,5 +147,11 @@ mod tests {
         assert!(quit.without_window());
         assert_eq!(quit.action(), Some(&"quit"));
         assert_eq!(parse(&[]).action(), None);
+        let day = parse(&["--calendar", "2026-12-14"]);
+        assert_eq!(day.calendar, chrono::NaiveDate::from_ymd_opt(2026, 12, 14));
+        assert_eq!(day.action(), Some(&"calendar"));
+        assert_eq!(day.args(), ["2026-12-14"]);
+        assert!(!day.without_window());
+        assert_eq!(parse(&["--calendar", "soon"]).action(), None);
     }
 }

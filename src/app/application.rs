@@ -199,6 +199,7 @@ impl cosmic::Application for App {
             (Some(url), _) => app.compose_mailto(url),
             (None, Some(id)) => app.open_from_outside(id),
             _ if flags.compose => app.compose_new(),
+            _ if flags.calendar.is_some() => app.open_calendar_day(flags.calendar.unwrap()),
             _ => Task::none(),
         };
         // `--quit` with nothing running: nothing to stop.
@@ -486,6 +487,12 @@ impl cosmic::Application for App {
             Details::ActivateAction { action, args } if action == OPEN_ACTION => {
                 match args.first().and_then(|id| id.parse().ok()) {
                     Some(id) => self.open_from_outside(id),
+                    None => self.show_window(),
+                }
+            }
+            Details::ActivateAction { action, args } if action == CALENDAR_ACTION => {
+                match args.first().and_then(|day| day.parse().ok()) {
+                    Some(day) => self.open_calendar_day(day),
                     None => self.show_window(),
                 }
             }
