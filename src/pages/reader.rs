@@ -43,7 +43,8 @@ pub struct Html<'a> {
     /// The subject being selected, and its read-only editor.
     pub subject_select: Option<&'a (String, cosmic::iced::widget::text_editor::Content)>,
     /// Thumbnails of image attachments, by (message, attachment index).
-    pub previews: &'a HashMap<(MessageId, usize), crate::previews::Preview>,
+    /// `None` when attachments show only icons.
+    pub previews: Option<&'a HashMap<(MessageId, usize), crate::previews::Preview>>,
     /// Contact photos and sender logos.
     pub pictures: super::message_list::Pictures<'a>,
     /// The "Move to" folder list is open.
@@ -883,7 +884,7 @@ fn body_view<'a>(
                     .attachments
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| attachment_card(id, i, a, html.previews.get(&(id, i))))
+                    .map(|(i, a)| attachment_card(id, i, a, html.previews.map(|p| p.get(&(id, i)))))
                     .collect();
                 col = col.push(
                     widget::flex_row(cards)
@@ -1121,9 +1122,13 @@ fn attachment_card<'a>(
     id: MessageId,
     index: usize,
     a: &'a mail_core::models::Attachment,
-    preview: Option<&'a crate::previews::Preview>,
+    // `None` when previews are off; `Some(None)` before one is made.
+    preview: Option<Option<&'a crate::previews::Preview>>,
 ) -> Element<'a, Message> {
     use crate::previews::{self, Preview};
+    let previews_on = preview.is_some();
+    let preview = preview.flatten();
+    let kind = previews::icon_name(&a.mime_type, &a.name);
     let spacing = cosmic::theme::spacing();
     let mut column = widget::column::with_capacity(3)
         .spacing(spacing.space_xxs)
@@ -1139,28 +1144,23 @@ fn attachment_card<'a>(
                 .clip(true),
             );
         }
-        Some(Preview::Text(text)) => {
+        // Other files, and pictures not (yet) shown: the icon of their
+        // kind, in a tile as tall as a picture so cards line up.
+        None => {
             column = column.push(
-                widget::container(
-                    widget::text::caption(text.as_str())
-                        .font(cosmic::font::mono())
-                        .wrapping(cosmic::iced::widget::text::Wrapping::None),
-                )
-                .padding(spacing.space_xxs)
-                .height(Length::Fixed(120.0))
-                .width(Length::Fill)
-                .clip(true)
-                .class(cosmic::theme::Container::Secondary),
+                widget::container(icon::from_name(kind).size(48))
+                    .center(Length::Fill)
+                    .height(Length::Fixed(120.0))
+                    .class(cosmic::theme::Container::Secondary),
             );
         }
-        None => {}
     }
     column = column
         .push(
             widget::row::with_capacity(2)
                 .spacing(spacing.space_xxs)
                 .align_y(Alignment::Center)
-                .push(icon::from_name("mail-attachment-symbolic").size(16))
+                .push(icon::from_name(kind).size(16))
                 .push(
                     // One line, shortened in the middle so the end and
                     // the extension show; the whole name on hover.
@@ -1189,7 +1189,8 @@ fn attachment_card<'a>(
                         .on_press(Message::SaveAttachment(id, index)),
                 )
                 .push_maybe(
-                    (preview.is_none()
+                    (previews_on
+                        && preview.is_none()
                         && previews::is_pdf(&a.mime_type, &a.name)
                         && a.size <= previews::MAX_PDF_BYTES
                         && previews::pdf_available())

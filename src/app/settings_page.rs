@@ -258,6 +258,14 @@ impl App {
                             .description(fl!("sender-logos-hint"))
                             .toggler(self.settings.sender_logos, Message::SetSenderLogos),
                     )
+                    .add(
+                        widget::settings::item::builder(fl!("attachment-previews"))
+                            .description(fl!("attachment-previews-hint"))
+                            .toggler(
+                                self.settings.attachment_previews,
+                                Message::SetAttachmentPreviews,
+                            ),
+                    )
                     .add(widget::settings::flex_item(
                         fl!("trusted-senders", count = trusted),
                         widget::button::standard(fl!("forget-all"))

@@ -615,7 +615,7 @@ impl App {
                         fit_width: &self.fit_width,
                         show_quoted: &self.show_quoted,
                         in_thread: self.conversation.len() > 1,
-                        previews: &self.previews,
+                        previews: self.settings.attachment_previews.then_some(&self.previews),
                         select_text: &self.select_text,
                         subject_select: self.subject_select.as_ref(),
                         move_targets: &self.move_targets,
