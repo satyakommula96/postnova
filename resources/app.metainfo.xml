@@ -84,6 +84,29 @@
     <color type="primary" scheme_preference="dark">#3B2E8C</color>
   </branding>
   <releases>
+    <release version="0.5.0" date="2026-12-13">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>A new app icon: a ribbon P with an envelope fold</li>
+          <li>The panel applet shows the coming events of today and tomorrow; one opens that day in the calendar</li>
+          <li>Each account in the sidebar shows its owner's photo, from their contact or directory entry</li>
+          <li>With several accounts, the sidebar is shorter: combined Inbox, Drafts and Sent, each account folded open or closed as you left it</li>
+          <li>Attachments show an icon of their kind (document, spreadsheet, archive, audio…); images keep their picture, and a switch in Settings turns pictures off too</li>
+          <li>Toolbar icons from GNOME's icon kit</li>
+          <li>Three more sounds for meeting reminders, six in all; the Flatpak plays Postnova's sounds too</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>Emails are centred in a wide reader as in a browser (GitHub, Slack, bank statements and others sat at one side)</li>
+          <li>The AMP version of a message is no longer listed as an attachment</li>
+          <li>Rounded boxes keep borders drawn on one side only</li>
+          <li>Replies keep their line spacing; Ctrl+Enter only sends, and Reply stays in view</li>
+          <li>Attachment names fit on one line, with the file's kind beside its size</li>
+          <li>The account menu is gone from the sidebar; its actions are in Settings</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-10">
       <description>
         <p>New:</p>
