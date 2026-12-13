@@ -1,0 +1,75 @@
+name: Fuzz
+# Feeds the parsers of what others send (messages, calendar files, HTML,
+# addresses, vCards, server XML), and the renderer, random and mutated input, looking for
+# panics, hangs and runaway memory. Short runs on pull requests that touch
+# them; longer ones every night. The inputs found to reach new code are
+# kept between runs (cached), so each run starts where the last stopped.
+on:
+  pull_request:
+    paths:
+      - "crates/mail-core/**"
+      - "crates/mail-render/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "900"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [message, calendar, html, text, render]
+    steps:
+      - uses: actions/checkout@v7
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          key: ${{ matrix.target }}
+      - name: Corpus from earlier runs
+        uses: actions/cache@v5
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        env:
+          SECONDS_PER_TARGET: ${{ inputs.seconds || (github.event_name == 'pull_request' && '120') || '900' }}
+        run: |
+          # New inputs go to the corpus; fuzz/seeds holds the examples
+          # each run starts from.
+          mkdir -p "fuzz/corpus/${{ matrix.target }}"
+          # The system font library keeps what it loads for the whole run,
+          # which the leak checker takes for leaks.
+          if [ "${{ matrix.target }}" = render ]; then export ASAN_OPTIONS=detect_leaks=0; fi
+          cargo +nightly fuzz run "${{ matrix.target }}" \
+            "fuzz/corpus/${{ matrix.target }}" "fuzz/seeds/${{ matrix.target }}" -- \
+            -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -rss_limit_mb=2048
+      - name: Keep the corpus small
+        if: success()
+        run: cargo +nightly fuzz cmin "${{ matrix.target }}"
+      - name: The input that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-${{ matrix.target }}-crash
+          path: fuzz/artifacts/${{ matrix.target }}

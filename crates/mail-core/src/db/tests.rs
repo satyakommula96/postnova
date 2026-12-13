@@ -929,3 +929,22 @@ fn deleting_account_cascades() {
     assert!(db.accounts().unwrap().is_empty());
     assert!(db.unified_inbox(10).unwrap().is_empty());
 }
+
+#[test]
+fn uids_are_found_by_message_id_however_it_is_written() {
+    let (mut db, _, inbox) = setup();
+    let mut copy = msg(7, 1, false);
+    copy.message_id = Some("<1@test>".into());
+    db.insert_messages(inbox, &[msg(1, 3, true), msg(2, 2, true), copy])
+        .unwrap();
+    // With or without angle brackets and spaces, as servers and headers differ.
+    let mut found = db.uids_with_message_id(inbox, " <1@test> ").unwrap();
+    found.sort_unstable();
+    assert_eq!(found, [1, 7]);
+    assert_eq!(db.uids_with_message_id(inbox, "2@test").unwrap(), [2]);
+    assert!(
+        db.uids_with_message_id(inbox, "<9@test>")
+            .unwrap()
+            .is_empty()
+    );
+}

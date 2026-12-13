@@ -37,21 +37,24 @@ fn path() -> PathBuf {
 /// Saves `items`, soonest first. Written to a temporary file and renamed,
 /// so the applet never reads half a file.
 pub fn save<'a>(items: impl IntoIterator<Item = &'a AgendaItem>) {
+    if let Err(e) = save_to(&path(), items) {
+        tracing::info!("could not save the coming events for the applet: {e}");
+    }
+}
+
+fn save_to<'a>(
+    path: &std::path::Path,
+    items: impl IntoIterator<Item = &'a AgendaItem>,
+) -> std::io::Result<()> {
     let mut events: Vec<Event> = items.into_iter().map(event).collect();
     events.sort_by_key(|e| (e.start, e.end));
     let upcoming = Upcoming {
         saved: chrono::Utc::now().timestamp(),
         events,
     };
-    let path = path();
     let tmp = path.with_extension("json.part");
-    let result = serde_json::to_vec(&upcoming)
-        .map_err(std::io::Error::other)
-        .and_then(|bytes| std::fs::write(&tmp, bytes))
-        .and_then(|()| std::fs::rename(&tmp, &path));
-    if let Err(e) = result {
-        tracing::info!("could not save the coming events for the applet: {e}");
-    }
+    std::fs::write(&tmp, serde_json::to_vec(&upcoming)?)?;
+    std::fs::rename(&tmp, path)
 }
 
 fn event(item: &AgendaItem) -> Event {
@@ -62,5 +65,63 @@ fn event(item: &AgendaItem) -> Event {
         end: end.timestamp(),
         all_day: item.all_day(),
         day: start.with_timezone(&Local).date_naive(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use mail_core::calendar::When;
+
+    fn item(summary: &str, start: When, end: Option<When>) -> AgendaItem {
+        AgendaItem {
+            account: 1,
+            calendar: "https://example.org/cal/".into(),
+            uid: summary.into(),
+            summary: summary.into(),
+            location: None,
+            description: None,
+            start,
+            end,
+            recurrence: None,
+            rrule: None,
+            alarms: Vec::new(),
+            meeting: None,
+            organizer: None,
+            attendees: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn events_are_saved_soonest_first_for_the_applet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upcoming.json");
+        let at = |h| When::At(Utc.with_ymd_and_hms(2026, 12, 14, h, 0, 0).unwrap());
+        let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let items = [
+            item("Standup", at(9), Some(at(10))),
+            item("Holiday", When::Day(day), None),
+            item("Early", at(7), Some(at(8))),
+        ];
+        save_to(&path, &items).unwrap();
+        assert!(!path.with_extension("json.part").exists());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let events = saved["events"].as_array().unwrap();
+        let titles: Vec<&str> = events
+            .iter()
+            .map(|e| e["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, ["Early", "Standup", "Holiday"]);
+        // The fields the applet reads.
+        assert_eq!(
+            events[0]["start"],
+            Utc.with_ymd_and_hms(2026, 12, 14, 7, 0, 0)
+                .unwrap()
+                .timestamp()
+        );
+        assert_eq!(events[2]["all_day"], true);
+        assert!(saved["saved"].as_i64().unwrap() > 0);
     }
 }

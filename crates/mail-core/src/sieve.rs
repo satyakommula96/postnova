@@ -22,6 +22,10 @@ pub const SCRIPT_NAME: &str = "postnova";
 /// ManageSieve's port.
 pub const PORT: u16 = 4190;
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The largest literal read from a server: capability lists and script
+/// names are small, and a larger size would only be a broken or hostile
+/// server asking for the memory.
+const MAX_LITERAL: usize = 1 << 20;
 
 /// What became of the script on the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,9 +148,25 @@ impl<S: Stream> Client<S> {
             let mut line = self.read_line().await?;
             // A literal ({n} or {n+}) continues on the next lines.
             while let Some(size) = literal_size(&line) {
+                if size > MAX_LITERAL {
+                    return Err(Error::Message(format!(
+                        "ManageSieve: the server sent a literal of {size} bytes"
+                    )));
+                }
                 let mut data = vec![0; size];
                 tokio::io::AsyncReadExt::read_exact(&mut self.stream, &mut data).await?;
-                line.push_str(&String::from_utf8_lossy(&data));
+                // In place of `{n}`, as the quoted string it stands for.
+                if let Some(cut) = line.rfind('{') {
+                    line.truncate(cut);
+                }
+                line.push('"');
+                for c in String::from_utf8_lossy(&data).chars() {
+                    if matches!(c, '"' | '\\') {
+                        line.push('\\');
+                    }
+                    line.push(c);
+                }
+                line.push('"');
                 line.push_str(&self.read_line().await?);
             }
             let upper = line.to_ascii_uppercase();
@@ -314,30 +334,214 @@ pub async fn install(
     let server = server(config);
     tokio::time::timeout(TIMEOUT, async {
         let mut client = connect(&server).await?;
-        client.login(&config.username, credential).await?;
-        let special_use = client
-            .capability("SIEVE")
-            .is_some_and(|s| s.split_whitespace().any(|e| e == "special-use"));
-        client.put(SCRIPT_NAME, &script_for(special_use)).await?;
-        let (_, active) = client.list().await?;
-        let installed = match active.as_deref() {
-            Some(SCRIPT_NAME) => Installed::Active,
-            Some(_) => Installed::Inactive,
-            None => {
-                client.ok(&format!("SETACTIVE \"{SCRIPT_NAME}\"")).await?;
-                Installed::Active
-            }
-        };
-        let _ = client.command("LOGOUT").await;
-        Ok(installed)
+        put_script(&mut client, &config.username, credential, script_for).await
     })
     .await
     .map_err(|_| Error::Timeout)?
 }
 
+/// Logs in, saves the script, and makes it active when no other is.
+async fn put_script<S: Stream>(
+    client: &mut Client<S>,
+    username: &str,
+    credential: &Credential,
+    script_for: impl FnOnce(bool) -> String,
+) -> Result<Installed> {
+    client.login(username, credential).await?;
+    let special_use = client
+        .capability("SIEVE")
+        .is_some_and(|s| s.split_whitespace().any(|e| e == "special-use"));
+    client.put(SCRIPT_NAME, &script_for(special_use)).await?;
+    let (_, active) = client.list().await?;
+    let installed = match active.as_deref() {
+        Some(SCRIPT_NAME) => Installed::Active,
+        Some(_) => Installed::Inactive,
+        None => {
+            client.ok(&format!("SETACTIVE \"{SCRIPT_NAME}\"")).await?;
+            Installed::Active
+        }
+    };
+    let _ = client.command("LOGOUT").await;
+    Ok(installed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ManageSieve server playing `replies` in turn: the greeting, then
+    /// one reply per command. It records the commands, a script's literal
+    /// read with its command.
+    fn fake_server(
+        replies: &'static [&'static str],
+    ) -> (
+        Client<tokio::io::DuplexStream>,
+        tokio::task::JoinHandle<Vec<String>>,
+    ) {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(theirs);
+            let mut read = BufReader::new(read);
+            let mut commands = Vec::new();
+            let mut replies = replies.iter();
+            write
+                .write_all(replies.next().unwrap().as_bytes())
+                .await
+                .unwrap();
+            loop {
+                let mut line = String::new();
+                if read.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let mut line = line.trim_end().to_owned();
+                if let Some(size) = literal_size(&line) {
+                    let mut data = vec![0; size + 2];
+                    tokio::io::AsyncReadExt::read_exact(&mut read, &mut data)
+                        .await
+                        .unwrap();
+                    line.push('\n');
+                    line.push_str(String::from_utf8_lossy(&data[..size]).as_ref());
+                }
+                commands.push(line);
+                let Some(reply) = replies.next() else { break };
+                write.write_all(reply.as_bytes()).await.unwrap();
+            }
+            commands
+        });
+        (Client::new(ours), task)
+    }
+
+    const GREETING: &str = "\"IMPLEMENTATION\" \"Test\"\r\n\"SASL\" \"PLAIN XOAUTH2\"\r\n\
+                            \"SIEVE\" \"fileinto special-use\"\r\nOK \"Ready\"\r\n";
+
+    async fn install_with(
+        replies: &'static [&'static str],
+        credential: Credential,
+    ) -> (Result<Installed>, Vec<String>) {
+        let (mut client, task) = fake_server(replies);
+        let greeting = client.response().await.unwrap();
+        client.read_capabilities(&greeting);
+        let result = put_script(&mut client, "me@example.org", &credential, |special| {
+            format!("# special-use: {special}\n")
+        })
+        .await;
+        drop(client);
+        (result, task.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn installs_and_activates_the_script() {
+        let (result, commands) = install_with(
+            &[
+                GREETING,
+                "OK\r\n",
+                "OK \"Saved\"\r\n",
+                "\"other\"\r\nOK\r\n",
+                "OK\r\n",
+                "OK \"Bye\"\r\n",
+            ],
+            Credential::Password("secret".into()),
+        )
+        .await;
+        assert_eq!(result.unwrap(), Installed::Active);
+        // PLAIN: "\0user\0password", in base64.
+        assert_eq!(
+            commands[0],
+            "AUTHENTICATE \"PLAIN\" \"AG1lQGV4YW1wbGUub3JnAHNlY3JldA==\""
+        );
+        assert_eq!(
+            commands[1],
+            "PUTSCRIPT \"postnova\" {20+}\n# special-use: true\n"
+        );
+        assert_eq!(commands[2], "LISTSCRIPTS");
+        assert_eq!(commands[3], "SETACTIVE \"postnova\"");
+        assert_eq!(commands[4], "LOGOUT");
+    }
+
+    #[tokio::test]
+    async fn another_active_script_is_left_active() {
+        let (result, commands) = install_with(
+            &[
+                GREETING,
+                "OK\r\n",
+                "OK\r\n",
+                "\"postnova\"\r\n\"vacation\" ACTIVE\r\nOK\r\n",
+                "OK\r\n",
+            ],
+            Credential::Token("tok".into()),
+        )
+        .await;
+        assert_eq!(result.unwrap(), Installed::Inactive);
+        // The server offers XOAUTH2, so a token uses it.
+        assert!(
+            commands[0].starts_with("AUTHENTICATE \"XOAUTH2\" "),
+            "{}",
+            commands[0]
+        );
+        assert!(!commands.iter().any(|c| c.starts_with("SETACTIVE")));
+    }
+
+    #[tokio::test]
+    async fn our_script_already_active_stays_so() {
+        let (result, _) = install_with(
+            &[
+                GREETING,
+                "OK\r\n",
+                "OK\r\n",
+                "\"postnova\" ACTIVE\r\nOK\r\n",
+                "OK\r\n",
+            ],
+            Credential::Password("p".into()),
+        )
+        .await;
+        assert_eq!(result.unwrap(), Installed::Active);
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_is_an_authentication_error() {
+        let (result, _) = install_with(
+            &[GREETING, "NO \"Wrong password\"\r\n"],
+            Credential::Password("p".into()),
+        )
+        .await;
+        assert!(matches!(result, Err(Error::Auth(text)) if text == "\"Wrong password\""));
+    }
+
+    #[tokio::test]
+    async fn a_refused_script_says_why() {
+        let (result, _) = install_with(
+            &[GREETING, "OK\r\n", "NO {13}\r\nsyntax error\n\r\n"],
+            Credential::Password("p".into()),
+        )
+        .await;
+        let Err(Error::Message(text)) = result else {
+            panic!("{result:?}")
+        };
+        assert!(text.contains("syntax error"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn literals_continue_a_line_and_huge_ones_are_refused() {
+        let (mut client, _task) = fake_server(&["\"SIEVE\" {9}\r\nfileinto \r\nOK\r\n"]);
+        let greeting = client.response().await.unwrap();
+        client.read_capabilities(&greeting);
+        assert_eq!(client.capability("SIEVE"), Some("fileinto "));
+
+        let (mut client, _task) = fake_server(&["\"SIEVE\" {99999999999}\r\n"]);
+        assert!(client.response().await.is_err());
+    }
+
+    #[test]
+    fn literal_sizes_and_quoted_strings() {
+        assert_eq!(literal_size("PUTSCRIPT \"a\" {12+}"), Some(12));
+        assert_eq!(literal_size("\"x\" {3}"), Some(3));
+        assert_eq!(literal_size("no literal"), None);
+        assert_eq!(literal_size("{x}"), None);
+        assert_eq!(
+            quoted_strings(r#""SASL" "PLAIN" "a\"b" "unterminated"#),
+            ["SASL", "PLAIN", "a\"b", "unterminated"]
+        );
+    }
 
     #[test]
     fn script_for_blocked_senders() {
