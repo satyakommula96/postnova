@@ -263,7 +263,18 @@ impl App {
             }
             Message::ListLoaded(generation, list) => self.list_loaded(generation, list),
             Message::ToggleAccount(id) => {
-                if !self.collapsed.remove(&id) {
+                // With several accounts, which are open is remembered (they
+                // start folded); a single account's folders start shown.
+                if self.accounts.len() > 1 {
+                    let open = &mut self.settings.open_accounts;
+                    match open.iter().position(|a| *a == id) {
+                        Some(i) => {
+                            open.remove(i);
+                        }
+                        None => open.push(id),
+                    }
+                    self.settings.save();
+                } else if !self.collapsed.remove(&id) {
                     self.collapsed.insert(id);
                 }
             }

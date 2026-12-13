@@ -32,7 +32,8 @@ pub struct SidebarData<'a> {
     pub starred: u32,
     pub snoozed: u32,
     pub active: Mailbox,
-    pub collapsed: &'a HashSet<AccountId>,
+    /// Accounts whose folders are folded away.
+    pub collapsed: HashSet<AccountId>,
     pub filter: &'a str,
     /// The folder whose menu (colours, Delete) is open.
     pub folder_menu: Option<FolderId>,
@@ -45,14 +46,10 @@ pub struct SidebarData<'a> {
     pub photos: &'a super::message_list::Photos,
 }
 
-const COMBINED: [FolderRole; 6] = [
-    FolderRole::Inbox,
-    FolderRole::Sent,
-    FolderRole::Archive,
-    FolderRole::Junk,
-    FolderRole::Trash,
-    FolderRole::Drafts,
-];
+/// The combined folders, with several accounts: the everyday ones, in the
+/// accounts' own order (Starred follows the inbox). Archive, Junk and
+/// Trash are under each account, where they are cleaned up.
+const COMBINED: [FolderRole; 3] = [FolderRole::Inbox, FolderRole::Drafts, FolderRole::Sent];
 
 pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
     let spacing = cosmic::theme::spacing();
@@ -87,7 +84,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
             if !matches(&label) {
                 continue;
             }
-            let unread = if role == FolderRole::Inbox || role == FolderRole::Junk {
+            let unread = if role == FolderRole::Inbox {
                 d.folders
                     .values()
                     .flatten()
@@ -228,7 +225,7 @@ fn section_title<'a>(title: String) -> Element<'a, Message> {
     widget::row::with_capacity(1)
         .align_y(Alignment::Center)
         .padding([
-            spacing.space_s,
+            spacing.space_xs,
             spacing.space_xs,
             spacing.space_xxs,
             spacing.space_xs,
@@ -326,12 +323,27 @@ fn folder_row<'a>(
     indent: u16,
 ) -> Element<'a, Message> {
     let spacing = cosmic::theme::spacing();
-    let mut glyph = icon::from_name(icon_name).size(18).icon();
-    if let Some(color) = color {
-        glyph = glyph.class(cosmic::theme::Svg::Custom(Rc::new(move |_| {
-            cosmic::iced::widget::svg::Style { color: Some(color) }
-        })));
-    }
+    // Folders and labels without a colour of their own are drawn in a
+    // muted text colour, lighter than the names beside them.
+    let glyph = icon::from_name(icon_name)
+        .size(18)
+        .icon()
+        .class(cosmic::theme::Svg::Custom(Rc::new(
+            move |theme: &cosmic::Theme| {
+                let muted = || {
+                    let on: Color = theme
+                        .cosmic()
+                        .background(theme.transparent)
+                        .component
+                        .on
+                        .into();
+                    Color { a: 0.6, ..on }
+                };
+                cosmic::iced::widget::svg::Style {
+                    color: Some(color.unwrap_or_else(muted)),
+                }
+            },
+        )));
     let mut row = widget::row::with_capacity(3)
         .spacing(spacing.space_s)
         .align_y(Alignment::Center)
@@ -356,9 +368,9 @@ fn folder_row<'a>(
     widget::button::custom(row)
         .class(row_class(selected))
         .padding([
-            spacing.space_xxs + 2,
+            spacing.space_xxs,
             spacing.space_s,
-            spacing.space_xxs + 2,
+            spacing.space_xxs,
             spacing.space_s + indent * 16,
         ])
         .width(Length::Fill)

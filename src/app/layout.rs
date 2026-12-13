@@ -645,7 +645,15 @@ impl App {
             starred: self.starred,
             snoozed: self.snoozed,
             active: self.active,
-            collapsed: &self.collapsed,
+            collapsed: if self.accounts.len() > 1 {
+                self.accounts
+                    .iter()
+                    .map(|a| a.id)
+                    .filter(|id| !self.settings.open_accounts.contains(id))
+                    .collect()
+            } else {
+                self.collapsed.clone()
+            },
             filter: &self.folder_filter,
             folder_menu: self.folder_menu,
             width: self.settings.sidebar_width,

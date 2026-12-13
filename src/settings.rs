@@ -54,6 +54,10 @@ pub struct Settings {
     pub background_hint_shown: bool,
     /// Calendars whose events are not shown (their URLs).
     pub hidden_calendars: Vec<String>,
+    /// With several accounts, the ones whose folders are shown in the
+    /// sidebar; the rest start folded, the combined folders above them
+    /// being what is used most.
+    pub open_accounts: Vec<mail_core::models::AccountId>,
     /// Weeks in the calendar start on Sunday rather than Monday.
     pub week_starts_sunday: bool,
     /// A notification before each meeting.
@@ -107,6 +111,7 @@ impl Default for Settings {
             run_in_background: true,
             background_hint_shown: false,
             hidden_calendars: Vec::new(),
+            open_accounts: Vec::new(),
             week_starts_sunday: false,
             meeting_reminders: true,
         }
