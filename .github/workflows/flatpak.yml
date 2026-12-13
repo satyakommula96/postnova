@@ -3,7 +3,7 @@ name: Flatpak manifest
 # at the tag's commit and cargo-sources.json (the crates the offline build
 # downloads) is made again from the tag's Cargo.lock. The change comes as
 # a pull request to main, checked by building the Flatpak and running
-# Flathub's linter. The Flatpak built is attached to the tag's GitHub
+# Flathub's linter, and merged once those pass. The Flatpak built is attached to the tag's GitHub
 # release. The same files go to Flathub's app repository.
 on:
   push:
@@ -211,3 +211,29 @@ jobs:
           gh pr view "update-$tag" >/dev/null 2>&1 || gh pr create --head "update-$tag" \
             --title "Update to $tag" \
             --body "Postnova $tag: https://github.com/satyakommula96/postnova/releases/tag/$tag"
+
+  merge:
+    name: Merge the manifest
+    # The build and Flathub's linter above checked the branch, so its pull
+    # request goes in. After the Flathub job, which reads the branch, and
+    # whether or not that job ran: the branch is deleted on merging.
+    needs: [update, build, flathub]
+    if: ${{ !cancelled() && needs.update.outputs.branch != '' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.update.outputs.branch }}
+          TAG: ${{ needs.update.outputs.tag }}
+        run: |
+          # Opened here if the update job could not (Actions not yet
+          # allowed to open pull requests then).
+          gh pr view "$BRANCH" >/dev/null 2>&1 || gh pr create --base main --head "$BRANCH" \
+            --title "Flatpak manifest: build $TAG" \
+            --body "The manifest now builds $TAG, and cargo-sources.json lists that release's crates. Made by the Flatpak manifest workflow, whose build checks it."
+          gh pr merge "$BRANCH" --squash --delete-branch
