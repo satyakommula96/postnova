@@ -88,7 +88,8 @@ impl Rule {
                     for day in value.split(',') {
                         let day = day.trim();
                         let split = day.len().checked_sub(2)?;
-                        let (ordinal, name) = day.split_at(split);
+                        // Not on a character's edge: not a weekday either.
+                        let (ordinal, name) = day.split_at_checked(split)?;
                         let ordinal = match ordinal {
                             "" => None,
                             n => Some(n.trim_start_matches('+').parse().ok()?),
@@ -278,6 +279,13 @@ impl Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rule_with_any_text_is_read_without_panicking() {
+        // Found by fuzzing: the weekday's two letters cut a character.
+        assert!(Rule::parse("FREQ=WEEKLY;BYDAY=&9\0\u{4d3}\u{8}").is_none());
+        assert!(Rule::parse("FREQ=WEEKLY;BYDAY=1ӓ").is_none());
+    }
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()

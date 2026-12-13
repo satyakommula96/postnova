@@ -287,6 +287,14 @@ async fn idle_pushes_new_mail() {
 #[ignore = "needs a GreenMail server"]
 async fn drafts_save_replace_and_delete() {
     mailbox("drafts");
+    // GreenMail starts with an INBOX only; a folder named Drafts is taken
+    // for the drafts. Already there on a second run.
+    let credential = mail_core::backend::Credential::Password("secret".into());
+    let mut session = mail_core::backend::Connection::connect(&config(), &credential)
+        .await
+        .unwrap();
+    let _ = session.create_folder("Drafts").await;
+    session.logout().await;
     let service = MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
     let account = service
         .add_account(config(), "secret".into())
@@ -299,8 +307,7 @@ async fn drafts_save_replace_and_delete() {
         .into_iter()
         .find(|f| f.role == Some(FolderRole::Drafts))
     else {
-        eprintln!("server has no Drafts folder; skipping");
-        return;
+        panic!("no Drafts folder after creating one");
     };
     let id = format!("draft-{}@{}", std::process::id(), domain());
     let mut out = Outgoing {

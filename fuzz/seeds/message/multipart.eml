@@ -1,0 +1,22 @@
+From: "Ann" <ann@example.org>
+To: me@example.org
+Subject: =?UTF-8?B?SGVsbG8=?=
+Date: Mon, 7 Dec 2026 10:00:00 +0000
+Message-ID: <1@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b"
+Autocrypt: addr=ann@example.org; keydata=AAAA
+
+--b
+Content-Type: text/plain; charset=utf-8
+
+Hi,
+your code is 123456.
+> quoted
+--b
+Content-Type: application/pdf; name="a.pdf"
+Content-Disposition: attachment; filename="a.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQK
+--b--

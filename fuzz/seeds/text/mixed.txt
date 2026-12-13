@@ -1,0 +1,4 @@
+"Ann B" <ann@example.org>, bob@example.org; mailto:x@y.org?subject=Hi&cc=z@y.org from:ann before:2026-01-01 in:inbox &AOk-t&AOk- BEGIN:VCARD
+FN:Ann
+EMAIL:ann@example.org
+END:VCARD

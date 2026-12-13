@@ -88,6 +88,17 @@ jobs:
   coverage:
     name: Test coverage
     runs-on: ubuntu-24.04
+    # GreenMail too, so the code that talks to servers counts as tested.
+    services:
+      greenmail:
+        image: greenmail/standalone:2.1.2
+        ports:
+          - 3025:3025
+          - 3143:3143
+          - 3465:3465
+          - 3993:3993
+        env:
+          GREENMAIL_OPTS: -Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=me:secret@localhost,add:secret@localhost,idle:secret@localhost,drafts:secret@localhost,outbox:secret@localhost,offline:secret@localhost,search:secret@localhost,invite:secret@localhost,older:secret@localhost,unicode:secret@localhost,attach:secret@localhost,others:secret@localhost,online:secret@localhost,replies:secret@localhost,folders:secret@localhost,blocking:secret@localhost,queued:secret@localhost,bridge:secret@localhost
     steps:
       - uses: actions/checkout@v7
       - name: System libraries
@@ -101,14 +112,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage
+      - name: Wait for GreenMail
+        run: |
+          for i in $(seq 30); do nc -z localhost 3143 && nc -z localhost 3025 && exit 0; sleep 1; done
+          echo "GreenMail did not start"; exit 1
       - name: Measure
-        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+        # Both runs build the workspace alike, so their counts add up.
+        run: |
+          cargo llvm-cov --workspace --locked --no-report
+          cargo llvm-cov --workspace --locked --no-report --test greenmail -- --ignored
+          cargo llvm-cov report --workspace --lcov --output-path lcov.info
       - name: Summary
         run: |
           {
             echo '## Test coverage'
             echo '```'
-            cargo llvm-cov report --summary-only
+            cargo llvm-cov report --workspace --summary-only
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

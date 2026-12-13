@@ -38,6 +38,26 @@ use boxes::*;
 use dark::*;
 use html::{color_emoji, without_remote_styles, word_break_opportunities};
 pub use html::{for_browser, inline_cid_images};
+
+/// Lays `html` out at `width` and paints it, as the reader does, but on
+/// this thread and with nothing fetched: for fuzzing.
+#[cfg(feature = "fuzz")]
+pub fn render_now(html: &str, width: u32, dark: bool) {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+    });
+    let options = Options {
+        width,
+        scale: 1.0,
+        allow_remote: false,
+        dark,
+    };
+    let _ = page::finish(page::start(html, options, runtime.handle(), true));
+}
 use net::*;
 use page::*;
 use selection::*;
