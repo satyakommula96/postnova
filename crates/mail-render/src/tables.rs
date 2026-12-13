@@ -131,7 +131,57 @@ pub(crate) fn stack_block_cells(doc: &mut BaseDocument) -> usize {
             .trim()
             .trim_end_matches(';')
             .to_owned();
-        targets.push((id, format!("{style};display:table-cell !important")));
+        // A block centred by its margins (`display: block; width: 580px;
+        // margin: 0 auto`, as GitHub's mail does beside an empty cell):
+        // its anonymous cell takes the row's room and the block sits in
+        // the middle of it. As a cell of 580px, the empty cell took the
+        // room instead and pushed it to the right; as a cell of its own
+        // width it takes the room, and what it holds centres itself.
+        let centred = doc
+            .get_node(id)
+            .and_then(|n| n.primary_styles())
+            .is_some_and(|s| {
+                let m = s.get_margin();
+                m.margin_left.is_auto() && m.margin_right.is_auto()
+            });
+        let own_width = if centred {
+            ";width:auto !important;max-width:none !important"
+        } else {
+            ""
+        };
+        targets.push((
+            id,
+            format!("{style};display:table-cell !important{own_width}"),
+        ));
+        // Beside it, cells with nothing in them and no width get none of
+        // the room, as in a browser (which shares a table's spare width by
+        // content); Blitz gives them a good part of it.
+        if centred {
+            let row = doc.get_node(id).and_then(|n| n.parent);
+            let siblings = row
+                .and_then(|r| doc.get_node(r))
+                .map(|r| r.children.to_vec())
+                .unwrap_or_default();
+            for sibling in siblings {
+                if sibling == id
+                    || !matches!(tag(doc, sibling).as_deref(), Some("td" | "th"))
+                    || asked_width(doc, sibling).is_some()
+                {
+                    continue;
+                }
+                let Some(node) = doc.get_node(sibling) else {
+                    continue;
+                };
+                let empty = node.children.iter().all(|&c| {
+                    doc.get_node(c)
+                        .is_some_and(|c| c.is_text_node() && c.text_content().trim().is_empty())
+                });
+                if empty {
+                    let style = own_style(doc, sibling);
+                    targets.push((sibling, format!("{style};width:0 !important")));
+                }
+            }
+        }
     }
     let mut mutator = doc.mutate();
     for (id, css) in &targets {
@@ -1848,5 +1898,192 @@ pub(crate) fn keep_words_whole_in_cells(doc: &mut BaseDocument) -> usize {
         mutator.set_attribute(*id, name, css);
     }
     drop(mutator);
+    targets.len()
+}
+
+/// The element's own `style` attribute, without its last `;`.
+fn own_style(doc: &BaseDocument, id: blitz_traits::node_id::NodeId) -> String {
+    doc.get_node(id)
+        .and_then(|n| n.element_data())
+        .and_then(|el| el.attr(blitz_dom::local_name!("style")))
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches(';')
+        .to_owned()
+}
+
+/// Sets each element's `style` attribute.
+fn set_styles(doc: &mut BaseDocument, targets: &[(blitz_traits::node_id::NodeId, String)]) {
+    let mut mutator = doc.mutate();
+    for (id, css) in targets {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("style"),
+        );
+        mutator.set_attribute(*id, name, css);
+    }
+}
+
+/// `<table align="center">` is centred in a browser (the attribute stands
+/// for `margin: 0 auto`); Blitz ignores it, and the email sits at the left
+/// of a wide pane (bank statements and many newsletters centre their
+/// layout that way). Such tables get auto side margins, unless their own
+/// style sets margins. Only attributes are read, so this is done before the
+/// first layout. Returns how many changed.
+pub(crate) fn center_aligned_tables(doc: &mut BaseDocument) -> usize {
+    let targets: Vec<(blitz_traits::node_id::NodeId, String)> = doc
+        .tree()
+        .iter()
+        .filter_map(|(id, node)| {
+            let el = node.element_data()?;
+            if AsRef::<str>::as_ref(&el.name.local) != "table" {
+                return None;
+            }
+            let align = el.attr(blitz_dom::local_name!("align"))?;
+            if !align.trim().eq_ignore_ascii_case("center") {
+                return None;
+            }
+            let style = el.attr(blitz_dom::local_name!("style")).unwrap_or("");
+            let sets_margin = style.split(';').any(|decl| {
+                decl.split_once(':').is_some_and(|(prop, _)| {
+                    let prop = prop.trim().to_ascii_lowercase();
+                    prop == "margin" || prop == "margin-left" || prop == "margin-right"
+                })
+            });
+            (!sets_margin).then(|| {
+                let style = style.trim().trim_end_matches(';');
+                (id, format!("{style};margin-left:auto;margin-right:auto"))
+            })
+        })
+        .collect();
+    set_styles(doc, &targets);
+    targets.len()
+}
+
+/// When a table is wider than the fixed widths its cells ask for, a
+/// browser widens every column in proportion; Blitz keeps the widths and
+/// leaves the rest of the table empty on the right. Emails that centre a
+/// 600px column inside a full-width table cell (`<td style="width:546px">`
+/// in a `width: 100%` table, its content `margin: 0 auto`) so came out at
+/// the left. Such cells grow by the same factor until the row fills the
+/// table (in pixels: Blitz shares percentage columns out evenly). Only
+/// tables whose every row has the same cells, each with a fixed width and
+/// spanning one column. Returns how many cells changed.
+pub(crate) fn stretch_fixed_columns(doc: &mut BaseDocument) -> usize {
+    use blitz_traits::node_id::NodeId;
+    let tag = |doc: &BaseDocument, id: NodeId| -> Option<String> {
+        let el = doc.get_node(id)?.element_data()?;
+        Some(AsRef::<str>::as_ref(&el.name.local).to_owned())
+    };
+    let shown = |doc: &BaseDocument, id: NodeId| -> bool {
+        doc.get_node(id)
+            .and_then(|n| n.primary_styles())
+            .is_some_and(|s| s.get_box().display != style::values::specified::box_::Display::None)
+    };
+    let children = |doc: &BaseDocument, id: NodeId| -> Vec<NodeId> {
+        doc.get_node(id)
+            .map(|n| n.children.to_vec())
+            .unwrap_or_default()
+    };
+    let mut targets: Vec<(NodeId, String)> = Vec::new();
+    let tables: Vec<NodeId> = doc
+        .tree()
+        .iter()
+        .filter(|(_, n)| n.flags.is_table_root())
+        .map(|(id, _)| id)
+        .filter(|&id| tag(doc, id).as_deref() == Some("table"))
+        .collect();
+    'tables: for table in tables {
+        // Its own rows: directly inside, or in its row groups.
+        let mut rows: Vec<NodeId> = Vec::new();
+        for child in children(doc, table) {
+            match tag(doc, child).as_deref() {
+                Some("tr") => rows.push(child),
+                Some("thead" | "tbody" | "tfoot") => rows.extend(
+                    children(doc, child)
+                        .into_iter()
+                        .filter(|&r| tag(doc, r).as_deref() == Some("tr")),
+                ),
+                _ => {}
+            }
+        }
+        let rows: Vec<Vec<NodeId>> = rows
+            .into_iter()
+            .filter(|&r| shown(doc, r))
+            .map(|r| {
+                children(doc, r)
+                    .into_iter()
+                    .filter(|&c| matches!(tag(doc, c).as_deref(), Some("td" | "th")))
+                    .filter(|&c| shown(doc, c))
+                    .collect()
+            })
+            .collect();
+        let Some(columns) = rows.first().map(Vec::len) else {
+            continue;
+        };
+        if columns == 0 || rows.iter().any(|r| r.len() != columns) {
+            continue;
+        }
+        let mut widths = vec![0.0_f32; columns];
+        for row in &rows {
+            for (j, &cell) in row.iter().enumerate() {
+                let spans = doc
+                    .get_node(cell)
+                    .and_then(|n| n.element_data())
+                    .and_then(|el| el.attr(blitz_dom::local_name!("colspan")))
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(1);
+                let Some(px) = asked_width(doc, cell).and_then(|w| absolute_px(&w)) else {
+                    continue 'tables;
+                };
+                if spans != 1 {
+                    continue 'tables;
+                }
+                widths[j] = widths[j].max(px);
+            }
+        }
+        // The room the cells leave: what is right of the last cell beyond
+        // the spacing left of the first.
+        let Some(table_node) = doc.get_node(table) else {
+            continue;
+        };
+        let table_width = table_node.final_layout().size.width;
+        let first_row = &rows[0];
+        let (Some(first), Some(last)) = (
+            doc.get_node(first_row[0]),
+            doc.get_node(first_row[columns - 1]),
+        ) else {
+            continue;
+        };
+        let left = first.final_layout().location.x;
+        let right = last.final_layout().location.x + last.final_layout().size.width;
+        let room = table_width - right - left;
+        let used = right - left;
+        if room <= 4.0 || used <= 0.0 || widths.iter().sum::<f32>() <= 0.0 {
+            continue;
+        }
+        // The cells and the spacing between them grow to fill the room
+        // (rounded down, so the row never ends up wider than the table).
+        let factor = (used + room) / used;
+        for row in &rows {
+            for &cell in row {
+                let Some(node) = doc.get_node(cell) else {
+                    continue;
+                };
+                let width = (node.final_layout().size.width * factor * 100.0).floor() / 100.0;
+                let style = own_style(doc, cell);
+                targets.push((
+                    cell,
+                    format!("{style};width:{width}px !important;box-sizing:border-box"),
+                ));
+            }
+        }
+    }
+    set_styles(doc, &targets);
+    tracing::debug!(
+        count = targets.len(),
+        "stretched fixed columns to their table"
+    );
     targets.len()
 }
