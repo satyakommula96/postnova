@@ -176,7 +176,15 @@ fn shown_attachments<'a>(
     m.attachments().filter(move |part| {
         !is_crypto_part(part)
             && !(invitation && is_calendar(part) && part.attachment_name().is_none())
+            && !is_amp(part)
     })
+}
+
+/// The AMP version of an HTML body (`text/x-amp-html`), which some senders
+/// add beside the plain and HTML ones: another rendering of the message,
+/// not a file.
+fn is_amp(part: &mail_parser::MessagePart<'_>) -> bool {
+    matches!(mime_of(part), (t, s) if t == "text" && s == "x-amp-html")
 }
 
 /// A part's file name, or one fitting its type when it has none.
@@ -372,6 +380,30 @@ Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n\
         assert_eq!(attachment(&raw, 0).unwrap().0, "invite.ics");
         assert_eq!(attachment(&raw, 1).unwrap().0, "agenda.pdf");
         assert!(attachment(&raw, 2).is_none());
+    }
+
+    #[test]
+    fn an_amp_body_is_not_an_attachment() {
+        let raw = b"From: a@example.org\r\n\
+Subject: Unread\r\n\
+Content-Type: multipart/alternative; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+Hello\r\n\
+--b\r\n\
+Content-Type: text/x-amp-html\r\n\
+\r\n\
+<!doctype html><html amp4email><body>Hello</body></html>\r\n\
+--b\r\n\
+Content-Type: text/html\r\n\
+\r\n\
+<p>Hello</p>\r\n\
+--b--\r\n";
+        let body = body(1, raw);
+        assert!(body.attachments.is_empty());
+        assert!(attachment(raw, 0).is_none());
     }
 
     const RAW: &[u8] = b"From: Ada Lovelace <ada@example.org>\r\n\

@@ -161,6 +161,8 @@ pub(crate) fn start(
     open_details(&mut doc);
     // Long paths and IDs in cells may break anywhere, so they fit.
     break_long_words_in_cells(&mut doc);
+    // `<table align="center">` is centred.
+    center_aligned_tables(&mut doc);
     doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
 
     // Remote style sheets hold back layout until they arrive, so with
@@ -195,6 +197,11 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
 
     // Cells spanning columns take the width their columns' cells set.
     if spanning_cells_follow_columns(doc) > 0 {
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    }
+
+    // Fixed-width columns of a wider table share its width.
+    if stretch_fixed_columns(doc) > 0 {
         doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 

@@ -1162,3 +1162,72 @@ async fn a_cell_spanning_columns_takes_their_widths() {
         "nothing past the table: {past:?}"
     );
 }
+
+fn left_of(doc: &BaseDocument, id: &str) -> f32 {
+    let node = doc.get_element_by_id(id).expect("element");
+    doc.get_node(node).unwrap().absolute_position(0.0, 0.0).x
+}
+
+#[tokio::test]
+async fn center_aligned_tables_are_centred() {
+    // A bank statement's layout: `align="center"`, as in a browser.
+    let doc = laid_out(
+        r#"<table id=t width="600" align="center"><tr><td>Dear customer</td></tr></table>"#,
+        1000,
+    );
+    assert!(
+        (left_of(&doc, "t") - 200.0).abs() < 2.0,
+        "{}",
+        left_of(&doc, "t")
+    );
+}
+
+#[tokio::test]
+async fn fixed_columns_widen_with_their_table() {
+    // Slack's notifications: a 546px cell in a full-width table, its
+    // content centred in it.
+    let doc = laid_out(
+        r#"<table width="100%" style="width:100%"><tr><td style="width:546px">
+           <div id=c style="max-width:600px;margin:0 auto">Unread</div></td></tr></table>"#,
+        1000,
+    );
+    assert!(
+        (left_of(&doc, "c") - 200.0).abs() < 4.0,
+        "{}",
+        left_of(&doc, "c")
+    );
+    // Two fixed columns keep their proportions.
+    let doc = laid_out(
+        r#"<table style="width:600px" cellspacing=0 cellpadding=0><tr>
+           <td id=a style="width:100px">a</td><td id=b style="width:200px">b</td></tr></table>"#,
+        1000,
+    );
+    assert!(
+        (width_of(&doc, "a") - 200.0).abs() < 2.0,
+        "{}",
+        width_of(&doc, "a")
+    );
+    assert!(
+        (width_of(&doc, "b") - 400.0).abs() < 2.0,
+        "{}",
+        width_of(&doc, "b")
+    );
+}
+
+#[tokio::test]
+async fn a_centred_block_cell_is_centred_beside_an_empty_one() {
+    // GitHub's mail: an empty cell, then the content in a cell made a
+    // centred block.
+    let doc = laid_out(
+        r#"<table width="100%"><tr><td valign="top"></td>
+           <td width="580" style="display:block;max-width:580px;width:580px;margin:0 auto">
+           <div id=c style="max-width:580px;margin:0 auto">Security alert digest</div>
+           </td></tr></table>"#,
+        1000,
+    );
+    assert!(
+        (left_of(&doc, "c") - 210.0).abs() < 8.0,
+        "{}",
+        left_of(&doc, "c")
+    );
+}
