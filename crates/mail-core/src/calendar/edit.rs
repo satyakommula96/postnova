@@ -190,7 +190,11 @@ fn vtimezone(id: &str, year: i32, offset_at: impl Fn(DateTime<Utc>) -> i32) -> V
             let first = if nth < 0 {
                 first.last()
             } else {
-                first.get(nth as usize - 1)
+                // 1 for the first; 0 names none.
+                usize::try_from(nth)
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|i| first.get(i))
             };
             let Some(first) = first else { continue };
             lines.extend([

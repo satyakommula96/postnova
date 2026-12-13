@@ -34,4 +34,13 @@ pub mod smtp;
 mod tls;
 
 pub use error::{Error, Result};
+
+/// Takes a lock even if a task panicked while holding it, rather than
+/// panicking in turn: the cache's writes are transactions, rolled back
+/// when unfinished, and the other locks hold small maps that stay whole.
+pub(crate) fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 pub use service::MailService;
