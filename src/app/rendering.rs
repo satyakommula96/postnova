@@ -105,12 +105,19 @@ impl App {
         let Ok(service) = self.service.clone() else {
             return Task::none();
         };
+        // The accounts' own addresses first, for their avatars in the
+        // sidebar.
         let senders: Vec<String> = self
-            .messages
+            .accounts
             .iter()
-            .take(200)
-            .chain(self.conversation.iter())
-            .map(|m| m.from.email.to_lowercase())
+            .map(|a| a.config.email.to_lowercase())
+            .chain(
+                self.messages
+                    .iter()
+                    .take(200)
+                    .chain(self.conversation.iter())
+                    .map(|m| m.from.email.to_lowercase()),
+            )
             .collect();
         self.request_photos(service, senders, PER_PASS)
     }

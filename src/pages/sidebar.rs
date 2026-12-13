@@ -40,6 +40,9 @@ pub struct SidebarData<'a> {
     pub width: f32,
     /// Messages waiting in the outbox.
     pub queued: usize,
+    /// Address-book and directory photos, by address: an account whose
+    /// own address has one shows it instead of its initials.
+    pub photos: &'a super::message_list::Photos,
 }
 
 const COMBINED: [FolderRole; 6] = [
@@ -113,7 +116,8 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
     list = list.push(section_title(fl!("accounts")));
     for account in d.accounts {
         let collapsed = d.collapsed.contains(&account.id) && filter.is_empty();
-        list = list.push(account_row(account, collapsed, d.width));
+        let photo = d.photos.get(&account.config.email.to_lowercase());
+        list = list.push(account_row(account, photo, collapsed, d.width));
         if collapsed {
             continue;
         }
@@ -233,10 +237,16 @@ fn section_title<'a>(title: String) -> Element<'a, Message> {
         .into()
 }
 
-fn account_row<'a>(account: &'a Account, collapsed: bool, width: f32) -> Element<'a, Message> {
+fn account_row<'a>(
+    account: &'a Account,
+    photo: Option<&widget::image::Handle>,
+    collapsed: bool,
+    width: f32,
+) -> Element<'a, Message> {
     // Room left for the text beside the chevron and avatar, in characters
-    // of caption text (about 6.5 px each).
-    let fits = ((width - 84.0) / 6.5).max(10.0) as usize;
+    // of caption text (about 6.5 px each). The margin is generous: wide
+    // letters (m, w, @) make an address longer than the estimate.
+    let fits = ((width - 120.0) / 6.5).max(10.0) as usize;
     let spacing = cosmic::theme::spacing();
     let [r, g, b] = account.color;
     let initials: String = account
@@ -246,7 +256,7 @@ fn account_row<'a>(account: &'a Account, collapsed: bool, width: f32) -> Element
         .take(2)
         .collect::<String>()
         .to_uppercase();
-    let avatar = widget::container(
+    let initials = widget::container(
         widget::text::caption_heading(if initials.is_empty() {
             "?".into()
         } else {
@@ -265,6 +275,14 @@ fn account_row<'a>(account: &'a Account, collapsed: bool, width: f32) -> Element
             ..Default::default()
         }
     }));
+    let avatar: Element<'a, Message> = match photo {
+        Some(photo) => widget::image(photo.clone())
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .border_radius(15.0)
+            .into(),
+        None => initials.into(),
+    };
     let names = widget::column::with_capacity(2)
         .push(
             widget::text::heading(ellipsize(account.title(), fits * 5 / 6))
