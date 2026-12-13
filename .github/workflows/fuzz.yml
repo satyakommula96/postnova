@@ -24,6 +24,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # cargo-fuzz builds for the target it was itself built for unless told;
+  # the prebuilt one is a musl build, where the sanitizers do not work.
+  TARGET: x86_64-unknown-linux-gnu
 
 jobs:
   fuzz:
@@ -61,12 +64,12 @@ jobs:
           # The system font library keeps what it loads for the whole run,
           # which the leak checker takes for leaks.
           if [ "${{ matrix.target }}" = render ]; then export ASAN_OPTIONS=detect_leaks=0; fi
-          cargo +nightly fuzz run "${{ matrix.target }}" \
+          cargo +nightly fuzz run --target "$TARGET" "${{ matrix.target }}" \
             "fuzz/corpus/${{ matrix.target }}" "fuzz/seeds/${{ matrix.target }}" -- \
             -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -rss_limit_mb=2048
       - name: Keep the corpus small
         if: success()
-        run: cargo +nightly fuzz cmin "${{ matrix.target }}"
+        run: cargo +nightly fuzz cmin --target "$TARGET" "${{ matrix.target }}"
       - name: The input that failed
         if: failure()
         uses: actions/upload-artifact@v7
