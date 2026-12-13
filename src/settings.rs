@@ -62,6 +62,9 @@ pub struct Settings {
     pub week_starts_sunday: bool,
     /// A notification before each meeting.
     pub meeting_reminders: bool,
+    /// Attachment cards show images, and PDFs' first page on request;
+    /// off, every file shows only the icon of its kind.
+    pub attachment_previews: bool,
 }
 
 /// Colouring of HTML emails.
@@ -114,6 +117,7 @@ impl Default for Settings {
             open_accounts: Vec::new(),
             week_starts_sunday: false,
             meeting_reminders: true,
+            attachment_previews: true,
         }
     }
 }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Previews of attachments in the reader: images and text at once, the
-//! first page of a PDF when asked for (Poppler's `pdftoppm` reads it, and
-//! a file someone mailed you is only handed to it on request).
+//! Previews of attachments in the reader: images at once, the first page
+//! of a PDF when asked for (Poppler's `pdftoppm` reads it, and a file
+//! someone mailed you is only handed to it on request). Other files show
+//! an icon of their kind.
 
 use std::time::Duration;
 
@@ -13,13 +14,8 @@ use cosmic::widget;
 pub enum Preview {
     /// A picture: an image, or a PDF's first page.
     Image(widget::image::Handle),
-    /// The first lines of a text file.
-    Text(String),
 }
 
-/// Lines and characters a line of a text preview shows.
-const TEXT_LINES: usize = 10;
-const LINE_CHARS: usize = 100;
 /// A PDF is not handed to `pdftoppm` past this size, and the rendering
 /// is given up after this long.
 pub const MAX_PDF_BYTES: usize = 30 * 1024 * 1024;
@@ -27,77 +23,74 @@ const PDF_TIMEOUT: Duration = Duration::from_secs(10);
 /// Width of a PDF page preview, in pixels (the card's, at 2× scale).
 const PDF_WIDTH: u32 = 440;
 
-/// Whether an attachment is text worth previewing (not HTML, which would
-/// show as markup).
-pub fn is_text(mime: &str, name: &str) -> bool {
+/// The icon of an attachment's kind (from the desktop's icon theme), by
+/// its MIME type, else its extension: many senders call every file
+/// application/octet-stream.
+pub fn icon_name(mime: &str, name: &str) -> &'static str {
     let mime = mime.to_ascii_lowercase();
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
-    // A calendar file is text, but its lines mean nothing to read.
-    if mime == "text/calendar" || mime == "application/ics" || ext == "ics" || ext == "vcs" {
-        return false;
-    }
-    (mime.starts_with("text/") && mime != "text/html")
-        || matches!(
-            mime.as_str(),
-            "application/json" | "application/xml" | "application/x-yaml" | "application/toml"
-        )
-        || matches!(
-            ext.as_str(),
-            "txt"
-                | "csv"
-                | "tsv"
-                | "log"
-                | "md"
-                | "json"
-                | "xml"
-                | "yaml"
-                | "yml"
-                | "toml"
-                | "ini"
-                | "conf"
-                | "diff"
-                | "patch"
-                | "rs"
-                | "py"
-                | "sh"
-                | "c"
-                | "h"
-                | "js"
-                | "ts"
-                | "go"
-                | "java"
-        )
+    let by_mime = match mime.split('/').next().unwrap_or("") {
+        "image" => Some("image-x-generic-symbolic"),
+        "audio" => Some("audio-x-generic-symbolic"),
+        "video" => Some("video-x-generic-symbolic"),
+        _ => match mime.as_str() {
+            "application/pdf" | "application/msword" | "application/rtf" => {
+                Some("x-office-document-symbolic")
+            }
+            "text/csv" | "application/vnd.ms-excel" => Some("x-office-spreadsheet-symbolic"),
+            "application/vnd.ms-powerpoint" => Some("x-office-presentation-symbolic"),
+            "text/calendar" | "application/ics" => Some("x-office-calendar-symbolic"),
+            "text/vcard" | "text/x-vcard" => Some("x-office-address-book-symbolic"),
+            "application/pgp-keys" | "application/pgp-signature" => {
+                Some("dialog-password-symbolic")
+            }
+            "application/zip"
+            | "application/gzip"
+            | "application/x-tar"
+            | "application/x-7z-compressed"
+            | "application/vnd.rar" => Some("package-x-generic-symbolic"),
+            m if m.contains("wordprocessingml") || m.contains("opendocument.text") => {
+                Some("x-office-document-symbolic")
+            }
+            m if m.contains("spreadsheetml") || m.contains("opendocument.spreadsheet") => {
+                Some("x-office-spreadsheet-symbolic")
+            }
+            m if m.contains("presentationml") || m.contains("opendocument.presentation") => {
+                Some("x-office-presentation-symbolic")
+            }
+            _ => None,
+        },
+    };
+    by_mime.unwrap_or(match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "heic" | "tif" | "tiff" => {
+            "image-x-generic-symbolic"
+        }
+        "mp3" | "wav" | "ogg" | "oga" | "flac" | "m4a" | "opus" | "aac" => {
+            "audio-x-generic-symbolic"
+        }
+        "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v" => "video-x-generic-symbolic",
+        "pdf" | "doc" | "docx" | "odt" | "rtf" | "pages" | "epub" => "x-office-document-symbolic",
+        "xls" | "xlsx" | "ods" | "csv" | "tsv" | "numbers" => "x-office-spreadsheet-symbolic",
+        "ppt" | "pptx" | "odp" | "key" => "x-office-presentation-symbolic",
+        "ics" | "vcs" => "x-office-calendar-symbolic",
+        "vcf" => "x-office-address-book-symbolic",
+        "asc" | "gpg" | "pgp" | "sig" => "dialog-password-symbolic",
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" => {
+            "package-x-generic-symbolic"
+        }
+        "exe" | "msi" | "appimage" | "deb" | "rpm" | "flatpak" | "dmg" | "apk" => {
+            "application-x-executable-symbolic"
+        }
+        _ => "text-x-generic-symbolic",
+    })
 }
 
 /// Whether an attachment is a PDF.
 pub fn is_pdf(mime: &str, name: &str) -> bool {
     mime.eq_ignore_ascii_case("application/pdf") || name.to_ascii_lowercase().ends_with(".pdf")
-}
-
-/// The first lines of a text file; `None` for one that is not text after
-/// all (binary bytes in it).
-pub fn text(bytes: &[u8]) -> Option<String> {
-    let head = &bytes[..bytes.len().min(16 * 1024)];
-    if head.contains(&0) {
-        return None;
-    }
-    let text = String::from_utf8_lossy(head);
-    let lines: Vec<String> = text
-        .lines()
-        .take(TEXT_LINES)
-        .map(|l| {
-            let l = l.replace('\t', "    ");
-            match l.char_indices().nth(LINE_CHARS) {
-                Some((cut, _)) => format!("{}…", &l[..cut]),
-                None => l,
-            }
-        })
-        .collect();
-    let preview = lines.join("\n").trim_end().to_owned();
-    (!preview.is_empty()).then_some(preview)
 }
 
 /// Whether PDF previews can be made: `pdftoppm` is installed (looked
@@ -155,27 +148,35 @@ mod tests {
 
     #[test]
     fn kinds_of_attachments() {
-        assert!(is_text("text/plain", "notes"));
-        assert!(is_text("application/octet-stream", "data.CSV"));
-        assert!(!is_text("text/html", "page.html"));
-        assert!(!is_text("image/png", "a.png"));
-        assert!(!is_text("text/calendar", "attachment"));
-        assert!(!is_text("application/ics", "invite.ics"));
         assert!(is_pdf("application/octet-stream", "Invoice.PDF"));
-    }
-
-    #[test]
-    fn text_previews_show_the_first_lines() {
-        let long = "x".repeat(150);
-        let file = format!("one\n\ttwo\n{long}\n4\n5\n6\n7\n8\n9\n10\n11\n");
-        let preview = text(file.as_bytes()).unwrap();
-        let lines: Vec<&str> = preview.lines().collect();
-        assert_eq!(lines.len(), 10);
-        assert_eq!(lines[1], "    two");
-        assert_eq!(lines[2].chars().count(), 101);
-        assert!(lines[2].ends_with('…'));
-        assert_eq!(text(b"PK\x03\x04\0\0binary"), None);
-        assert_eq!(text(b"  \n\n"), None);
+        let icon = icon_name;
+        assert_eq!(icon("image/jpeg", "a"), "image-x-generic-symbolic");
+        assert_eq!(icon("application/pdf", "a"), "x-office-document-symbolic");
+        // The extension says more than a generic type.
+        assert_eq!(
+            icon("application/octet-stream", "Q3.XLSX"),
+            "x-office-spreadsheet-symbolic"
+        );
+        assert_eq!(
+            icon(
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "deck"
+            ),
+            "x-office-presentation-symbolic"
+        );
+        assert_eq!(
+            icon("text/calendar", "invite"),
+            "x-office-calendar-symbolic"
+        );
+        assert_eq!(
+            icon("application/zip", "logs.zip"),
+            "package-x-generic-symbolic"
+        );
+        assert_eq!(icon("text/html", "page.html"), "text-x-generic-symbolic");
+        assert_eq!(
+            icon("application/octet-stream", "README"),
+            "text-x-generic-symbolic"
+        );
     }
 
     #[tokio::test]

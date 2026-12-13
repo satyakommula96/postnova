@@ -174,6 +174,9 @@ impl App {
 
     pub(super) fn load_previews(&mut self) -> Task<Message> {
         const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
+        if !self.settings.attachment_previews {
+            return Task::none();
+        }
         let Ok(service) = self.service.clone() else {
             return Task::none();
         };
@@ -184,8 +187,7 @@ impl App {
             };
             for (i, a) in body.attachments.iter().enumerate() {
                 let key = (id, i);
-                let previewed = a.mime_type.starts_with("image/")
-                    || crate::previews::is_text(&a.mime_type, &a.name);
+                let previewed = a.mime_type.starts_with("image/");
                 if previewed && a.size <= MAX_PREVIEW_BYTES && self.previews_requested.insert(key) {
                     wanted.push(key);
                 }
@@ -194,14 +196,8 @@ impl App {
         Task::batch(wanted.into_iter().map(|(id, i)| {
             let service = service.clone();
             cosmic::task::future(async move {
-                use crate::previews::{self, Preview};
+                use crate::previews::Preview;
                 match service.attachment(id, i) {
-                    Ok((name, mime, bytes)) if previews::is_text(&mime, &name) => {
-                        match previews::text(&bytes) {
-                            Some(text) => Message::PreviewLoaded(id, i, Preview::Text(text)),
-                            None => Message::Done(Ok(())),
-                        }
-                    }
                     Ok((_, _, bytes)) => Message::PreviewLoaded(
                         id,
                         i,

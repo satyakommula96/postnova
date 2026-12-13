@@ -479,6 +479,11 @@ impl App {
                 self.settings.sender_logos = on;
                 self.settings.save();
             }
+            Message::SetAttachmentPreviews(on) => {
+                self.settings.attachment_previews = on;
+                self.settings.save();
+                return self.load_previews();
+            }
             Message::PhotoLoaded(email, pixels) => {
                 if let Some(pixels) = pixels {
                     let size = crate::logos::SIZE;

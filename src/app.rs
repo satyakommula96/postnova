@@ -563,6 +563,7 @@ pub enum Message {
     SetEmailTheme(usize),
     SetChatView(bool),
     SetSenderLogos(bool),
+    SetAttachmentPreviews(bool),
     OpenInTab(MessageId),
     ToggleMoveMenu,
     ShowAllMessages,

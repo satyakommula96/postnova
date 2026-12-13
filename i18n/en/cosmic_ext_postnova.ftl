@@ -338,6 +338,8 @@ email-theme-dark = Dark
 email-theme-match = Match app theme
 sender-logos = Sender logos
 sender-logos-hint = Downloads icons from senders' websites, which can tell them you read mail.
+attachment-previews = Attachment previews
+attachment-previews-hint = Shows pictures, and a PDF's first page when asked for. Off, attachments show an icon of their kind.
 older-messages = { $count ->
     [one] 1 older message
    *[other] { $count } older messages
