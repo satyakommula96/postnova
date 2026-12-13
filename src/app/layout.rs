@@ -650,6 +650,7 @@ impl App {
             folder_menu: self.folder_menu,
             width: self.settings.sidebar_width,
             queued: self.queued.len(),
+            photos: &self.photos,
         };
         let sidebar = || sidebar::view(folders());
         // Collapsed (☰): the folders as a column of icons beside the list.
