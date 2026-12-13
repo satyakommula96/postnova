@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The façade the UI talks to. Reads come from the local cache; anything
+//! that touches the network is async and reports progress as [`Event`]s.
+
+mod accounts;
+mod cache;
+mod calendar;
+mod drafts;
+mod messages;
+mod offline;
+mod outbox;
+mod push;
+mod sync;
+
+use crate::locked;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::sync::broadcast;
+
+use crate::backend::{Change, Connection, Credential, Flag};
+use crate::config::AccountConfig;
+use crate::db::Db;
+use crate::error::{Error, Result};
+use crate::events::Event;
+
+/// How long deleting a folder may take; Gmail is slow with large labels.
+const DELETE_FOLDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+use crate::models::*;
+use crate::parse;
+use crate::secrets::{Keyring, SecretStore};
+use crate::smtp;
+
+/// How many bodies to download ahead of time after each inbox sync, so the
+/// newest messages open instantly and get a preview line.
+const PREFETCH_BODIES: usize = 30;
+/// Folders other than the inbox sync over this many connections at once.
+const PARALLEL_SYNCS: usize = 3;
+/// Pooled sessions per account.
+const POOL_SIZE: usize = 4;
+/// A pooled session unused this long is checked with NOOP before reuse.
+const POOL_CHECK_AFTER: Duration = Duration::from_secs(60);
+/// Servers drop idle sessions after ~30 minutes; do not reuse older ones.
+const POOL_MAX_IDLE: Duration = Duration::from_secs(20 * 60);
+/// IDLE is re-issued this often; RFC 2177 asks for less than 29 minutes.
+const IDLE_REFRESH: Duration = Duration::from_secs(10 * 60);
+/// A connection that answered nothing for this long is taken for dead
+/// (a network change can leave it open but silent): the operation fails,
+/// the connection is dropped, and the next sync starts afresh.
+const NOOP_TIMEOUT: Duration = Duration::from_secs(15);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// One folder's full sync (with older mail, it may download thousands of
+/// headers).
+const FOLDER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Changes arriving together (e.g. several messages) are synced once.
+const IDLE_DEBOUNCE: Duration = Duration::from_millis(800);
+/// Inbox polling interval for servers without IDLE.
+const POLL_INTERVAL: Duration = Duration::from_secs(2 * 60);
+const RECONNECT_MIN: Duration = Duration::from_secs(5);
+const RECONNECT_MAX: Duration = Duration::from_secs(5 * 60);
+
+/// Idle sessions per account, with when each was last used.
+type SessionPool = HashMap<AccountId, Vec<(Connection, Instant)>>;
+
+/// Where [`MailService::move_messages`] puts messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Inbox,
+    Archive,
+    Junk,
+    Trash,
+    Folder(FolderId),
+}
+
+impl From<PendingDestination> for Destination {
+    fn from(d: PendingDestination) -> Self {
+        match d {
+            PendingDestination::Inbox => Self::Inbox,
+            PendingDestination::Archive => Self::Archive,
+            PendingDestination::Junk => Self::Junk,
+            PendingDestination::Trash => Self::Trash,
+            PendingDestination::Folder(id) => Self::Folder(id),
+        }
+    }
+}
+
+impl From<Destination> for PendingDestination {
+    fn from(d: Destination) -> Self {
+        match d {
+            Destination::Inbox => Self::Inbox,
+            Destination::Archive => Self::Archive,
+            Destination::Junk => Self::Junk,
+            Destination::Trash => Self::Trash,
+            Destination::Folder(id) => Self::Folder(id),
+        }
+    }
+}
+
+impl From<Flag> for PendingFlag {
+    fn from(f: Flag) -> Self {
+        match f {
+            Flag::Seen => Self::Seen,
+            Flag::Flagged => Self::Flagged,
+            Flag::Answered => Self::Answered,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct MailService {
+    db: Arc<Mutex<Db>>,
+    /// Logged-in IMAP sessions kept for reuse; a login costs about a second.
+    pool: Arc<Mutex<SessionPool>>,
+    /// Background inbox watchers (IDLE), one per account.
+    watchers: Arc<Mutex<HashMap<AccountId, tokio::task::JoinHandle<()>>>>,
+    /// Whether each account's server supports CONDSTORE.
+    condstore: Arc<Mutex<HashMap<AccountId, bool>>>,
+    /// Serializes OAuth token refreshes.
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    /// One sync at a time per account.
+    sync_locks: Arc<Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Stops the syncs under way (see [`Self::restart_syncs`]).
+    sync_restart: Arc<tokio::sync::Notify>,
+    secrets: Arc<dyn SecretStore>,
+    events: broadcast::Sender<Event>,
+    /// Wakes the outbox sender (a message was queued or is wanted now).
+    outbox_wake: Arc<tokio::sync::Notify>,
+    outbox_started: Arc<std::sync::atomic::AtomicBool>,
+    /// Addresses already looked up in their Web Key Directory this run,
+    /// so a composer does not ask their server again on every change.
+    wkd_tried: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// When each account's address books were last synced.
+    contacts_synced: Arc<Mutex<HashMap<AccountId, Instant>>>,
+    /// Accounts whose server files blocked senders' mail itself (Postnova's
+    /// Sieve script is active): the app's own rule leaves them alone.
+    server_filters: Arc<Mutex<std::collections::HashSet<AccountId>>>,
+    /// Accounts whose server filter was brought up to date this run.
+    filters_checked: Arc<Mutex<std::collections::HashSet<AccountId>>>,
+}
+
+impl MailService {
+    /// Opens the cache in the user's data directory with the system keyring.
+    pub fn open_default() -> Result<Self> {
+        let db = Db::open(&default_db_path())?;
+        let keyring = Keyring::new(db.keyring_name()?);
+        Ok(Self::with_db(db, Arc::new(keyring)))
+    }
+
+    pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self> {
+        Ok(Self::with_db(Db::open(path)?, secrets))
+    }
+
+    pub fn with_db(db: Db, secrets: Arc<dyn SecretStore>) -> Self {
+        Self {
+            db: Arc::new(Mutex::new(db)),
+            pool: Arc::default(),
+            watchers: Arc::default(),
+            condstore: Arc::default(),
+            refresh_lock: Arc::default(),
+            sync_locks: Arc::default(),
+            sync_restart: Arc::default(),
+            secrets,
+            events: broadcast::channel(64).0,
+            outbox_wake: Arc::default(),
+            outbox_started: Arc::default(),
+            wkd_tried: Arc::default(),
+            contacts_synced: Arc::default(),
+            server_filters: Arc::default(),
+            filters_checked: Arc::default(),
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+}
+
+fn is_gmail(account: &Account) -> bool {
+    account
+        .config
+        .imap
+        .host
+        .eq_ignore_ascii_case("imap.gmail.com")
+}
+
+pub fn default_db_path() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("postnova")
+        .join("mail.sqlite3")
+}
+
+/// `fut`, or [`Error::Timeout`] when it takes longer than `limit`.
+async fn within<T, E: Into<Error>>(
+    limit: Duration,
+    fut: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    tokio::time::timeout(limit, fut)
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(Into::into)
+}
+
+/// A sign-in that does not cover contacts or calendar (the boxes were left
+/// unticked on the consent screen, or the token predates them) is refused;
+/// say what to do about it rather than give a bare status code.
+/// The words of the emails to a meeting's guests (the subject's start,
+/// before the meeting's title).
+#[derive(Debug, Clone, Default)]
+pub struct InviteWording {
+    pub invitation: String,
+    pub updated: String,
+    pub cancelled: String,
+    /// Why a change counts as failed: the guests were not emailed.
+    pub not_sent: String,
+}
+
+/// A change to a calendar, for [`MailService::change_event`]. Calendars
+/// are given by their URL, as in [`crate::caldav::AgendaItem::calendar`].
+#[derive(Debug, Clone)]
+pub enum EventChange {
+    Create {
+        calendar: String,
+        draft: crate::calendar::edit::Draft,
+    },
+    Edit {
+        calendar: String,
+        uid: String,
+        /// Which occurrence of a recurring event was edited.
+        occurrence: Option<chrono::DateTime<chrono::Utc>>,
+        /// The start it was shown with.
+        shown: crate::calendar::When,
+        scope: crate::calendar::edit::Scope,
+        draft: crate::calendar::edit::Draft,
+    },
+    Delete {
+        calendar: String,
+        uid: String,
+        occurrence: Option<chrono::DateTime<chrono::Utc>>,
+        scope: crate::calendar::edit::Scope,
+    },
+}
+
+fn dav_denied(account: &Account, e: Error) -> Error {
+    match e {
+        Error::Dav(403) if account.config.auth.is_oauth() => {
+            Error::Auth("no access to contacts or calendar: sign in again and allow both".into())
+        }
+        e => e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::{MemoryStore, SecretStore};
+
+    #[test]
+    fn nothing_of_a_removed_account_carries_over_to_the_next() {
+        let secrets = Arc::new(MemoryStore::default());
+        let service = MailService::with_db(Db::in_memory().unwrap(), secrets.clone());
+        let config = crate::config::guess_config("Me", "me@example.org");
+        let account = locked(&service.db).insert_account(&config).unwrap();
+        secrets.set(account.id, "secret").unwrap();
+        locked(&service.contacts_synced).insert(account.id, Instant::now());
+        locked(&service.condstore).insert(account.id, true);
+        locked(&service.server_filters).insert(account.id);
+        locked(&service.filters_checked).insert(account.id);
+        service.remove_account(account.id).unwrap();
+        // Added again, it gets the same id: its contacts sync at once.
+        let again = locked(&service.db).insert_account(&config).unwrap();
+        assert_eq!(again.id, account.id);
+        assert!(locked(&service.contacts_synced).is_empty());
+        assert!(locked(&service.condstore).is_empty());
+        assert!(locked(&service.server_filters).is_empty());
+        assert!(locked(&service.filters_checked).is_empty());
+    }
+}

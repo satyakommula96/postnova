@@ -2,6 +2,7 @@
 
 //! IMAP access: connecting, listing folders and syncing them into the cache.
 
+use crate::locked;
 use std::collections::HashSet;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -30,13 +31,10 @@ const GMAIL_HEADER_QUERY: &str = "(UID FLAGS X-GM-LABELS INTERNALDATE BODY.PEEK[
 
 /// Whether the folder's account is on Gmail, which has labels.
 fn is_gmail(db: &std::sync::Mutex<Db>, folder: &Folder) -> bool {
-    db.lock()
-        .unwrap()
-        .account(folder.account_id)
-        .is_ok_and(|a| {
-            let host = a.config.imap.host.to_ascii_lowercase();
-            host.ends_with("gmail.com") || host.ends_with("googlemail.com")
-        })
+    locked(db).account(folder.account_id).is_ok_and(|a| {
+        let host = a.config.imap.host.to_ascii_lowercase();
+        host.ends_with("gmail.com") || host.ends_with("googlemail.com")
+    })
 }
 
 fn header_query(gmail: bool) -> &'static str {
@@ -552,21 +550,21 @@ pub async fn sync_folder(
     let mailbox = session.examine(&folder.path).await?;
     drain(session);
     if let Some(v) = mailbox.uid_validity {
-        db.lock().unwrap().set_uid_validity(folder.id, v)?;
+        locked(db).set_uid_validity(folder.id, v)?;
     }
     if mailbox.exists == 0 {
-        db.lock().unwrap().retain_uids(folder.id, &HashSet::new())?;
+        locked(db).retain_uids(folder.id, &HashSet::new())?;
         return Ok(0);
     }
 
-    let known_max = db.lock().unwrap().max_uid(folder.id)?;
+    let known_max = locked(db).max_uid(folder.id)?;
 
     // Flags of everything we already know, and which UIDs still exist.
     if let Some(max) = known_max {
         // Flags are re-read for the newest messages only: re-reading those of
         // a whole 20k-message folder (with older mail downloaded) on every
         // sync is what makes syncs slow.
-        let mut cached = db.lock().unwrap().uids(folder.id)?;
+        let mut cached = locked(db).uids(folder.id)?;
         cached.sort_unstable();
         let lowest = match cached.len().checked_sub(INITIAL_WINDOW as usize) {
             Some(i) if recent_flags => cached[i],
@@ -588,7 +586,7 @@ pub async fn sync_folder(
         // Messages inside our window that the cache lacks (e.g. a failed
         // insert, or one moved back here) are fetched again.
         let mut missing: Vec<u32> = {
-            let mut cache = db.lock().unwrap();
+            let mut cache = locked(db);
             cache.update_flags(folder.id, &flags)?;
             let removed = cache.retain_uids(folder.id, &alive)?;
             if removed > 0 {
@@ -613,7 +611,7 @@ pub async fn sync_folder(
             let fetches: Vec<_> =
                 uid_fetch_all(session, uid_set(&missing), header_query(gmail)).await?;
             let refetched: Vec<NewMessage> = fetches.iter().filter_map(header_from_fetch).collect();
-            db.lock().unwrap().insert_messages(folder.id, &refetched)?;
+            locked(db).insert_messages(folder.id, &refetched)?;
         }
     }
 
@@ -633,7 +631,7 @@ pub async fn sync_folder(
         .filter(|f| !known_max.is_some_and(|max| f.uid.is_some_and(|uid| uid <= max)))
         .filter_map(header_from_fetch)
         .collect();
-    db.lock().unwrap().insert_messages(folder.id, &new)?;
+    locked(db).insert_messages(folder.id, &new)?;
     tracing::info!(
         folder = folder.path,
         exists = mailbox.exists,
@@ -667,7 +665,7 @@ pub async fn sync_flags_since(
     since: u64,
 ) -> Result<usize> {
     let window = {
-        let uids = db.lock().unwrap().uids(folder.id)?;
+        let uids = locked(db).uids(folder.id)?;
         uids.iter().min().copied().zip(uids.iter().max().copied())
     };
     let Some((lowest, max)) = window else {
@@ -686,7 +684,7 @@ pub async fn sync_flags_since(
         .iter()
         .filter_map(|f| Some((f.uid?, flag_state(f))))
         .collect();
-    db.lock().unwrap().update_flags(folder.id, &flags)?;
+    locked(db).update_flags(folder.id, &flags)?;
     tracing::debug!(
         folder = folder.path,
         changed = flags.len(),
@@ -719,7 +717,7 @@ pub async fn search_and_cache(
     session.examine(&folder.path).await?;
     let found = session.uid_search(format!("{charset}{criteria}")).await?;
     drain(session);
-    let known: HashSet<u32> = db.lock().unwrap().uids(folder.id)?.into_iter().collect();
+    let known: HashSet<u32> = locked(db).uids(folder.id)?.into_iter().collect();
     let mut missing: Vec<u32> = found.into_iter().filter(|u| !known.contains(u)).collect();
     missing.sort_unstable_by(|a, b| b.cmp(a));
     missing.truncate(limit);
@@ -729,7 +727,7 @@ pub async fn search_and_cache(
     let fetches: Vec<_> = uid_fetch_all(session, uid_set(&missing), header_query(gmail)).await?;
     drain(session);
     let new: Vec<NewMessage> = fetches.iter().filter_map(header_from_fetch).collect();
-    db.lock().unwrap().insert_messages(folder.id, &new)?;
+    locked(db).insert_messages(folder.id, &new)?;
     tracing::info!(
         folder = folder.path,
         added = new.len(),
@@ -751,7 +749,7 @@ pub async fn backfill(
     let mailbox = session.examine(&folder.path).await?;
     drain(session);
     let total = mailbox.exists;
-    let have = db.lock().unwrap().uids(folder.id)?.len() as u32;
+    let have = locked(db).uids(folder.id)?.len() as u32;
     if have >= total {
         return Ok((0, total, total));
     }
@@ -766,8 +764,8 @@ pub async fn backfill(
         // Nothing more to get (the counts disagree): stop asking.
         return Ok((0, total, total));
     }
-    db.lock().unwrap().insert_messages(folder.id, &older)?;
-    let have = db.lock().unwrap().uids(folder.id)?.len() as u32;
+    locked(db).insert_messages(folder.id, &older)?;
+    let have = locked(db).uids(folder.id)?.len() as u32;
     tracing::debug!(folder = folder.path, have, total, "older mail downloaded");
     Ok((older.len(), have.min(total), total))
 }

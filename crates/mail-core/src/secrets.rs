@@ -3,6 +3,7 @@
 //! Account passwords. Stored in the desktop keyring (Secret Service), never in
 //! the database.
 
+use crate::locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -111,21 +112,19 @@ pub struct MemoryStore(Mutex<HashMap<AccountId, String>>);
 
 impl SecretStore for MemoryStore {
     fn set(&self, account: AccountId, secret: &str) -> Result<()> {
-        self.0.lock().unwrap().insert(account, secret.to_owned());
+        locked(&self.0).insert(account, secret.to_owned());
         Ok(())
     }
 
     fn get(&self, account: AccountId) -> Result<String> {
-        self.0
-            .lock()
-            .unwrap()
+        locked(&self.0)
             .get(&account)
             .cloned()
             .ok_or(Error::NotFound("password"))
     }
 
     fn delete(&self, account: AccountId) -> Result<()> {
-        self.0.lock().unwrap().remove(&account);
+        locked(&self.0).remove(&account);
         Ok(())
     }
 }

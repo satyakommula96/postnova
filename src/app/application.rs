@@ -195,11 +195,11 @@ impl cosmic::Application for App {
             }),
             Err(_) => Task::none(),
         };
-        let mailto = match (&flags.mailto, flags.open) {
-            (Some(url), _) => app.compose_mailto(url),
-            (None, Some(id)) => app.open_from_outside(id),
+        let mailto = match (&flags.mailto, flags.open, flags.calendar) {
+            (Some(url), ..) => app.compose_mailto(url),
+            (None, Some(id), _) => app.open_from_outside(id),
             _ if flags.compose => app.compose_new(),
-            _ if flags.calendar.is_some() => app.open_calendar_day(flags.calendar.unwrap()),
+            (.., Some(day)) => app.open_calendar_day(day),
             _ => Task::none(),
         };
         // `--quit` with nothing running: nothing to stop.
