@@ -1257,6 +1257,61 @@ async fn a_table_grows_past_its_height_to_hold_its_text() {
 }
 
 #[tokio::test]
+async fn the_page_colour_is_reported_for_the_room_around_it() {
+    let renderer = Renderer::new();
+    // Our default paper, with the email's margin taken away.
+    let plain = renderer
+        .render_all(
+            30,
+            "<style>body{margin:0!important}</style><p>Hi</p>".into(),
+            opts(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain.background, [255, 255, 255]);
+    // The email's own canvas colour.
+    let coloured = renderer
+        .render_all(
+            31,
+            r#"<html style="background:#123456"><body><p>Hi</p></body></html>"#.into(),
+            opts(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(coloured.background, [0x12, 0x34, 0x56]);
+    assert_eq!(pixel(&coloured, 2, 2)[..3], coloured.background);
+    // Dark mode: the darkened paper, as painted.
+    let dark = renderer
+        .render_all(
+            32,
+            "<p>Hi</p>".into(),
+            Options {
+                dark: true,
+                ..opts(false)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(pixel(&dark, 2, 2)[..3], dark.background);
+}
+
+#[tokio::test]
+async fn a_body_colour_fills_the_page() {
+    // Grey around a body with a margin, as in a browser, and reported as
+    // the page's colour for the room around it.
+    let page = Renderer::new()
+        .render_all(
+            33,
+            r#"<body style="margin:20px;background-color:#F2F2F4"><p>Hi</p></body>"#.into(),
+            opts(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.background, [0xF2, 0xF2, 0xF4]);
+    assert_eq!(pixel(&page, 2, 2)[..3], page.background);
+}
+
+#[tokio::test]
 async fn an_inline_block_table_wraps_its_text_to_its_box() {
     // Newsletters set a table `display: inline-block`; its text should wrap
     // inside the 300 px cell, not run on one line past the pane.
