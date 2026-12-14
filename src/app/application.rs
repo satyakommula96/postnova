@@ -42,7 +42,14 @@ impl cosmic::Application for App {
             confirm_remove: None,
             confirm_delete_folder: None,
             composer: None,
-            settings: Settings::load(),
+            settings: {
+                let mut settings = Settings::load();
+                // A width saved before the minimum was raised.
+                settings.sidebar_width = settings
+                    .sidebar_width
+                    .clamp(super::SIDEBAR_RANGE.0, super::SIDEBAR_RANGE.1);
+                settings
+            },
             settings_open: false,
             toasts: widget::toaster::Toasts::new(Message::CloseToast),
             search: String::new(),

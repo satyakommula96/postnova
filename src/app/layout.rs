@@ -656,7 +656,6 @@ impl App {
             },
             filter: &self.folder_filter,
             folder_menu: self.folder_menu,
-            width: self.settings.sidebar_width,
             queued: self.queued.len(),
             photos: &self.photos,
         };
