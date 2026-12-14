@@ -119,6 +119,20 @@ such as gnome-keyring needs to be running.
 | `i18n/` | Fluent translations |
 | `resources/` | Desktop entries and AppStream metadata (templates; `build.rs` adds translations into `target/xdgen/`), icons |
 
+## Translators
+
+[Fluent](https://projectfluent.org/) is used to translate Postnova. The
+translation files are in the [`i18n`](i18n) directory, one folder per
+language. To start a new translation, copy the English folder
+(`i18n/en`) to a folder named after the language's ISO 639-1 code (for
+example `i18n/ja`, or `i18n/pt-BR` for a regional variant), then
+translate each message in `cosmic_ext_postnova.ftl`. A message that
+needs no translation can be left out: it falls back to English.
+
+German, Spanish, French, Hindi, Italian, Dutch, Brazilian Portuguese and
+Swedish so far have only the launcher and app store text; the rest of
+the app is shown in English until it is translated.
+
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE).
