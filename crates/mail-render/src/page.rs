@@ -183,6 +183,11 @@ pub(crate) fn start(
 /// The fixes made to a laid-out document where Blitz's layout differs from
 /// a browser's, each followed by a new layout if it changed anything.
 fn fix_up(doc: &mut BaseDocument, expand: bool) {
+    // The body's colour fills the page, as in a browser.
+    if body_colour_fills_the_page(doc) {
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    }
+
     // `word-break: break-word` keeps words whole where they fit, as in
     // browsers, so columns are not squeezed to a few letters.
     if break_words_as_browsers(doc) > 0 {
@@ -421,30 +426,72 @@ pub(crate) fn finish(started: Started) -> (BaseDocument, Painting, Page) {
     (doc, painting, page)
 }
 
+/// The background colour of `node`, when it has an opaque one.
+fn background_of(node: &blitz_dom::Node) -> Option<[u8; 3]> {
+    use blitz_dom::CopyStyleGetters;
+    let styles = node.primary_styles()?;
+    let color = styles
+        .get_background_color()
+        .resolve_to_absolute(&styles.clone_color())
+        .into_srgb_legacy();
+    let [r, g, b, a] = color.raw_components().map(|c| c.clamp(0.0, 1.0));
+    (a > 0.0).then(|| [r, g, b].map(|c| (c * 255.0).round() as u8))
+}
+
+fn body_of(doc: &BaseDocument) -> Option<&blitz_dom::Node> {
+    doc.try_root_element()?.children.iter().find_map(|id| {
+        doc.get_node(*id).filter(|n| {
+            n.data
+                .is_element_with_tag_name(&blitz_dom::local_name!("body"))
+        })
+    })
+}
+
+/// A body's background fills the whole page, as in a browser, where it
+/// colours the canvas when the root element has none. Our root is white
+/// by default, which kept a grey newsletter's page white around its body.
+/// Returns whether it changed.
+pub(crate) fn body_colour_fills_the_page(doc: &mut BaseDocument) -> bool {
+    let Some(root) = doc.try_root_element() else {
+        return false;
+    };
+    let root_id = root.id;
+    if background_of(root) != Some([255, 255, 255]) {
+        return false;
+    }
+    let Some([r, g, b]) = body_of(doc).and_then(background_of) else {
+        return false;
+    };
+    if [r, g, b] == [255, 255, 255] {
+        return false;
+    }
+    let style = root
+        .element_data()
+        .and_then(|el| el.attr(blitz_dom::local_name!("style")))
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches(';')
+        .to_owned();
+    let name = blitz_dom::QualName::new(
+        None,
+        blitz_dom::Namespace::from(""),
+        blitz_dom::local_name!("style"),
+    );
+    doc.mutate().set_attribute(
+        root_id,
+        name,
+        &format!("{style};background-color:rgb({r},{g},{b}) !important"),
+    );
+    true
+}
+
 /// The colour the page is painted on, chosen as Blitz's painter does: the
 /// root element's background, or the body's when the root has none.
 fn canvas_color(doc: &BaseDocument, dark: bool) -> [u8; 3] {
-    use blitz_dom::CopyStyleGetters;
-    let color_of = |node: &blitz_dom::Node| {
-        let styles = node.primary_styles()?;
-        let color = styles
-            .get_background_color()
-            .resolve_to_absolute(&styles.clone_color())
-            .into_srgb_legacy();
-        let [r, g, b, a] = color.raw_components().map(|c| c.clamp(0.0, 1.0));
-        (a > 0.0).then(|| [r, g, b].map(|c| (c * 255.0).round() as u8))
-    };
-    let root = doc.try_root_element();
-    let color = root.and_then(color_of).or_else(|| {
-        root?.children.iter().find_map(|id| {
-            doc.get_node(*id)
-                .filter(|n| {
-                    n.data
-                        .is_element_with_tag_name(&blitz_dom::local_name!("body"))
-                })
-                .and_then(color_of)
-        })
-    });
+    let color = doc
+        .try_root_element()
+        .and_then(background_of)
+        .or_else(|| body_of(doc).and_then(background_of));
     let [r, g, b] = color.unwrap_or([255, 255, 255]);
     if dark {
         let mut pixel = [r, g, b, 255];
