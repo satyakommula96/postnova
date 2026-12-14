@@ -31,10 +31,9 @@ const REFRESH: Duration = Duration::from_secs(30);
 const RECENT: usize = 5;
 /// Coming events listed in the popup.
 const EVENTS: usize = 4;
-/// Postnova's own symbolic icon (an envelope): the icon theme's mail
-/// status icons are plain circles in COSMIC's theme.
+/// Postnova's icon, in its colours, as the app shows it.
 const ICON: &[u8] = include_bytes!(
-    "../../../resources/icons/hicolor/symbolic/apps/io.github.satyakommula96.Postnova-symbolic.svg"
+    "../../../resources/icons/hicolor/scalable/apps/io.github.satyakommula96.Postnova.svg"
 );
 
 fn main() -> cosmic::iced::Result {
@@ -175,8 +174,7 @@ impl cosmic::Application for Applet {
         let applet = &self.core.applet;
         let (size, _) = applet.suggested_size(true);
         let (h_pad, v_pad) = applet.suggested_padding(true);
-        let mut icon = widget::icon::from_svg_bytes(ICON);
-        icon.symbolic = true;
+        let icon = widget::icon::from_svg_bytes(ICON);
         let mut content = widget::row::with_capacity(2)
             .spacing(4)
             .align_y(Alignment::Center)
