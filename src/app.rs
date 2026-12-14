@@ -211,7 +211,9 @@ pub enum Splitter {
 
 /// Width of a draggable divider, in logical pixels.
 const SPLITTER: f32 = 7.0;
-const SIDEBAR_RANGE: (f32, f32) = (200.0, 440.0);
+// Below 240 px an account's address and longer folder names no longer
+// fit beside their icons.
+const SIDEBAR_RANGE: (f32, f32) = (240.0, 440.0);
 const LIST_MIN: f32 = 300.0;
 /// Room always left for the reader while resizing.
 const READER_MIN: f32 = 360.0;

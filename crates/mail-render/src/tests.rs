@@ -1310,3 +1310,25 @@ async fn a_body_colour_fills_the_page() {
     assert_eq!(page.background, [0xF2, 0xF2, 0xF4]);
     assert_eq!(pixel(&page, 2, 2)[..3], page.background);
 }
+
+#[tokio::test]
+async fn an_inline_block_table_wraps_its_text_to_its_box() {
+    // Newsletters set a table `display: inline-block`; its text should wrap
+    // inside the 300 px cell, not run on one line past the pane.
+    let words = "word ".repeat(80);
+    let html = format!(
+        r#"<body style="margin:0"><table width="300"><tr><td>
+           <table style="display:inline-block"><tr><td>{words}</td></tr></table>
+           </td></tr></table></body>"#
+    );
+    let page = renderer_page(html).await;
+    assert_eq!(page.width, 400, "no sideways scrolling");
+    assert!(page.height > 100, "the text wrapped, got {}", page.height);
+}
+
+async fn renderer_page(html: String) -> Page {
+    Renderer::new()
+        .render_all(40, html, opts(false))
+        .await
+        .unwrap()
+}
