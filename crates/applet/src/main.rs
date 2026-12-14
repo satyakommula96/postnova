@@ -241,8 +241,16 @@ impl cosmic::Application for Applet {
         if !self.running {
             tip.push_str(" (not running)");
         }
+        // The panel's window follows the button: kept at the icon's size,
+        // it cut off the icon's right edge and the unread count.
         applet
-            .applet_tooltip(button, tip, self.popup.is_some(), Message::Surface, None)
+            .autosize_window(applet.applet_tooltip(
+                button,
+                tip,
+                self.popup.is_some(),
+                Message::Surface,
+                None,
+            ))
             .into()
     }
 
