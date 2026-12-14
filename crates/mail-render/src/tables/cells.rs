@@ -197,11 +197,13 @@ pub(crate) fn stack_block_cells(doc: &mut BaseDocument) -> usize {
     targets.len()
 }
 
-/// In a browser a table cell's height is only its least height: taller
-/// content makes it taller. Blitz keeps it, and the content spills
-/// over what follows (Outlook newsletters give their text cells a fixed
-/// `height: 324.8pt`). Where the content is taller, such heights become
-/// least heights. Returns how many elements changed.
+/// In a browser a table's or table cell's height is only its least
+/// height: taller content makes it taller. Blitz keeps it, and the
+/// content spills over what follows (Outlook newsletters give their text
+/// cells a fixed `height: 324.8pt`; Kotak's footer links sit in a table
+/// of `height: 10px`, the next row painted over their lower half). Where
+/// the content is taller, such heights become least heights. Returns how
+/// many elements changed.
 pub(crate) fn cell_heights_as_least(doc: &mut BaseDocument) -> usize {
     use style::values::specified::box_::{Display, DisplayInside};
     let mut targets: Vec<(blitz_traits::node_id::NodeId, String)> = Vec::new();
@@ -213,7 +215,8 @@ pub(crate) fn cell_heights_as_least(doc: &mut BaseDocument) -> usize {
         // Cells only: Blitz places a row's cells relative to the table, so
         // a row's own box says nothing about what overflows it.
         let cell = display == Display::TableCell || display.inside() == DisplayInside::TableCell;
-        if !cell {
+        let table = node.flags.is_table_root();
+        if !cell && !table {
             continue;
         }
         let Some(px) = (match styles.get_position().height.clone() {
@@ -228,8 +231,17 @@ pub(crate) fn cell_heights_as_least(doc: &mut BaseDocument) -> usize {
         // Only where the content is taller: elsewhere the height is right
         // as it is (empty spacer rows keep theirs).
         let layout = node.final_layout();
-        let bottom = node
-            .children
+        // A table's cells are placed relative to it, whatever their row.
+        let content: Vec<blitz_traits::node_id::NodeId> = if table {
+            table_cells(doc, id)
+                .0
+                .into_iter()
+                .map(|(_, cell)| cell)
+                .collect()
+        } else {
+            node.children.to_vec()
+        };
+        let bottom = content
             .iter()
             .filter_map(|&c| doc.get_node(c))
             .filter(|c| c.is_element() || c.is_anonymous())
