@@ -1,6 +1,6 @@
 [package]
 name = "mail-core"
-version = "0.1.0"
+version.workspace = true
 description = "Accounts, sync, storage and sending for Postnova"
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-ext-postnova-applet"
-version = "0.1.0"
+version.workspace = true
 description = "COSMIC panel applet showing Postnova's unread count"
 edition.workspace = true
 license.workspace = true
