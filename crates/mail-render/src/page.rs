@@ -183,6 +183,14 @@ pub(crate) fn start(
 /// The fixes made to a laid-out document where Blitz's layout differs from
 /// a browser's, each followed by a new layout if it changed anything.
 fn fix_up(doc: &mut BaseDocument, expand: bool) {
+    // Tables set inline-block are laid out as inline tables, as in a
+    // browser, before anything measures them.
+    let tables = inline_block_tables(doc);
+    if !tables.is_empty() {
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+        clear_former_row_sizes(doc, &tables);
+    }
+
     // `word-break: break-word` keeps words whole where they fit, as in
     // browsers, so columns are not squeezed to a few letters.
     if break_words_as_browsers(doc) > 0 {
