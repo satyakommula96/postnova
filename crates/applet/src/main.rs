@@ -177,10 +177,19 @@ impl cosmic::Application for Applet {
         let (h_pad, v_pad) = applet.suggested_padding(true);
         let mut icon = widget::icon::from_svg_bytes(ICON);
         icon.symbolic = true;
+        let mut glyph = widget::icon(icon).size(size);
+        // Unread mail: the icon takes the accent colour, seen at a glance.
+        if self.mail.count > 0 {
+            glyph = glyph.class(cosmic::theme::Svg::Custom(std::rc::Rc::new(
+                |theme: &cosmic::Theme| cosmic::iced::widget::svg::Style {
+                    color: Some(theme.cosmic().accent_color().into()),
+                },
+            )));
+        }
         let mut content = widget::row::with_capacity(2)
             .spacing(4)
             .align_y(Alignment::Center)
-            .push(widget::icon(icon).size(size));
+            .push(glyph);
         if self.mail.count > 0 {
             content = content.push(applet.text(count_label(self.mail.count)));
         }
