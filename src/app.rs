@@ -552,6 +552,12 @@ pub enum Message {
     PageStrips(MessageId, u64, Result<mail_render::Strips, String>),
     /// A window's new width (only the main window's is used).
     WindowResized(cosmic::iced::window::Id, f32),
+    /// A window's display scale (physical pixels per logical pixel), as the
+    /// compositor sets it: asked for when the window opens, and told when it
+    /// changes (another monitor, another scale in the settings).
+    DisplayScale(cosmic::iced::window::Id, f32),
+    /// A window opened: its display scale is asked for.
+    WindowOpened(cosmic::iced::window::Id, f32),
     SetComposerWindow(bool),
     StartResize(Splitter),
     PointerMoved(f32),
@@ -665,6 +671,11 @@ pub struct App {
     subject_press: Option<(String, cosmic::iced::Point)>,
     subject_hover: cosmic::iced::Point,
     window_width: f32,
+    /// The main window's display scale (1.25 at 125%), which libcosmic's
+    /// own scale factor (an extra zoom, usually 1) does not include. Emails
+    /// are painted at both, one painted pixel per screen pixel: painted at
+    /// 1 and stretched by the compositor, their text came out uneven.
+    display_scale: f32,
     resizing: Option<Splitter>,
     recipients_open: HashSet<MessageId>,
     /// Reader width renders are made for; follows the real width once it

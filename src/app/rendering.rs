@@ -247,7 +247,7 @@ impl App {
         }
         let base = mail_render::Options {
             width: self.render_width,
-            scale: self.core.scale_factor(),
+            scale: self.core.scale_factor() * self.display_scale,
             allow_remote: false,
             dark: self.settings.email_theme.dark(cosmic::theme::is_dark()),
         };
