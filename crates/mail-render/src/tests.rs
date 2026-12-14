@@ -1231,3 +1231,27 @@ async fn a_centred_block_cell_is_centred_beside_an_empty_one() {
         left_of(&doc, "c")
     );
 }
+
+#[tokio::test]
+async fn a_table_grows_past_its_height_to_hold_its_text() {
+    // Kotak's footer: links in a table of `height: 10px`; what follows
+    // was painted over their lower half.
+    let doc = laid_out(
+        r#"<table width="600"><tr><td style="padding-top:20px">
+           <table id=t width="530" cellspacing="0" style="height:10px;font-size:16px">
+           <tr><td style="width:177px"><p style="margin:0">Copyright</p></td>
+           <td style="width:177px"><p style="margin:0">Disclaimer</p></td></tr></table>
+           </td></tr><tr><td id=after>after</td></tr></table>"#,
+        800,
+    );
+    let t = doc.get_element_by_id("t").unwrap();
+    let node = doc.get_node(t).unwrap();
+    let bottom = node.absolute_position(0.0, 0.0).y + node.final_layout().size.height;
+    assert!(
+        node.final_layout().size.height >= 16.0,
+        "{:?}",
+        node.final_layout().size
+    );
+    let after = doc.get_element_by_id("after").unwrap();
+    assert!(doc.get_node(after).unwrap().absolute_position(0.0, 0.0).y >= bottom - 1.0);
+}
