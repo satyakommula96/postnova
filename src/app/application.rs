@@ -73,6 +73,7 @@ impl cosmic::Application for App {
             subject_press: None,
             subject_hover: cosmic::iced::Point::ORIGIN,
             window_width: 1280.0,
+            display_scale: 1.0,
             resizing: None,
             recipients_open: HashSet::new(),
             render_width: 0,
@@ -331,7 +332,10 @@ impl cosmic::Application for App {
                 }
                 cosmic::iced::Event::Window(cosmic::iced::window::Event::Opened {
                     size, ..
-                }) => Some(Message::WindowResized(id, size.width)),
+                }) => Some(Message::WindowOpened(id, size.width)),
+                cosmic::iced::Event::Window(cosmic::iced::window::Event::Rescaled(scale)) => {
+                    Some(Message::DisplayScale(id, scale))
+                }
                 _ => None,
             }),
             // Windows do not close by themselves (see main.rs): close them

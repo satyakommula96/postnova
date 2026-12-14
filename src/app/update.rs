@@ -414,6 +414,19 @@ impl App {
             Message::PageStrips(id, generation, result) => {
                 return self.on_page_strips(id, generation, result);
             }
+            Message::WindowOpened(id, width) => {
+                let scale = cosmic::iced::window::scale_factor(id)
+                    .map(move |scale| cosmic::Action::App(Message::DisplayScale(id, scale)));
+                return Task::batch([self.update_inner(Message::WindowResized(id, width)), scale]);
+            }
+            Message::DisplayScale(id, scale) => {
+                // Painting follows the main window; pages re-render when
+                // their options change.
+                if self.core.main_window_id() == Some(id) && scale.is_finite() && scale > 0.0 {
+                    tracing::debug!(scale, "display scale");
+                    self.display_scale = scale;
+                }
+            }
             Message::WindowResized(id, width) => {
                 // The composer's window does not shape the main layout.
                 if self.core.main_window_id() != Some(id) {
