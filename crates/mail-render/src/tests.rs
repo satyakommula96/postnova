@@ -1255,3 +1255,25 @@ async fn a_table_grows_past_its_height_to_hold_its_text() {
     let after = doc.get_element_by_id("after").unwrap();
     assert!(doc.get_node(after).unwrap().absolute_position(0.0, 0.0).y >= bottom - 1.0);
 }
+
+#[tokio::test]
+async fn an_inline_block_table_wraps_its_text_to_its_box() {
+    // Newsletters set a table `display: inline-block`; its text should wrap
+    // inside the 300 px cell, not run on one line past the pane.
+    let words = "word ".repeat(80);
+    let html = format!(
+        r#"<body style="margin:0"><table width="300"><tr><td>
+           <table style="display:inline-block"><tr><td>{words}</td></tr></table>
+           </td></tr></table></body>"#
+    );
+    let page = renderer_page(html).await;
+    assert_eq!(page.width, 400, "no sideways scrolling");
+    assert!(page.height > 100, "the text wrapped, got {}", page.height);
+}
+
+async fn renderer_page(html: String) -> Page {
+    Renderer::new()
+        .render_all(40, html, opts(false))
+        .await
+        .unwrap()
+}

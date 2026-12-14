@@ -177,6 +177,87 @@ pub(crate) fn rtl_list_markers_inside(doc: &mut BaseDocument) -> usize {
     targets.len()
 }
 
+/// A table set `display: inline-block` (some newsletters do, to centre
+/// it) lost its table layout in Blitz: its cells kept their text on one
+/// line, however long, and the email grew sideways, past 4000 px. A
+/// browser sizes it as it would an inline table, so it gets `display:
+/// inline-table`. Returns the tables changed.
+pub(crate) fn inline_block_tables(doc: &mut BaseDocument) -> Vec<blitz_traits::node_id::NodeId> {
+    use blitz_traits::node_id::NodeId;
+    use style::values::specified::box_::Display;
+    let targets: Vec<(NodeId, String)> = doc
+        .tree()
+        .iter()
+        .filter_map(|(id, node)| {
+            if !node
+                .data
+                .is_element_with_tag_name(&blitz_dom::local_name!("table"))
+                || node.primary_styles()?.get_box().display != Display::InlineBlock
+            {
+                return None;
+            }
+            let style = node
+                .element_data()?
+                .attr(blitz_dom::local_name!("style"))
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(';')
+                .to_owned();
+            Some((id, format!("{style};display:inline-table !important")))
+        })
+        .collect();
+    let mut mutator = doc.mutate();
+    for (id, css) in &targets {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("style"),
+        );
+        mutator.set_attribute(*id, name, css);
+    }
+    targets.into_iter().map(|(id, _)| id).collect()
+}
+
+/// The row groups and rows of `tables` keep the size they had when the
+/// tables were laid out as blocks: Blitz lays out a table's cells and
+/// leaves its rows alone. Those sizes are cleared, as an ordinary table's
+/// rows have none, so they do not count towards the page's width.
+pub(crate) fn clear_former_row_sizes(
+    doc: &mut BaseDocument,
+    tables: &[blitz_traits::node_id::NodeId],
+) {
+    use style::values::specified::box_::Display;
+    let mut rows = Vec::new();
+    let mut todo: Vec<_> = tables
+        .iter()
+        .filter_map(|&t| doc.get_node(t))
+        .flat_map(|n| n.children.clone())
+        .collect();
+    while let Some(id) = todo.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        let shown = node.primary_styles().map(|s| s.get_box().display);
+        if matches!(
+            shown,
+            Some(
+                Display::TableRowGroup
+                    | Display::TableHeaderGroup
+                    | Display::TableFooterGroup
+                    | Display::TableRow
+            )
+        ) {
+            rows.push(id);
+            todo.extend(node.children.iter().copied());
+        }
+    }
+    for id in rows {
+        if let Some(node) = doc.get_node_mut(id) {
+            *node.final_layout_mut() = Default::default();
+        }
+    }
+}
+
 /// Blitz sizes an `inline-flex` or `inline-grid` box to its content on one
 /// line, however wide that is; a browser stops it at the width its
 /// container has, and the text inside wraps. Jira notifications set their
