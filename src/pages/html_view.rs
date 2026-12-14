@@ -17,7 +17,13 @@ pub enum PageState {
     Failed(String),
 }
 
+/// Room around an email, in its own background colour: emails that set
+/// their margin to 0 would otherwise have their text at the very edge.
+pub const PAPER_PADDING: f32 = 12.0;
+
 pub struct ReadyPage {
+    /// The colour the page is painted on, for the room around it.
+    pub background: cosmic::iced::Color,
     pub options: mail_render::Options,
     /// Layout width in CSS pixels, for finding links under the pointer.
     pub css_width: f32,
@@ -74,7 +80,10 @@ impl ReadyPage {
         // very tall page painted at a lower scale (to save memory) shows a
         // little smaller but sharp, rather than stretched and blurred.
         let scale = page.options.scale.max(0.5);
+        let [r, g, b] = page.background;
+        let background = cosmic::iced::Color::from_rgb8(r, g, b);
         let mut ready = Self {
+            background,
             css_width: page.width as f32 / page.scale.max(0.5),
             options: page.options,
             generation: page.generation,
@@ -441,11 +450,7 @@ pub fn view<'a>(
                 } else {
                     cosmic::iced::mouse::Interaction::Text
                 });
-            let paper_color = if page.options.dark {
-                cosmic::iced::Color::from_rgb8(30, 30, 30)
-            } else {
-                cosmic::iced::Color::WHITE
-            };
+            let paper_color = page.background;
             let paper = widget::container(clickable)
                 .class(cosmic::theme::Container::custom(move |_| {
                     cosmic::iced::widget::container::Style {
@@ -457,7 +462,11 @@ pub fn view<'a>(
                         ..Default::default()
                     }
                 }))
-                .padding(0);
+                // The whole width, so the page's colour reaches the card's
+                // edge on the right too (the page is painted in steps of
+                // 16 px, and leaves room for the scrollbar).
+                .width(Length::Fill)
+                .padding(PAPER_PADDING);
             column = column.push(paper);
             if page.truncated {
                 column = column.push(widget::text::caption(fl!("page-truncated")));
@@ -523,6 +532,7 @@ mod tests {
             blocked: 0,
             trackers: Vec::new(),
             truncated: false,
+            background: [255, 255, 255],
         })
     }
 

@@ -416,8 +416,43 @@ pub(crate) fn finish(started: Started) -> (BaseDocument, Painting, Page) {
         blocked: loader.blocked.load(Ordering::SeqCst),
         trackers: loader.trackers.sites.clone(),
         truncated: canvas.truncated,
+        background: canvas_color(&doc, options.dark),
     };
     (doc, painting, page)
+}
+
+/// The colour the page is painted on, chosen as Blitz's painter does: the
+/// root element's background, or the body's when the root has none.
+fn canvas_color(doc: &BaseDocument, dark: bool) -> [u8; 3] {
+    use blitz_dom::CopyStyleGetters;
+    let color_of = |node: &blitz_dom::Node| {
+        let styles = node.primary_styles()?;
+        let color = styles
+            .get_background_color()
+            .resolve_to_absolute(&styles.clone_color())
+            .into_srgb_legacy();
+        let [r, g, b, a] = color.raw_components().map(|c| c.clamp(0.0, 1.0));
+        (a > 0.0).then(|| [r, g, b].map(|c| (c * 255.0).round() as u8))
+    };
+    let root = doc.try_root_element();
+    let color = root.and_then(color_of).or_else(|| {
+        root?.children.iter().find_map(|id| {
+            doc.get_node(*id)
+                .filter(|n| {
+                    n.data
+                        .is_element_with_tag_name(&blitz_dom::local_name!("body"))
+                })
+                .and_then(color_of)
+        })
+    });
+    let [r, g, b] = color.unwrap_or([255, 255, 255]);
+    if dark {
+        let mut pixel = [r, g, b, 255];
+        darken(&mut pixel, 1, 0, 1, &[]);
+        [pixel[0], pixel[1], pixel[2]]
+    } else {
+        [r, g, b]
+    }
 }
 
 /// Paints up to `count` strips from where `painting` got to, by scrolling

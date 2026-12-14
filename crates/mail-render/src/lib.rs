@@ -154,6 +154,9 @@ pub struct Page {
     pub trackers: Vec<String>,
     /// The page was taller than the limit and was cut off.
     pub truncated: bool,
+    /// The colour the page is painted on (RGB), darkened in dark mode, for
+    /// the room around it.
+    pub background: [u8; 3],
 }
 
 impl std::fmt::Debug for Page {

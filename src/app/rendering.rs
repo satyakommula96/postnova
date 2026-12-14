@@ -18,7 +18,11 @@ impl App {
 
     pub(super) fn sheet_width_for(&self, pane: f32) -> f32 {
         let spacing = cosmic::theme::spacing();
-        (pane - f32::from(spacing.space_l) * 2.0 - f32::from(spacing.space_s) * 2.0 - 16.0)
+        (pane
+            - f32::from(spacing.space_l) * 2.0
+            - f32::from(spacing.space_s) * 2.0
+            - 16.0
+            - crate::pages::html_view::PAPER_PADDING * 2.0)
             .max(240.0)
     }
 
