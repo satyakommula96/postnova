@@ -1,6 +1,6 @@
 [package]
 name = "mail-render"
-version = "0.1.0"
+version.workspace = true
 description = "Renders email HTML and CSS to pixels without a browser engine"
 edition.workspace = true
 license.workspace = true

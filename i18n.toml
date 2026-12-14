@@ -2,3 +2,7 @@ fallback_language = "en"
 
 [fluent]
 assets_dir = "i18n"
+# The files' name (i18n/<language>/<domain>.ftl), not left to be worked
+# out from Cargo.toml, which the macros cannot read with a workspace
+# version.
+domain = "cosmic_ext_postnova"
