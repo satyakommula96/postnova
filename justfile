@@ -19,10 +19,10 @@ build-debug *args:
     cargo build {{args}}
 
 build-release *args:
-    cargo build --release -p {{name}} -p {{applet}} {{args}}
+    cargo build --release --locked -p {{name}} -p {{applet}} {{args}}
 
 run *args:
-    env RUST_BACKTRACE=full cargo run --release {{args}}
+    env RUST_BACKTRACE=full cargo run --release --locked {{args}}
 
 check:
     cargo fmt --all -- --check
@@ -59,13 +59,34 @@ build-vendored *args: vendor-extract
 clean-vendor:
     rm -rf .cargo vendor vendor.tar
 
-# Sets the version, commits and makes an annotated tag (push it to release)
+# Sets the version, commits and makes an annotated tag (push it to release).
+# Only Cargo.toml and Cargo.lock go into the release commit.
 tag version:
-    sed -i '0,/^version = ".*"/s//version = "{{version}}"/' Cargo.toml
-    cargo update --workspace --offline
-    git commit -am "Release {{version}}"
-    git tag -a "v{{version}}" -m "Postnova {{version}}"
-    @echo 'Now: git push && git push origin v{{version}}'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{quote(version)}}
+    tag="v$version"
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        echo "Not a version: $version (expected e.g. 0.6.0 or 0.6.0-rc.1)" >&2
+        exit 1
+    fi
+    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+        echo "$tag already exists." >&2
+        exit 1
+    fi
+    if [[ -n "$(git status --porcelain -- Cargo.toml Cargo.lock)" ]]; then
+        echo "Cargo.toml or Cargo.lock has uncommitted changes: commit or stash them first." >&2
+        exit 1
+    fi
+    sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
+    if ! cargo update --workspace --offline; then
+        echo "Cargo.lock could not be updated; the version change is undone." >&2
+        git restore -- Cargo.toml Cargo.lock
+        exit 1
+    fi
+    git commit -q --only -m "Release $version" -- Cargo.toml Cargo.lock
+    git tag -a "$tag" -m "Postnova $version"
+    echo "Tagged $tag. Now: git push && git push origin $tag"
 
 # AppImage (portable, for most distributions): target/appimage/*.AppImage.
 # Needs appimagetool (APPIMAGETOOL=path/to/appimagetool-x86_64.AppImage).
