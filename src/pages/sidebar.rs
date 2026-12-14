@@ -37,8 +37,6 @@ pub struct SidebarData<'a> {
     pub filter: &'a str,
     /// The folder whose menu (colours, Delete) is open.
     pub folder_menu: Option<FolderId>,
-    /// Current sidebar width, to shorten long names to fit.
-    pub width: f32,
     /// Messages waiting in the outbox.
     pub queued: usize,
     /// Address-book and directory photos, by address: an account whose
@@ -114,7 +112,7 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
     for account in d.accounts {
         let collapsed = d.collapsed.contains(&account.id) && filter.is_empty();
         let photo = d.photos.get(&account.config.email.to_lowercase());
-        list = list.push(account_row(account, photo, collapsed, d.width));
+        list = list.push(account_row(account, photo, collapsed));
         if collapsed {
             continue;
         }
@@ -238,12 +236,7 @@ fn account_row<'a>(
     account: &'a Account,
     photo: Option<&widget::image::Handle>,
     collapsed: bool,
-    width: f32,
 ) -> Element<'a, Message> {
-    // Room left for the text beside the chevron and avatar, in characters
-    // of caption text (about 6.5 px each). The margin is generous: wide
-    // letters (m, w, @) make an address longer than the estimate.
-    let fits = ((width - 120.0) / 6.5).max(10.0) as usize;
     let spacing = cosmic::theme::spacing();
     let [r, g, b] = account.color;
     let initials: String = account
@@ -282,14 +275,17 @@ fn account_row<'a>(
     };
     let names = widget::column::with_capacity(2)
         .push(
-            widget::text::heading(ellipsize(account.title(), fits * 5 / 6))
-                .wrapping(cosmic::iced::widget::text::Wrapping::None),
+            // One line each, ending in "…" where they do not fit.
+            widget::text::heading(account.title())
+                .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                .ellipsize(ONE_LINE)
+                .width(Length::Fill),
         )
         .push(
-            // One line, shortened to fit; if the estimate is off it breaks
-            // anywhere rather than running past the sidebar's edge.
-            widget::text::caption(ellipsize(&account.config.email, fits))
-                .wrapping(cosmic::iced::widget::text::Wrapping::WordOrGlyph),
+            widget::text::caption(&account.config.email)
+                .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                .ellipsize(ONE_LINE)
+                .width(Length::Fill),
         )
         .width(Length::Fill);
 
@@ -349,18 +345,15 @@ fn folder_row<'a>(
         .align_y(Alignment::Center)
         .push(glyph)
         .push(
-            // One line, cut off at its own edge so a long name never runs
-            // under the unread count.
-            widget::container(
-                if selected {
-                    widget::text::heading(label)
-                } else {
-                    widget::text::body(label)
-                }
-                .wrapping(cosmic::iced::widget::text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true),
+            // One line, ending in "…" before the unread count.
+            if selected {
+                widget::text::heading(label)
+            } else {
+                widget::text::body(label)
+            }
+            .wrapping(cosmic::iced::widget::text::Wrapping::None)
+            .ellipsize(ONE_LINE)
+            .width(Length::Fill),
         );
     if count > 0 {
         row = row.push(pill(count, selected));
@@ -621,6 +614,11 @@ fn menu_row<'a>(icon_name: &'static str, label: String, msg: Message) -> Element
 }
 
 /// Shortens text to `max` characters with an ellipsis.
+/// Text kept to one line, ending in "…" where it does not fit.
+const ONE_LINE: cosmic::iced::core::text::Ellipsize = cosmic::iced::core::text::Ellipsize::End(
+    cosmic::iced::core::text::EllipsizeHeightLimit::Lines(1),
+);
+
 pub fn ellipsize(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
