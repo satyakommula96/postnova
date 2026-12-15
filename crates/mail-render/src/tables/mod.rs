@@ -151,6 +151,23 @@ fn holds_table(doc: &BaseDocument, id: blitz_traits::node_id::NodeId) -> bool {
     })
 }
 
+/// Whether the element holds a table that asks for a fixed width
+/// (`<table width="480">`, `width:6.25in`); tables that take the room they are given
+/// (`width="100%"`, or none) do not count.
+fn holds_fixed_table(doc: &BaseDocument, id: blitz_traits::node_id::NodeId) -> bool {
+    doc.get_node(id).is_some_and(|n| {
+        n.children.iter().any(|&c| {
+            doc.get_node(c)
+                .and_then(|n| n.element_data())
+                .is_some_and(|el| {
+                    AsRef::<str>::as_ref(&el.name.local) == "table"
+                        && asked_width(doc, c).is_some_and(|w| absolute_px(&w).is_some())
+                })
+                || holds_fixed_table(doc, c)
+        })
+    })
+}
+
 /// The element's own `style` attribute, without its last `;`.
 fn own_style(doc: &BaseDocument, id: blitz_traits::node_id::NodeId) -> String {
     doc.get_node(id)

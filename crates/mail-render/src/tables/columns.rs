@@ -271,8 +271,8 @@ pub(super) fn cell_content_widths(
 /// the columns in proportion to how much more they could use. Blitz's
 /// grid gives the narrow columns all they want first, so the others are
 /// left a letter or two wide ("Trigger-ed", an address one syllable a
-/// line). Only tables without tables in their cells whose content fits
-/// at its narrowest; rows with spanning cells are left to follow the
+/// line). Only tables whose cells hold no fixed-width tables and whose
+/// content fits at its narrowest; rows with spanning cells are left to follow the
 /// others. Returns how many cells changed.
 pub(crate) fn share_column_widths(doc: &mut BaseDocument) -> usize {
     use blitz_dom::CopyStyleGetters;
@@ -324,9 +324,12 @@ pub(crate) fn share_column_widths(doc: &mut BaseDocument) -> usize {
                     .any(|a| el.attr(a.clone()).is_some_and(|v| v.trim() != "1"))
                 })
         };
+        // Tables inside cells are measured with the rest of the content,
+        // unless they ask for a width in pixels: those are left to the
+        // fix-ups for fixed-width tables.
         if rows
             .iter()
-            .any(|(_, list)| list.iter().any(|&c| holds_table(doc, c)))
+            .any(|(_, list)| list.iter().any(|&c| holds_fixed_table(doc, c)))
         {
             continue;
         }
@@ -373,13 +376,63 @@ pub(crate) fn share_column_widths(doc: &mut BaseDocument) -> usize {
             }
         }
         let (sum_least, sum_most) = (least.iter().sum::<f32>(), most.iter().sum::<f32>());
-        if sum_most <= room + 1.0 || sum_least >= room || sum_most - sum_least < 1.0 {
+        // Cells holding tables are measured less exactly: such tables are
+        // changed only where a column is narrower than its content.
+        let squeezed = first
+            .iter()
+            .zip(&least)
+            .any(|(&c, lo)| width(c) + 1.0 < *lo);
+        if !squeezed
+            && rows
+                .iter()
+                .any(|(_, list)| list.iter().any(|&c| holds_table(doc, c)))
+        {
             continue;
         }
-        let share = (room - sum_least) / (sum_most - sum_least);
-        let wanted: Vec<f32> = (0..columns)
-            .map(|i| least[i] + (most[i] - least[i]) * share)
-            .collect();
+        let wanted: Vec<f32> = if sum_most <= room + 1.0 {
+            // Everything fits on one line. Blitz may still leave a column
+            // narrower than its content (`<td width="0">` holding a
+            // button); only then each column gets its widest, and the
+            // room left over goes to them in proportion to it.
+            if !squeezed || sum_most < 1.0 {
+                continue;
+            }
+            // Columns that set a width (an avatar's 48px, a button's 0)
+            // keep their widest; the others share what is left.
+            let set: Vec<bool> = first
+                .iter()
+                .map(|&c| {
+                    // Any length (Outlook writes points), a percentage,
+                    // or 0.
+                    asked_width(doc, c).is_some_and(|w| {
+                        let w = w.trim().to_ascii_lowercase();
+                        absolute_px(&w).is_some()
+                            || w.ends_with('%')
+                            || w.strip_suffix("px").unwrap_or(&w).trim().parse::<f32>() == Ok(0.0)
+                    })
+                })
+                .collect();
+            let free: f32 = (0..columns).filter(|&i| !set[i]).map(|i| most[i]).sum();
+            if free >= 1.0 {
+                let grow = (room - (sum_most - free)) / free;
+                (0..columns)
+                    .map(|i| if set[i] { most[i] } else { most[i] * grow })
+                    .collect()
+            } else {
+                // Every column sets a width: as in a browser, the room
+                // left over goes to them all, in proportion.
+                let grow = room / sum_most;
+                most.iter().map(|m| m * grow).collect()
+            }
+        } else {
+            if sum_least >= room || sum_most - sum_least < 1.0 {
+                continue;
+            }
+            let share = (room - sum_least) / (sum_most - sum_least);
+            (0..columns)
+                .map(|i| least[i] + (most[i] - least[i]) * share)
+                .collect()
+        };
         if first
             .iter()
             .zip(&wanted)
