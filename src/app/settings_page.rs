@@ -90,6 +90,11 @@ impl App {
                 widget::toggler(self.settings.chat_view).on_toggle(Message::SetChatView),
             ))
             .add(widget::settings::item(
+                fl!("conversation-tree"),
+                widget::toggler(self.settings.conversation_tree)
+                    .on_toggle(Message::SetConversationTree),
+            ))
+            .add(widget::settings::item(
                 fl!("composer-window"),
                 widget::toggler(self.settings.composer_window)
                     .on_toggle(Message::SetComposerWindow),

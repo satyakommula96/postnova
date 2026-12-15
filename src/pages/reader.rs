@@ -65,6 +65,18 @@ pub struct Html<'a> {
 }
 use mail_core::compose::ReplyKind;
 
+/// How a conversation is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Messages one under another, older ones collapsed.
+    Stacked,
+    /// Chat bubbles (Settings › Chat-style conversations).
+    Chat,
+    /// The selected message alone, picked from a conversation's replies
+    /// in the message list.
+    Single,
+}
+
 pub fn view<'a>(
     selected: Option<&'a MessageSummary>,
     role: Option<FolderRole>,
@@ -72,8 +84,9 @@ pub fn view<'a>(
     bodies: &'a HashMap<MessageId, BodyState>,
     expanded: &'a HashSet<MessageId>,
     html: Html<'a>,
-    chat: bool,
+    layout: Layout,
 ) -> Element<'a, Message> {
+    let chat = layout == Layout::Chat;
     let spacing = cosmic::theme::spacing();
 
     let Some(head) = selected else {
@@ -104,7 +117,23 @@ pub fn view<'a>(
             spacing.space_l,
             spacing.space_l,
         ])
-        .push(subject_line(head, conversation.len(), html.subject_select));
+        .push(subject_line(
+            head,
+            if layout == Layout::Single {
+                1
+            } else {
+                conversation.len()
+            },
+            html.subject_select,
+        ));
+
+    if layout == Layout::Single {
+        page = page.push(message_panel(head, true, bodies.get(&head.id), html));
+        return widget::column::with_capacity(2)
+            .push(bar)
+            .push(widget::scrollable(page).height(Length::Fill))
+            .into();
+    }
 
     let latest = conversation.last().map(|m| m.id);
     if chat && !conversation.is_empty() {

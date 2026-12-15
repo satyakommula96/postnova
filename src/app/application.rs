@@ -35,6 +35,8 @@ impl cosmic::Application for App {
             conversation: Vec::new(),
             bodies: HashMap::new(),
             expanded: HashSet::new(),
+            threads: HashMap::new(),
+            tree_focus: None,
             syncing: HashMap::new(),
             form: None,
             notice: None,

@@ -948,3 +948,37 @@ fn uids_are_found_by_message_id_however_it_is_written() {
             .is_empty()
     );
 }
+
+#[test]
+fn replies_find_the_message_they_answer() {
+    let (mut db, _account, inbox) = setup();
+    let m = |uid, id: &str, refs: &[&str]| NewMessage {
+        message_id: Some(id.into()),
+        thread_key: Some("a".into()),
+        references: refs.iter().map(|r| r.to_string()).collect(),
+        ..msg(uid, 10 - uid as i64, false)
+    };
+    // a ← b ← c, and d answers a directly (its References list only a).
+    db.insert_messages(
+        inbox,
+        &[
+            m(1, "a", &[]),
+            m(2, "b", &["a"]),
+            m(3, "c", &["a", "b"]),
+            m(4, "d", &["a"]),
+        ],
+    )
+    .unwrap();
+    let convo = db
+        .conversation(db.threads(inbox, 10).unwrap()[0].id)
+        .unwrap();
+    let uid = |id: MessageId| convo.iter().find(|m| m.id == id).unwrap().uid;
+    let mut pairs: Vec<(u32, u32)> = db
+        .reply_parents(&convo)
+        .unwrap()
+        .into_iter()
+        .map(|(child, parent)| (uid(child), uid(parent)))
+        .collect();
+    pairs.sort_unstable();
+    assert_eq!(pairs, [(2, 1), (3, 2), (4, 1)]);
+}

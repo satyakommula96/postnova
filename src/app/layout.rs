@@ -554,6 +554,7 @@ impl App {
                 window: self.core.main_window_id(),
                 snoozed_view: self.active == Mailbox::Snoozed,
                 folders: &self.folders,
+                threads: self.settings.conversation_tree.then_some(&self.threads),
             },
         ));
         // While searching: look on the server for mail not downloaded yet.
@@ -629,7 +630,13 @@ impl App {
                         secure: &self.secure,
                         on_link: self.on_link,
                     },
-                    self.settings.chat_view,
+                    if self.tree_focus.is_some() {
+                        reader::Layout::Single
+                    } else if self.settings.chat_view {
+                        reader::Layout::Chat
+                    } else {
+                        reader::Layout::Stacked
+                    },
                 );
                 widget::container(content)
                     .width(Length::Fill)

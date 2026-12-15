@@ -711,6 +711,20 @@ impl App {
         Task::none()
     }
 
+    /// The messages of the conversation `head` shows in the list, in reply
+    /// order, with how deep each sits.
+    pub(super) fn thread_tree(&self, head: MessageId) -> Vec<(usize, MessageSummary)> {
+        let Ok(service) = &self.service else {
+            return Vec::new();
+        };
+        let convo = service.conversation(head).unwrap_or_default();
+        let parents = service.reply_parents(&convo).unwrap_or_default();
+        crate::pages::message_list::tree_order(&convo, &parents)
+            .into_iter()
+            .map(|(depth, i)| (depth, convo[i].clone()))
+            .collect()
+    }
+
     pub(super) fn on_open(&mut self, id: MessageId) -> Task<Message> {
         // Drafts open in the composer.
         let draft = self
@@ -739,6 +753,7 @@ impl App {
         };
         let before: HashSet<MessageId> = self.conversation.iter().map(|m| m.id).collect();
         self.conversation = service.conversation(id).unwrap_or_default();
+        self.tree_focus = None;
         // Rendered pages are kept for this and the previous
         // conversation (going back is instant), not every one seen.
         let now: HashSet<MessageId> = self.conversation.iter().map(|m| m.id).collect();

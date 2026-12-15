@@ -414,6 +414,14 @@ impl App {
                     }
             })
             .collect();
+        // Open trees of replies stay open when a new reply makes a
+        // different message the conversation's row.
+        let open_threads: Vec<_> = self
+            .threads
+            .keys()
+            .filter_map(|id| self.messages.iter().find(|m| m.id == *id))
+            .map(|m| (m.id, m.thread_key.clone(), m.folder_id))
+            .collect();
         let selected_thread = self
             .selected
             .and_then(|id| self.messages.iter().find(|m| m.id == id))
@@ -435,7 +443,21 @@ impl App {
         }
         self.picked
             .retain(|id| self.messages.iter().any(|m| m.id == *id));
+        self.threads.clear();
+        for (id, key, folder) in open_threads {
+            let head = self.messages.iter().find(|m| {
+                m.id == id || (key.is_some() && m.thread_key == key && m.folder_id == folder)
+            });
+            if let Some(head) = head.map(|m| m.id) {
+                let tree = self.thread_tree(head);
+                self.threads.insert(head, tree);
+            }
+        }
         let Some(id) = self.selected else { return };
+        // A reply picked in a tree stays shown.
+        if self.tree_focus == Some(id) {
+            return;
+        }
         // A new reply makes a different message the conversation's head.
         let head = self.messages.iter().find(|m| m.id == id).or_else(|| {
             let (key, folder) = selected_thread.as_ref()?;

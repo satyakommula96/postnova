@@ -385,6 +385,10 @@ pub enum Message {
     Open(MessageId),
     /// Show or hide one message of the open conversation.
     ToggleExpand(MessageId),
+    /// Open or close a conversation's tree of replies in the list.
+    ToggleThread(MessageId),
+    /// Show one message of an open tree of replies.
+    OpenInThread(MessageId),
     BodyLoaded(MessageId, Result<MessageBody, String>),
     BodiesLoaded(Vec<MessageBody>),
     SetUnread(MessageId, bool),
@@ -570,6 +574,7 @@ pub enum Message {
     SetCompactList(bool),
     SetEmailTheme(usize),
     SetChatView(bool),
+    SetConversationTree(bool),
     SetSenderLogos(bool),
     SetAttachmentPreviews(bool),
     OpenInTab(MessageId),
@@ -611,6 +616,10 @@ pub struct App {
     conversation: Vec<MessageSummary>,
     bodies: HashMap<MessageId, BodyState>,
     expanded: HashSet<MessageId>,
+    /// Conversations opened into trees of replies in the message list.
+    threads: crate::pages::message_list::Threads,
+    /// A reply picked in such a tree: the reader shows it alone.
+    tree_focus: Option<MessageId>,
     /// Syncs under way per account. A count, not a flag: a sync stopped
     /// for a new one may report after the new one has started.
     syncing: HashMap<AccountId, u32>,

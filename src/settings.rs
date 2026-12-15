@@ -32,6 +32,9 @@ pub struct Settings {
     /// Column widths in logical pixels, set by dragging the dividers.
     /// Show conversations as chat bubbles instead of stacked messages.
     pub chat_view: bool,
+    /// Show conversations as a tree of replies: pick one message to read
+    /// and answer.
+    pub conversation_tree: bool,
     /// Senders and domains whose remote images load automatically.
     pub trusted_image_senders: Vec<String>,
     pub trusted_image_domains: Vec<String>,
@@ -102,6 +105,7 @@ impl Default for Settings {
             compact_list: false,
             folders_collapsed: false,
             chat_view: false,
+            conversation_tree: false,
             trusted_image_senders: Vec::new(),
             trusted_image_domains: Vec::new(),
             sidebar_width: 270.0,

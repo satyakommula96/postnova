@@ -34,6 +34,58 @@ pub struct ListStyle<'a> {
     /// Every account's folders, for the colours picked for labels.
     pub folders:
         &'a std::collections::HashMap<mail_core::models::AccountId, Vec<mail_core::models::Folder>>,
+    /// Conversations shown as trees of replies (Settings › Conversation
+    /// tree): `None` when that is off; else the open ones, by the message
+    /// their row shows.
+    pub threads: Option<&'a Threads>,
+}
+
+/// The open conversations of the list, by the message their row shows:
+/// each message with how deep it sits in the tree of replies.
+pub type Threads = std::collections::HashMap<MessageId, Vec<(usize, MessageSummary)>>;
+
+/// How deep the tree goes before rows stop moving right.
+const TREE_DEPTH: usize = 6;
+
+/// The conversation in reply order: each message followed by its answers,
+/// oldest first, with how deep it sits. Indexes into `conversation`, which
+/// is oldest first. Messages answering none of the others start at the
+/// left.
+pub fn tree_order(
+    conversation: &[MessageSummary],
+    parents: &std::collections::HashMap<MessageId, MessageId>,
+) -> Vec<(usize, usize)> {
+    let index: std::collections::HashMap<MessageId, usize> = conversation
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.id, i))
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); conversation.len()];
+    let mut roots = Vec::new();
+    for (i, m) in conversation.iter().enumerate() {
+        match parents.get(&m.id).and_then(|p| index.get(p)) {
+            Some(&p) if p != i => children[p].push(i),
+            _ => roots.push(i),
+        }
+    }
+    let mut out = Vec::with_capacity(conversation.len());
+    let mut seen = vec![false; conversation.len()];
+    let mut stack: Vec<(usize, usize)> = roots.iter().rev().map(|&i| (0, i)).collect();
+    loop {
+        while let Some((depth, i)) = stack.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            out.push((depth, i));
+            stack.extend(children[i].iter().rev().map(|&c| (depth + 1, c)));
+        }
+        // Replies that only answer each other (a loop) are shown too.
+        match seen.iter().position(|s| !s) {
+            Some(i) => stack.push((0, i)),
+            None => break,
+        }
+    }
+    out
 }
 
 /// Downloaded sender logos, by organisation domain.
@@ -76,6 +128,7 @@ pub fn view<'a>(
         window,
         snoozed_view,
         folders,
+        threads,
     } = style;
     let spacing = cosmic::theme::spacing();
 
@@ -93,12 +146,15 @@ pub fn view<'a>(
         .into();
     }
 
-    let cards = messages.iter().map(|m| {
+    let cards = messages.iter().flat_map(|m| {
         let account = show_account
             .then(|| accounts.iter().find(|a| a.id == m.account_id))
             .flatten()
             .map(|a| (a.title(), a.color));
-        let highlighted = selected == Some(m.id) || picked.contains(&m.id);
+        let replies = threads.and_then(|t| t.get(&m.id));
+        // In an open conversation the selected reply is highlighted, not
+        // the conversation's row.
+        let highlighted = (selected == Some(m.id) && replies.is_none()) || picked.contains(&m.id);
         let check = selecting.then(|| picked.contains(&m.id));
         let labels: Vec<Label<'_>> = m
             .labels
@@ -122,6 +178,24 @@ pub fn view<'a>(
             None if compact => small_avatar(pictures, m.from.display(), &m.from.email),
             None => sender_avatar(pictures, m.from.display(), &m.from.email),
         };
+        // A conversation's row opens and closes its tree of replies.
+        let face = if threads.is_some() && m.thread_count > 1 && check.is_none() {
+            widget::row::with_capacity(2)
+                .spacing(spacing.space_xxs)
+                .align_y(Alignment::Center)
+                .push(
+                    widget::button::icon(icon::from_name(if replies.is_some() {
+                        "pan-down-symbolic"
+                    } else {
+                        "pan-end-symbolic"
+                    }))
+                    .on_press(Message::ToggleThread(m.id)),
+                )
+                .push(face)
+                .into()
+        } else {
+            face
+        };
         let item = if compact {
             compact_row(m, highlighted, account, width, face, labels)
         } else {
@@ -130,10 +204,21 @@ pub fn view<'a>(
         // Middle-click opens the message in a new tab; right-click shows
         // what can be done with it.
         let item = cosmic::iced::widget::mouse_area(item).on_middle_press(Message::OpenInTab(m.id));
-        widget::context_menu(item, Some(row_menu(m, snoozed_view)))
-            .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
-            .on_surface_action(Message::Surface)
-            .into()
+        let mut rows: Vec<Element<'a, Message>> = vec![
+            widget::context_menu(item, Some(row_menu(m, snoozed_view)))
+                .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
+                .on_surface_action(Message::Surface)
+                .into(),
+        ];
+        for (depth, reply) in replies.into_iter().flatten() {
+            rows.push(tree_row(
+                reply,
+                *depth,
+                selected == Some(reply.id),
+                pictures,
+            ));
+        }
+        rows
     });
 
     widget::scrollable(
@@ -143,6 +228,51 @@ pub fn view<'a>(
     )
     .height(Length::Fill)
     .into()
+}
+
+/// One message of an open conversation: indented under the one it
+/// answers, with its sender, first line and date. Clicking it shows that
+/// message alone, and Reply answers it.
+fn tree_row<'a>(
+    m: &'a MessageSummary,
+    depth: usize,
+    selected: bool,
+    pictures: Pictures<'_>,
+) -> Element<'a, Message> {
+    use cosmic::iced::widget::text::Wrapping;
+    let spacing = cosmic::theme::spacing();
+    let sender = m.from.display();
+    let sender = if m.unread {
+        widget::text::heading(sender.to_owned())
+    } else {
+        widget::text::body(sender.to_owned())
+    }
+    .wrapping(Wrapping::None);
+    let mut row = widget::row::with_capacity(6)
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center)
+        .push(
+            widget::space::horizontal()
+                .width(Length::Fixed((depth.min(TREE_DEPTH) as f32 + 1.0) * 16.0)),
+        );
+    if depth > 0 {
+        row = row.push(icon::from_name("mail-replied-symbolic").size(14));
+    }
+    let row = row
+        .push(small_avatar(pictures, m.from.display(), &m.from.email))
+        .push(widget::container(sender).max_width(180.0).clip(true))
+        .push(
+            widget::container(widget::text::caption(m.preview.as_str()).wrapping(Wrapping::None))
+                .width(Length::Fill)
+                .clip(true),
+        )
+        .push(widget::text::caption(short_date(m.date)).wrapping(Wrapping::None));
+    widget::button::custom(row)
+        .on_press(Message::OpenInThread(m.id))
+        .class(card_class(selected, m.unread))
+        .padding([spacing.space_xxs, spacing.space_s])
+        .width(Length::Fill)
+        .into()
 }
 
 /// The right-click menu of a message in the list.
@@ -901,6 +1031,24 @@ mod tests {
             labels: vec![],
             thread_count: 1,
         }
+    }
+
+    #[test]
+    fn replies_sit_under_the_message_they_answer() {
+        // 1 ← 2 ← 3, 1 ← 4; 5 answers nothing here; 6 and 7 answer each
+        // other (a loop) and still show.
+        let convo: Vec<MessageSummary> = (1..=7)
+            .map(|id| MessageSummary { id, ..summary() })
+            .collect();
+        let parents = std::collections::HashMap::from([(2, 1), (3, 2), (4, 1), (6, 7), (7, 6)]);
+        let order: Vec<(usize, i64)> = super::tree_order(&convo, &parents)
+            .into_iter()
+            .map(|(depth, i)| (depth, convo[i].id))
+            .collect();
+        assert_eq!(
+            order,
+            [(0, 1), (1, 2), (2, 3), (1, 4), (0, 5), (0, 6), (1, 7)]
+        );
     }
 
     #[test]
