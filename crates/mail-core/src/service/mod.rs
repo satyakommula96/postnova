@@ -63,7 +63,12 @@ const RECONNECT_MIN: Duration = Duration::from_secs(5);
 const RECONNECT_MAX: Duration = Duration::from_secs(5 * 60);
 
 /// Idle sessions per account, with when each was last used.
-type SessionPool = HashMap<AccountId, Vec<(Connection, Instant)>>;
+/// Each account's spare sessions, with when they were last used. Wall-clock
+/// time, not `Instant`: on Linux an `Instant` stands still while the
+/// computer sleeps, so a session used just before a night's suspend looked
+/// a second old on waking and was reused unchecked, long after the server
+/// dropped it (Gmail then answers `NO System Error`).
+type SessionPool = HashMap<AccountId, Vec<(Connection, std::time::SystemTime)>>;
 
 /// Where [`MailService::move_messages`] puts messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

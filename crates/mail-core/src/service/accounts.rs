@@ -147,7 +147,8 @@ impl MailService {
             let Some((mut session, last_used)) = pooled else {
                 break;
             };
-            let idle = last_used.elapsed();
+            // A clock set back counts as long idle: checked, not trusted.
+            let idle = last_used.elapsed().unwrap_or(Duration::MAX);
             if idle > POOL_MAX_IDLE {
                 continue;
             }
@@ -286,7 +287,7 @@ impl MailService {
         let mut pool = locked(&self.pool);
         let sessions = pool.entry(account).or_default();
         if sessions.len() < POOL_SIZE {
-            sessions.push((session, Instant::now()));
+            sessions.push((session, std::time::SystemTime::now()));
         }
     }
 }
