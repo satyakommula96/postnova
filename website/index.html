@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Postnova: private, fast email for the COSMIC™ desktop</title>
+<meta name="description" content="Postnova is a native email client for the COSMIC desktop, written in Rust: push mail, no JavaScript in your inbox, conversations, calendar and contacts, PGP and S/MIME.">
+<meta name="theme-color" content="#0b1612">
+<meta property="og:title" content="Postnova">
+<meta property="og:description" content="Private, fast email for the COSMIC™ desktop.">
+<meta property="og:image" content="https://postnova.satyakommula.com/assets/1-conversation.png">
+<meta property="og:url" content="https://postnova.satyakommula.com/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script src="/site.js" defer></script>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="Postnova home">
+      <img src="/assets/icon.svg" width="32" height="32" alt="">
+      <span>Postnova</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#tour">Tour</a>
+      <a href="#install">Install</a>
+      <a class="nav-gh" href="https://github.com/satyakommula96/postnova">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap">
+      <p class="eyebrow"><span class="dot"></span> <span data-version>Latest release</span> · free and open source</p>
+      <h1>Private, fast email<br>for the <span class="accent">COSMIC™</span> desktop.</h1>
+      <p class="lede">
+        Postnova is a native mail client written in Rust. Mail arrives the moment it is sent,
+        emails never run code, and everything stays on your computer.
+      </p>
+      <div class="cta">
+        <a class="btn btn-primary" href="#install">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/></svg>
+          Download for Linux
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/satyakommula96/postnova">View the source</a>
+      </div>
+      <figure class="shot hero-shot">
+        <img src="/assets/1-conversation.png" width="1200" height="800"
+             alt="Postnova's inbox: folders on the left, the message list, and a conversation open on the right">
+      </figure>
+    </div>
+  </section>
+
+  <section class="pillars">
+    <div class="wrap grid-3">
+      <article>
+        <div class="pill-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></div>
+        <h2>Private by design</h2>
+        <p>No JavaScript runs in your inbox. Remote images and tracking pixels wait until you
+          allow them, and remote fonts and style sheets never load. Passwords live in your
+          desktop keyring.</p>
+      </article>
+      <article>
+        <div class="pill-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg></div>
+        <h2>Fast, all the way down</h2>
+        <p>Written in Rust with its own HTML renderer. Push mail over IMAP IDLE, a local cache
+          for instant search, and an outbox that sends when you are back online.</p>
+      </article>
+      <article>
+        <div class="pill-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 21h8M12 18v3"/></svg></div>
+        <h2>At home on COSMIC</h2>
+        <p>Built with libcosmic, so it follows your theme, accent colour and layout. A panel
+          applet shows what is unread, and notifications let you act without switching windows.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="features" class="features">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">Features</p>
+        <h2>Everything you need for mail. Nothing you don't.</h2>
+      </header>
+      <div class="grid-3 feature-grid">
+        <article><h3>Conversations</h3><p>Replies gathered into one thread, as a stack, chat bubbles, or a tree that shows who answered whom.</p></article>
+        <article><h3>Search with operators</h3><p><code>from:</code>, <code>has:attachment</code>, <code>is:unread</code> and more, over everything downloaded, and on the server when you need it.</p></article>
+        <article><h3>Send later</h3><p>Schedule a message for the morning, undo a send, and keep writing offline: the outbox catches up.</p></article>
+        <article><h3>Calendar and invitations</h3><p>Accept or decline invitations in the message, and see your CalDAV calendars by month, week or day.</p></article>
+        <article><h3>Contacts</h3><p>Address books over CardDAV, with photos, and addresses that complete as you type.</p></article>
+        <article><h3>PGP and S/MIME</h3><p>Sign and encrypt through GnuPG, and see at a glance which messages were signed or sealed.</p></article>
+        <article><h3>One-click sign-in</h3><p>Continue with Google or Microsoft in the browser, or add any IMAP account with a password. Settings are found for you.</p></article>
+        <article><h3>Beautiful newsletters</h3><p>A renderer tuned for real email: tables, dark mode that keeps brand colours legible, and text that fits the pane.</p></article>
+        <article><h3>Yours to change</h3><p>Compact or roomy lists, filters on the server, folders and labels, keyboard shortcuts throughout.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section id="tour" class="tour">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">Tour</p>
+        <h2>See it in action.</h2>
+      </header>
+      <div class="tabs" role="tablist" aria-label="Screenshots">
+        <button role="tab" aria-selected="false" data-shot="1-conversation" data-alt="A conversation in the reader">Conversations</button>
+        <button role="tab" aria-selected="true" data-shot="2-newsletter" data-alt="A newsletter rendered in the reader">Newsletters</button>
+        <button role="tab" aria-selected="false" data-shot="3-invitation" data-alt="A calendar invitation with Accept and Decline">Invitations</button>
+        <button role="tab" aria-selected="false" data-shot="4-attachments" data-alt="Attachments shown as previews">Attachments</button>
+        <button role="tab" aria-selected="false" data-shot="5-calendar" data-alt="The calendar's month view">Calendar</button>
+        <button role="tab" aria-selected="false" data-shot="6-contacts" data-alt="The contacts page">Contacts</button>
+      </div>
+      <figure class="shot tour-shot">
+        <img id="tour-img" src="/assets/2-newsletter.png" width="1200" height="800" loading="lazy"
+             alt="A newsletter rendered in the reader">
+      </figure>
+      <noscript>
+        <div class="tour-fallback">
+          <img src="/assets/2-newsletter.png" width="1200" height="800" loading="lazy" alt="A newsletter rendered in the reader">
+          <img src="/assets/3-invitation.png" width="1200" height="800" loading="lazy" alt="A calendar invitation">
+          <img src="/assets/5-calendar.png" width="1200" height="800" loading="lazy" alt="The calendar">
+        </div>
+      </noscript>
+    </div>
+  </section>
+
+  <section id="install" class="install">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">Install</p>
+        <h2>Get Postnova.</h2>
+        <p class="section-lede">Free and open source for 64-bit Linux. Every download is on the
+          <a href="https://github.com/satyakommula96/postnova/releases/latest">latest release</a>, with checksums.</p>
+      </header>
+      <div class="grid-3 install-grid">
+        <article class="card">
+          <p class="tag">Pop!_OS, Ubuntu, Debian</p>
+          <h3>Debian package</h3>
+          <p>Includes the panel applet.</p>
+          <pre><code>sudo apt install ./cosmic-ext-postnova_*.deb</code></pre>
+          <a class="btn btn-primary btn-small" data-asset=".deb" href="https://github.com/satyakommula96/postnova/releases/latest">Download .deb</a>
+        </article>
+        <article class="card">
+          <p class="tag">Any distribution</p>
+          <h3>Flatpak</h3>
+          <p>Runtime from Flathub; keeps its own mail cache.</p>
+          <pre><code>flatpak install --user ./postnova-*.flatpak</code></pre>
+          <a class="btn btn-ghost btn-small" data-asset=".flatpak" href="https://github.com/satyakommula96/postnova/releases/latest">Download Flatpak</a>
+        </article>
+        <article class="card">
+          <p class="tag">No installation</p>
+          <h3>AppImage</h3>
+          <p>One file: make it executable and run it.</p>
+          <pre><code>chmod +x Postnova-*.AppImage</code></pre>
+          <a class="btn btn-ghost btn-small" data-asset=".AppImage" href="https://github.com/satyakommula96/postnova/releases/latest">Download AppImage</a>
+        </article>
+      </div>
+      <p class="note">Passwords are kept in the desktop keyring (Secret Service), so a keyring such as
+        gnome-keyring needs to be running. Prefer to build it yourself? See
+        <a href="https://github.com/satyakommula96/postnova#building">Building</a>.</p>
+    </div>
+  </section>
+
+  <section class="open">
+    <div class="wrap open-inner">
+      <div>
+        <h2>Made in the open.</h2>
+        <p>Postnova is GPL-3.0 software. Report a bug, suggest a feature, or translate it into
+          your language: the translations are plain Fluent files.</p>
+      </div>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://github.com/satyakommula96/postnova/issues/new">Report an issue</a>
+        <a class="btn btn-ghost" href="https://github.com/satyakommula96/postnova#translators">Translate</a>
+        <a class="btn btn-ghost" href="https://github.com/users/satyakommula96/projects/1">Roadmap</a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="brand">
+      <img src="/assets/icon.svg" width="24" height="24" alt="">
+      <span>Postnova</span>
+    </div>
+    <p>Postnova is an independent project. It is not affiliated with, endorsed by, or official
+      software of System76; COSMIC™ is a trademark of System76, used here only to name the
+      desktop Postnova is made for.</p>
+    <p><a href="https://github.com/satyakommula96/postnova/blob/main/LICENSE">GPL-3.0</a> ·
+      <a href="https://github.com/satyakommula96/postnova">Source code</a></p>
+  </div>
+</footer>
+
+</body>
+</html>
