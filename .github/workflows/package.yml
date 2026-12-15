@@ -9,6 +9,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Microsoft sign-in (Outlook.com, Microsoft 365) for everyone: the client
+  # ID of Postnova's app registration, built in. Desktop apps ship theirs;
+  # it is not a secret (see docs/oauth.md).
+  POSTNOVA_MICROSOFT_CLIENT_ID: 6c6e3d02-0dd8-42c6-aca1-c826a9a4e934
 
 jobs:
   deb:
