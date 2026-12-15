@@ -1375,3 +1375,32 @@ async fn a_zero_width_cell_grows_when_every_column_sets_a_width() {
     });
     assert!(!past_card, "the button ran past the card");
 }
+
+#[test]
+fn absurd_lengths_are_cut_down() {
+    let html = concat!(
+        r#"<style>td{font:“×” 1e9px;width:1e64%;background:url(a/123456789012px.png)}</style>"#,
+        r#"<table style="content:'→';width:10222222222222222222220%;margin:0 auto" width=99999999>"#,
+        r#"<tr><td style="width:30%">• A 1000000000% rise •</td></tr></table>"#,
+        r#"<img src="data:image/png;base64,9999999999px" height="1e40">"#,
+    );
+    assert_eq!(
+        html::sane_lengths(html),
+        concat!(
+            r#"<style>td{font:“×” 100000px;width:100000%;background:url(a/123456789012px.png)}</style>"#,
+            r#"<table style="content:'→';width:100000%;margin:0 auto" width=100000>"#,
+            r#"<tr><td style="width:30%">• A 1000000000% rise •</td></tr></table>"#,
+            r#"<img src="data:image/png;base64,9999999999px" height="100000">"#,
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_table_wider_than_any_number_lays_out() {
+    // Found by fuzzing: Blitz's layout overflowed to infinity and tripped
+    // an assertion.
+    let page =
+        renderer_page(r#"<table style="width:1e64%"><tr><td>a</td><td>b</td></tr></table>"#.into())
+            .await;
+    assert!(page.height > 0);
+}
