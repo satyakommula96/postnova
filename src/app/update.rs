@@ -579,6 +579,7 @@ impl App {
             Message::Resumed => {
                 // Connections from before the suspend are likely gone.
                 if let Ok(service) = self.service.clone() {
+                    service.forget_connections();
                     service.restart_syncs();
                     let rewatch = cosmic::task::future(async move {
                         service.rewatch_all();

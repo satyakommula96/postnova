@@ -142,6 +142,13 @@ impl MailService {
         }
     }
 
+    /// Drops every pooled connection: after the computer wakes up they are
+    /// likely dead. Done before the wake-up's syncs start, so none of them
+    /// takes one first.
+    pub fn forget_connections(&self) {
+        locked(&self.pool).clear();
+    }
+
     /// Restarts every inbox watcher, e.g. after the computer wakes up: an
     /// IDLE connection from before suspend may be silently dead.
     pub fn rewatch_all(&self) {
