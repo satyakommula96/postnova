@@ -429,28 +429,88 @@ async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
                 .await;
             continue;
         }
-        let (title, result) = match (get("code"), get("error")) {
-            (Some(code), _) => ("Signed in", Ok(code)),
-            (None, error) => (
-                "Sign-in failed",
-                Err(Error::Auth(format!(
-                    "sign-in was cancelled ({})",
-                    error.unwrap_or_else(|| "no code".into())
-                ))),
-            ),
+        let result = match (get("code"), get("error")) {
+            (Some(code), _) => Ok(code),
+            (None, error) => Err(Error::Auth(format!(
+                "sign-in was cancelled ({})",
+                error.as_deref().unwrap_or("no code")
+            ))),
         };
-        let page = format!(
-            "<!doctype html><meta charset=utf-8><title>{title}</title>\
-             <body style=\"font-family:sans-serif;text-align:center;margin-top:20vh\">\
-             <h1>{title}</h1><p>You can close this tab and return to Postnova.</p></body>"
+        let page = finished_page(
+            result.is_ok(),
+            get("error").as_deref(),
+            get("error_description").as_deref(),
         );
+        // The page loads nothing: its style and pictures are inline.
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n\
+             Cache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
             page.len()
         );
         let _ = stream.write_all(response.as_bytes()).await;
         return result;
     }
+}
+
+/// The page the browser shows when the provider sends it back: signed in,
+/// or why not, and that Postnova carries on from here.
+fn finished_page(signed_in: bool, error: Option<&str>, description: Option<&str>) -> String {
+    const CHECK: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>"#;
+    const CROSS: &str = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>"#;
+    let icon = include_str!(
+        "../../../resources/icons/hicolor/scalable/apps/io.github.satyakommula96.Postnova.svg"
+    );
+    // The SVG element alone, without the XML declaration before it.
+    let icon = icon[icon.find("<svg").unwrap_or(0)..].replacen("<svg", r#"<svg class="app""#, 1);
+    let (state, tone, badge, title, heading, text, next) = if signed_in {
+        (
+            "done",
+            "good",
+            CHECK,
+            "Signed in",
+            "You\u{2019}re signed in".to_owned(),
+            "Postnova has permission to read and send your mail.".to_owned(),
+            "<strong>Go back to Postnova</strong>: it is setting up your account. \
+             You can close this tab."
+                .to_owned(),
+        )
+    } else {
+        let why = match (error, description) {
+            (Some("access_denied"), _) => {
+                "Access wasn\u{2019}t allowed, so Postnova can\u{2019}t read your mail.".to_owned()
+            }
+            (_, Some(d)) if !d.trim().is_empty() => escape_html(d.trim()),
+            (Some(e), _) => format!("The provider answered \u{201c}{}\u{201d}.", escape_html(e)),
+            (None, _) => "The provider sent no sign-in code.".to_owned(),
+        };
+        (
+            "failed",
+            "bad",
+            CROSS,
+            "Sign-in didn\u{2019}t finish",
+            "Sign-in didn\u{2019}t finish".to_owned(),
+            why,
+            "<strong>Go back to Postnova</strong> to try again. You can close this tab.".to_owned(),
+        )
+    };
+    include_str!("signed_in.html")
+        .replace("{{TITLE}}", title)
+        .replace("{{STATE}}", state)
+        .replace("{{TONE}}", tone)
+        .replace("{{ICON}}", &icon)
+        .replace("{{BADGE}}", badge)
+        .replace("{{HEADING}}", &heading)
+        .replace("{{TEXT}}", &text)
+        .replace("{{NEXT}}", &next)
+}
+
+/// `s` safe to put in HTML text.
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn parse_query(target: &str) -> Vec<(String, String)> {
@@ -476,6 +536,22 @@ pub fn xoauth2(user: &str, access_token: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_finished_page_says_what_happened() {
+        let done = super::finished_page(true, None, None);
+        assert!(done.contains("signed in") && !done.contains("{{"));
+        assert!(done.contains("<svg class=\"app\"") && !done.contains("<?xml"));
+        let denied = super::finished_page(false, Some("access_denied"), None);
+        assert!(denied.contains("wasn\u{2019}t allowed"));
+        // What the provider says is shown as text, never as markup.
+        let failed = super::finished_page(false, Some("x"), Some("<b>bad</b> & worse"));
+        assert!(failed.contains("&lt;b&gt;bad&lt;/b&gt; &amp; worse") && !failed.contains("{{"));
+        if let Ok(dir) = std::env::var("POSTNOVA_PAGE_DIR") {
+            std::fs::write(format!("{dir}/done.html"), &done).unwrap();
+            std::fs::write(format!("{dir}/failed.html"), &denied).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn an_unreachable_provider_counts_as_offline() {
