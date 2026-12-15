@@ -1332,3 +1332,46 @@ async fn renderer_page(html: String) -> Page {
         .await
         .unwrap()
 }
+
+#[tokio::test]
+async fn a_zero_width_cell_grows_to_hold_its_button() {
+    // A people list: avatar, name, and a button in a `width="0"` cell,
+    // each built from nested tables without cell spacing. A browser widens
+    // the button's cell and narrows the name's; the button stays inside
+    // the 300 px card.
+    let html = r#"<body style="margin:0"><table cellspacing="0" cellpadding="0" width="300" style="width:300px;max-width:300px"><tr><td style="padding:0 24px">
+        <table cellspacing="0" cellpadding="0" width="100%"><tr>
+        <td width="48" style="width:48px"><table cellspacing="0" cellpadding="0" width="100%"><tr><td><img width="48" height="48" style="display:inline-block;width:48px;height:48px;background:#ddd"></td></tr></table></td>
+        <td style="padding-left:8px"><table cellspacing="0" cellpadding="0" width="100%"><tr><td><table cellspacing="0" cellpadding="0" width="auto"><tr><td>A name</td></tr></table></td></tr></table></td>
+        <td width="0" style="width:0px;padding-left:8px"><table cellspacing="0" cellpadding="0" width="100%"><tr><td align="right"><a style="display:inline-block"><table cellspacing="0" cellpadding="0" width="auto" style="border-collapse:separate"><tr><td style="white-space:nowrap;padding:7px 16px;border:1px solid #0000ff">View</td></tr></table></a></td></tr></table></td>
+        </tr></table></td></tr></table></body>"#;
+    let page = renderer_page(html.into()).await;
+    // Nothing blue (the button's border) right of the card.
+    let past_card = (300..page.width).any(|x| {
+        (0..page.height).any(|y| {
+            let p = pixel(&page, x, y);
+            p[2] > 150 && p[0] < 100
+        })
+    });
+    assert!(!past_card, "the button ran past the card");
+}
+
+#[tokio::test]
+async fn a_zero_width_cell_grows_when_every_column_sets_a_width() {
+    // As above, but every column sets a width (the name's 120px): the
+    // button still stays inside the card.
+    let html = r#"<body style="margin:0"><table cellspacing="0" cellpadding="0" width="300" style="width:300px;max-width:300px"><tr><td>
+        <table cellspacing="0" cellpadding="0" width="100%"><tr>
+        <td width="48"><table cellspacing="0" cellpadding="0" width="100%"><tr><td><img width="48" height="48" style="display:inline-block;width:48px;height:48px;background:#ddd"></td></tr></table></td>
+        <td width="120"><table cellspacing="0" cellpadding="0" width="100%"><tr><td>A name</td></tr></table></td>
+        <td width="0" style="width:0px"><table cellspacing="0" cellpadding="0" width="100%"><tr><td align="right"><a style="display:inline-block"><table cellspacing="0" cellpadding="0" width="auto" style="border-collapse:separate"><tr><td style="white-space:nowrap;padding:7px 16px;border:1px solid #0000ff">View</td></tr></table></a></td></tr></table></td>
+        </tr></table></td></tr></table></body>"#;
+    let page = renderer_page(html.into()).await;
+    let past_card = (300..page.width).any(|x| {
+        (0..page.height).any(|y| {
+            let p = pixel(&page, x, y);
+            p[2] > 150 && p[0] < 100
+        })
+    });
+    assert!(!past_card, "the button ran past the card");
+}
