@@ -49,7 +49,7 @@ jobs:
           workspaces: fuzz
           key: ${{ matrix.target }}
       - name: Corpus from earlier runs
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
