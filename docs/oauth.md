@@ -18,6 +18,13 @@ nothing needs typing. Typing the address works too.
 Without them, Gmail falls back to an app password and Microsoft accounts
 cannot be added.
 
+Release builds and the packages built from `main` (`release.yml`,
+`package.yml`) carry Postnova's Microsoft client ID, so Microsoft accounts
+sign in with no setup. A desktop app's client ID is not a secret: it ships
+inside the app. The app is registered for personal and work or school
+accounts, with the loopback redirect URIs `http://127.0.0.1` and
+`http://127.0.0.1/` on the *Mobile and desktop applications* platform.
+
 ## Google
 
 1. Google Cloud Console → APIs & Services → Library: enable the **CardDAV API**
