@@ -215,17 +215,24 @@ pub(crate) fn inline_block_tables(doc: &mut BaseDocument) -> Vec<blitz_traits::n
         );
         mutator.set_attribute(*id, name, css);
     }
-    targets.into_iter().map(|(id, _)| id).collect()
+    drop(mutator);
+    let tables: Vec<NodeId> = targets.into_iter().map(|(id, _)| id).collect();
+    // Laid out as blocks, the row groups and rows list their children for
+    // layout; as a table, the table lays those out itself. Lists left over
+    // would name children that now belong to the table.
+    for id in table_rows(doc, &tables) {
+        if let Some(node) = doc.get_node_mut(id) {
+            *node.layout_children.borrow_mut() = None;
+        }
+    }
+    tables
 }
 
-/// The row groups and rows of `tables` keep the size they had when the
-/// tables were laid out as blocks: Blitz lays out a table's cells and
-/// leaves its rows alone. Those sizes are cleared, as an ordinary table's
-/// rows have none, so they do not count towards the page's width.
-pub(crate) fn clear_former_row_sizes(
-    doc: &mut BaseDocument,
+/// The row groups and rows inside `tables`.
+fn table_rows(
+    doc: &BaseDocument,
     tables: &[blitz_traits::node_id::NodeId],
-) {
+) -> Vec<blitz_traits::node_id::NodeId> {
     use style::values::specified::box_::Display;
     let mut rows = Vec::new();
     let mut todo: Vec<_> = tables
@@ -251,7 +258,18 @@ pub(crate) fn clear_former_row_sizes(
             todo.extend(node.children.iter().copied());
         }
     }
-    for id in rows {
+    rows
+}
+
+/// The row groups and rows of `tables` keep the size they had when the
+/// tables were laid out as blocks: Blitz lays out a table's cells and
+/// leaves its rows alone. Those sizes are cleared, as an ordinary table's
+/// rows have none, so they do not count towards the page's width.
+pub(crate) fn clear_former_row_sizes(
+    doc: &mut BaseDocument,
+    tables: &[blitz_traits::node_id::NodeId],
+) {
+    for id in table_rows(doc, tables) {
         if let Some(node) = doc.get_node_mut(id) {
             *node.final_layout_mut() = Default::default();
         }
