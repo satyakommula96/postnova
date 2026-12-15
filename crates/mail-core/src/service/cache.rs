@@ -251,6 +251,15 @@ impl MailService {
         locked(&self.db).search(query, limit)
     }
 
+    /// The message each message of a conversation replies to, within it
+    /// (see [`crate::db::Db::reply_parents`]).
+    pub fn reply_parents(
+        &self,
+        conversation: &[MessageSummary],
+    ) -> Result<std::collections::HashMap<MessageId, MessageId>> {
+        locked(&self.db).reply_parents(conversation)
+    }
+
     /// All messages of a conversation, oldest first.
     pub fn conversation(&self, id: MessageId) -> Result<Vec<MessageSummary>> {
         locked(&self.db).conversation(id)

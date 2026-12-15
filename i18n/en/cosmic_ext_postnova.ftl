@@ -201,6 +201,7 @@ details = Details
 hide-details = Hide details
 show-original = Show original
 chat-view = Chat-style conversations
+conversation-tree = Conversations as trees of replies in the list
 filter = Filter
 filter-all = All
 filter-unread = Unread

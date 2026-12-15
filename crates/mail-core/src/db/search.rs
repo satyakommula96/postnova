@@ -3,6 +3,7 @@
 //! Full-text search and conversations.
 
 use super::*;
+use std::collections::HashMap;
 
 impl Db {
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<MessageSummary>> {
@@ -153,5 +154,50 @@ impl Db {
             }
         }
         Ok(out)
+    }
+
+    /// The message each message of `conversation` replies to, when that
+    /// one is in the conversation too: of the messages it references
+    /// (`In-Reply-To`, `References`), the newest that is not newer than
+    /// itself. Messages that reference none of the others are left out.
+    pub fn reply_parents(
+        &self,
+        conversation: &[MessageSummary],
+    ) -> Result<HashMap<MessageId, MessageId>> {
+        let mut parents = HashMap::new();
+        if conversation.len() < 2 {
+            return Ok(parents);
+        }
+        let by_id: HashMap<String, &MessageSummary> = conversation
+            .iter()
+            .filter_map(|m| Some((m.message_id.as_deref()?.to_lowercase(), m)))
+            .collect();
+        let list = vec!["?"; conversation.len()].join(",");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT message_id, ref FROM refs WHERE message_id IN ({list})"
+        ))?;
+        let ids: Vec<MessageId> = conversation.iter().map(|m| m.id).collect();
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((r.get::<_, MessageId>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let date_of: HashMap<MessageId, &MessageSummary> =
+            conversation.iter().map(|m| (m.id, m)).collect();
+        let mut best: HashMap<MessageId, &MessageSummary> = HashMap::new();
+        for row in rows {
+            let (id, reference) = row?;
+            let (Some(child), Some(&parent)) =
+                (date_of.get(&id), by_id.get(&reference.to_lowercase()))
+            else {
+                continue;
+            };
+            if parent.id == id || parent.date > child.date {
+                continue;
+            }
+            if best.get(&id).is_none_or(|b| parent.date > b.date) {
+                best.insert(id, parent);
+            }
+        }
+        parents.extend(best.into_iter().map(|(id, p)| (id, p.id)));
+        Ok(parents)
     }
 }

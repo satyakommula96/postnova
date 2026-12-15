@@ -660,6 +660,25 @@ impl App {
                 }
             }
             Message::Open(id) => return self.on_open(id),
+            Message::ToggleThread(head) => {
+                if self.threads.remove(&head).is_none() {
+                    let tree = self.thread_tree(head);
+                    self.threads.insert(head, tree);
+                }
+            }
+            Message::OpenInThread(id) => {
+                let open = self.on_open(id);
+                self.tree_focus = Some(id);
+                return Task::batch([open, self.load_body(id)]);
+            }
+            Message::SetConversationTree(on) => {
+                self.settings.conversation_tree = on;
+                self.settings.save();
+                if !on {
+                    self.threads.clear();
+                    self.tree_focus = None;
+                }
+            }
             Message::ToggleExpand(id) => {
                 if !self.expanded.remove(&id) {
                     self.expanded.insert(id);
