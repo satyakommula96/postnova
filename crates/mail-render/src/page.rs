@@ -149,7 +149,9 @@ pub(crate) fn start(
     // swallows the rest of its block). Anything before them stops that.
     let source = format!(
         "<!---->{}",
-        color_emoji(&word_break_opportunities(&without_remote_styles(html)))
+        color_emoji(&word_break_opportunities(&sane_lengths(
+            &without_remote_styles(html),
+        )))
     );
     let mut doc = HtmlDocument::from_html(&source, config).into_inner();
 

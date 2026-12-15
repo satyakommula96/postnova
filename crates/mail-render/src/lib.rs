@@ -36,7 +36,7 @@ mod worker;
 
 use boxes::*;
 use dark::*;
-use html::{color_emoji, without_remote_styles, word_break_opportunities};
+use html::{color_emoji, sane_lengths, without_remote_styles, word_break_opportunities};
 pub use html::{for_browser, inline_cid_images};
 
 /// Lays `html` out at `width` and paints it, as the reader does, but on

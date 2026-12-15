@@ -224,6 +224,142 @@ fn local_css(css: &str) -> String {
     out
 }
 
+/// Lengths no email means, bigger than this, are made this: a table
+/// `1e64%` wide overflows Blitz's layout to infinity.
+const MOST_LENGTH: f64 = 100_000.0;
+
+/// `html` with absurd lengths (`width:1e64%`) cut down to
+/// [`MOST_LENGTH`], in `<style>` elements and in `style`, `width` and
+/// `height` attributes. Text and links are left as they are.
+pub(crate) fn sane_lengths(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find('<') {
+        let start = at + found;
+        let Some(end) = lower[start..].find('>').map(|i| start + i + 1) else {
+            break;
+        };
+        out.push_str(&html[at..start]);
+        out.push_str(&sane_attributes(&html[start..end]));
+        at = end;
+        if lower[start..].starts_with("<style") {
+            let close = lower[at..].find("</style").map_or(html.len(), |i| at + i);
+            out.push_str(&sane_css(&html[at..close], true));
+            at = close;
+        }
+    }
+    out.push_str(&html[at..]);
+    out
+}
+
+/// A tag with the values of its `style`, `width` and `height` attributes
+/// made sane.
+fn sane_attributes(tag: &str) -> String {
+    let lower = tag.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(tag.len());
+    let mut at = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let name = ["style", "width", "height"]
+            .into_iter()
+            .find(|n| bytes[i..].starts_with(n.as_bytes()));
+        let after_space = i > 0 && bytes[i - 1].is_ascii_whitespace();
+        let Some(name) = name.filter(|_| after_space) else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + name.len();
+        while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b'=') {
+            i = j;
+            continue;
+        }
+        j += 1;
+        while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+            j += 1;
+        }
+        let (start, end) = match bytes.get(j) {
+            Some(&q @ (b'"' | b'\'')) => {
+                let end = lower[j + 1..]
+                    .find(q as char)
+                    .map_or(tag.len(), |e| j + 1 + e);
+                (j + 1, end)
+            }
+            _ => {
+                let end = lower[j..]
+                    .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                    .map_or(tag.len(), |e| j + e);
+                (j, end)
+            }
+        };
+        out.push_str(&tag[at..start]);
+        out.push_str(&sane_css(&tag[start..end], name == "style"));
+        at = end;
+        i = end.max(i + 1);
+    }
+    out.push_str(&tag[at..]);
+    out
+}
+
+/// `css` with numbers bigger than [`MOST_LENGTH`] cut down to it. In
+/// style sheets and `style` attributes (`units`) only numbers with a unit
+/// or `%` count, and none inside `url(...)`; in `width` and `height`
+/// attributes, all.
+fn sane_css(css: &str, units: bool) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut at = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if units && bytes.len() - i >= 4 && bytes[i..i + 4].eq_ignore_ascii_case(b"url(") {
+            i = css[i..].find(')').map_or(bytes.len(), |e| i + e + 1);
+            continue;
+        }
+        let before = i.checked_sub(1).map(|b| bytes[b]);
+        let starts = bytes[i].is_ascii_digit()
+            && !before.is_some_and(|b| b.is_ascii_alphanumeric() || b"#_.-/+".contains(&b));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        if bytes.get(j) == Some(&b'.') && bytes.get(j + 1).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+            while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+        }
+        if matches!(bytes.get(j), Some(b'e' | b'E')) {
+            let k = j + usize::from(matches!(bytes.get(j + 1), Some(b'+' | b'-'))) + 1;
+            if bytes.get(k).is_some_and(u8::is_ascii_digit) {
+                j = k;
+                while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+            }
+        }
+        let unit = bytes
+            .get(j)
+            .is_some_and(|&b| b == b'%' || b.is_ascii_alphabetic());
+        let huge = css[i..j].parse::<f64>().is_ok_and(|v| v > MOST_LENGTH);
+        if huge && (unit || !units) {
+            out.push_str(&css[at..i]);
+            out.push_str(&MOST_LENGTH.to_string());
+            at = j;
+        }
+        i = j;
+    }
+    out.push_str(&css[at..]);
+    out
+}
+
 /// `html` with each `<wbr>` (a place a long word may break) made a
 /// zero-width space, which Blitz breaks at: it ignores the element, so
 /// words split with it (a long error, a path) could not wrap. Copied text
