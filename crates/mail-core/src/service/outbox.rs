@@ -219,7 +219,11 @@ impl MailService {
         let credential = self.credential(&account).await?;
         let mut session = Connection::connect_with(&account.config, &credential, None).await?;
 
-        if !within(COMMAND_TIMEOUT, session.supports_push()).await? {
+        let push = within(COMMAND_TIMEOUT, session.supports_push()).await?;
+        // Said before the inbox sync below, which may have to wait for a
+        // sync stuck on a dead connection.
+        self.emit(Event::Reached(id));
+        if !push {
             tracing::info!(
                 account = id,
                 every_s = POLL_INTERVAL.as_secs(),

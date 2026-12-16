@@ -16,25 +16,18 @@ impl App {
             }
             Event::SyncFinished(id) => {
                 self.sync_ended(id);
-                // Back online: the offline bar goes, retries stop.
-                if self.offline.remove(&id) && self.offline.is_empty() {
-                    self.retry_after = None;
-                    self.retry_gen += 1;
-                }
+                self.came_online(id);
             }
             Event::SyncOffline(id) => {
                 self.sync_ended(id);
-                self.offline.insert(id);
-                return self.retry_later();
+                return self.went_offline(id);
             }
+            Event::Reached(id) => return self.on_reached(id),
             Event::SyncFailed(id, error) => {
                 self.sync_ended(id);
                 // The server answered, so not offline: the error is
                 // shown instead of a bar promising retries.
-                if self.offline.remove(&id) && self.offline.is_empty() {
-                    self.retry_after = None;
-                    self.retry_gen += 1;
-                }
+                self.came_online(id);
                 let name = self
                     .accounts
                     .iter()
@@ -209,23 +202,6 @@ impl App {
             None => {}
         }
         Task::none()
-    }
-
-    pub(super) fn on_retry_now(&mut self) -> Task<Message> {
-        self.retry_gen += 1;
-        // A sync stuck on a dead connection gives way to the new
-        // one below (stopped now, before that one starts).
-        if let Ok(service) = &self.service {
-            service.restart_syncs();
-        }
-        let rewatch = match self.service.clone() {
-            Ok(service) => cosmic::task::future(async move {
-                service.rewatch_all();
-                Message::Done(Ok(()))
-            }),
-            Err(_) => Task::none(),
-        };
-        Task::batch([rewatch, self.sync_all()])
     }
 
     pub(super) fn on_open_settings(&mut self) -> Task<Message> {

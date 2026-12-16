@@ -314,6 +314,8 @@ impl App {
                 self.notice = Some(e.to_string());
             } else {
                 tracing::info!(account = id, "account removed");
+                // Gone, so no longer offline either.
+                self.came_online(id);
             }
         }
         self.selected = None;

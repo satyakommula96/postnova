@@ -552,12 +552,8 @@ impl App {
             Message::SaveSignature => return self.on_save_signature(),
             Message::Quit => return self.quit(),
             Message::QuickReplyEdit(text) => self.quick_reply = text,
-            Message::RetrySync(generation) => {
-                if generation == self.retry_gen && !self.offline.is_empty() {
-                    return self.sync_all();
-                }
-            }
-            Message::RetryNow => return self.on_retry_now(),
+            Message::RetrySync(generation) => return self.on_retry_sync(generation),
+            Message::RetryNow | Message::Resumed => return self.reconnect(),
             Message::QuickReplySend => return self.on_quick_reply_send(),
             Message::ToggleMessageTheme(id) => {
                 // First press: the other way from the setting; second: back.
@@ -576,18 +572,6 @@ impl App {
             Message::OpenSettings => return self.on_open_settings(),
             Message::CloseRequested(id) => return cosmic::iced::window::close(id),
             Message::WindowClosed(id) => return self.on_window_closed(id),
-            Message::Resumed => {
-                // Connections from before the suspend are likely gone.
-                if let Ok(service) = self.service.clone() {
-                    service.forget_connections();
-                    service.restart_syncs();
-                    let rewatch = cosmic::task::future(async move {
-                        service.rewatch_all();
-                        Message::Done(Ok(()))
-                    });
-                    return Task::batch([rewatch, self.sync_all()]);
-                }
-            }
             Message::RespondInvite(id, status) => return self.on_respond_invite(id, status),
             Message::InviteAnswered(id, status, result) => {
                 return self.on_invite_answered(id, status, result);

@@ -11,6 +11,10 @@ pub enum Event {
     /// A sync could not reach the server (no network): the app shows it is
     /// offline and tries again.
     SyncOffline(AccountId),
+    /// The server answered outside a full sync (the inbox watcher connected,
+    /// or the inbox synced): it can be reached, whatever a sync before
+    /// found.
+    Reached(AccountId),
     /// A sync was stopped to make way for a new one
     /// ([`crate::MailService::restart_syncs`]): it reports nothing else.
     SyncStopped(AccountId),
