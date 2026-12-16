@@ -192,3 +192,21 @@ section { padding: 96px 0; }
 .footer { padding: 40px 0 56px; border-top: 1px solid var(--line); }
 .footer-inner { display: grid; gap: 12px; }
 .footer p { margin: 0; color: var(--muted); font-size: .85rem; max-width: 760px; }
+
+/* Documents (the privacy policy) */
+.doc { padding: 72px 0 96px; }
+.doc-inner { max-width: 760px; }
+.doc h1 { font-size: clamp(2rem, 5vw, 3rem); font-weight: 800; }
+.doc-date { color: var(--muted); margin: 12px 0 32px; font-size: .92rem; }
+.doc h2 { font-size: 1.35rem; margin: 44px 0 12px; }
+.doc p, .doc li { color: #c9d9d1; }
+.doc ul { padding-left: 1.3em; }
+.doc li { margin: 8px 0; }
+.doc li ul { margin-top: 8px; }
+.doc strong { color: var(--text); }
+.summary {
+  padding: 22px 26px; border-radius: var(--radius);
+  background: linear-gradient(135deg, #4dfa9a14, transparent), var(--card);
+  border: 1px solid #4dfa9a40;
+}
+.summary p { margin: 0; }
