@@ -40,6 +40,7 @@ impl cosmic::Application for App {
             syncing: HashMap::new(),
             form: None,
             notice: None,
+            sync_errors: HashMap::new(),
             roles: HashMap::new(),
             confirm_remove: None,
             confirm_delete_folder: None,
