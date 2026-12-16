@@ -133,6 +133,7 @@ impl MailService {
         locked(&self.contacts_synced).remove(&id);
         locked(&self.server_filters).remove(&id);
         locked(&self.filters_checked).remove(&id);
+        locked(&self.no_dav).retain(|(account, _)| *account != id);
         self.secrets.delete(id)?;
         locked(&self.db).delete_account(id)?;
         self.emit(Event::MailboxChanged(id));

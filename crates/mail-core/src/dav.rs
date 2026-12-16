@@ -383,7 +383,7 @@ pub fn start_url(setting: Option<&str>, origin: &str, service: &str) -> Result<U
 }
 
 /// Which DAV service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
     /// Address books.
     CardDav,
@@ -398,6 +398,17 @@ impl Service {
             Self::CalDav => "caldav",
         }
     }
+}
+
+/// Whether the account's address books or calendars are only looked for
+/// at a guess: `/.well-known/…` on its mail server, with no address of its
+/// own and no provider Postnova knows. Many mail servers have none.
+pub fn guessed(config: &crate::config::AccountConfig, service: Service) -> bool {
+    let setting = match service {
+        Service::CardDav => config.carddav.as_deref(),
+        Service::CalDav => config.caldav.as_deref(),
+    };
+    setting.is_none() && crate::config::preset_for_server(&config.imap.host).is_none()
 }
 
 /// Where to look for an account's address books or calendars: its own

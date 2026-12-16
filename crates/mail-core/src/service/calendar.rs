@@ -63,16 +63,23 @@ impl MailService {
         account: &Account,
     ) -> Result<Option<(crate::dav::Dav, Vec<url::Url>)>> {
         let config = &account.config;
-        let Some(start) = crate::dav::account_start(config, crate::dav::Service::CalDav) else {
+        let service = crate::dav::Service::CalDav;
+        if self.dav_known_absent(account, service) {
+            return Ok(None);
+        }
+        let Some(start) = crate::dav::account_start(config, service) else {
             return Ok(None);
         };
         let start = start?;
         let credential = self.credential(account).await?;
         let dav = crate::dav::Dav::new(&config.username, &credential)?;
-        let calendars = crate::caldav::calendars(&dav, &start)
-            .await
-            .map_err(|e| dav_denied(account, e))?;
-        Ok(Some((dav, calendars)))
+        match crate::caldav::calendars(&dav, &start).await {
+            Ok(calendars) => Ok(Some((dav, calendars))),
+            Err(e) => {
+                self.dav_absent_at_guess(account, service, dav_denied(account, e))?;
+                Ok(None)
+            }
+        }
     }
 
     /// Adds, changes or deletes an event in one of the account's
@@ -320,16 +327,23 @@ impl MailService {
         for account in self.accounts()? {
             let found = async {
                 let config = &account.config;
-                let Some(start) = crate::dav::account_start(config, crate::dav::Service::CalDav)
-                else {
+                let service = crate::dav::Service::CalDav;
+                if self.dav_known_absent(&account, service) {
+                    return Ok(None);
+                }
+                let Some(start) = crate::dav::account_start(config, service) else {
                     return Ok(None);
                 };
                 let start = start?;
                 let credential = self.credential(&account).await?;
                 let dav = crate::dav::Dav::new(&config.username, &credential)?;
-                let mut list = crate::caldav::calendar_list(&dav, &start)
-                    .await
-                    .map_err(|e| dav_denied(&account, e))?;
+                let mut list = match crate::caldav::calendar_list(&dav, &start).await {
+                    Ok(list) => list,
+                    Err(e) => {
+                        self.dav_absent_at_guess(&account, service, dav_denied(&account, e))?;
+                        return Ok(None);
+                    }
+                };
                 // Google's CalDAV lists only the account's own calendar.
                 if let Credential::Token(token) = &credential
                     && config.auth == crate::config::Auth::Google
