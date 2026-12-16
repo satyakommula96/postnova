@@ -129,9 +129,10 @@ example `i18n/ja`, or `i18n/pt-BR` for a regional variant), then
 translate each message in `cosmic_ext_postnova.ftl`. A message that
 needs no translation can be left out: it falls back to English.
 
-German, Spanish, French, Hindi, Italian, Dutch, Brazilian Portuguese and
-Swedish so far have only the launcher and app store text; the rest of
-the app is shown in English until it is translated.
+Postnova is fully translated into German. Spanish, French, Hindi,
+Italian, Dutch, Brazilian Portuguese and Swedish so far have only the
+launcher and app store text; the rest of the app is shown in English
+until it is translated.
 
 ## License
 
