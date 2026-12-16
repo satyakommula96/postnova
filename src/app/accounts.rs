@@ -10,6 +10,10 @@ impl App {
             Ok(account) => {
                 tracing::info!(account = account.id, "account settings saved");
                 self.form = None;
+                // Signed in again, or its settings put right: an error from
+                // before (a refused sign-in, mostly) no longer holds.
+                self.notice = None;
+                self.sync_errors.remove(&account.id);
                 self.reload();
                 return self
                     .toasts
@@ -316,6 +320,7 @@ impl App {
                 tracing::info!(account = id, "account removed");
                 // Gone, so no longer offline either.
                 self.came_online(id);
+                lifecycle::sync_recovered(&mut self.notice, &mut self.sync_errors, id);
             }
         }
         self.selected = None;

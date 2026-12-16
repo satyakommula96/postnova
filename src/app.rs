@@ -626,6 +626,9 @@ pub struct App {
     syncing: HashMap<AccountId, u32>,
     form: Option<Form>,
     notice: Option<String>,
+    /// What `notice` said of accounts whose last sync failed, to take it
+    /// away once one syncs again.
+    sync_errors: HashMap<AccountId, String>,
     /// Folder roles, to offer the right actions (e.g. "Not junk").
     roles: HashMap<FolderId, FolderRole>,
     confirm_remove: Option<AccountId>,

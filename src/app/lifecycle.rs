@@ -4,6 +4,20 @@
 
 use super::*;
 
+/// The account syncs again (or is gone): its error goes, unless the notice
+/// is about something else by now.
+pub(super) fn sync_recovered(
+    notice: &mut Option<String>,
+    errors: &mut HashMap<AccountId, String>,
+    id: AccountId,
+) {
+    if let Some(error) = errors.remove(&id)
+        && notice.as_ref() == Some(&error)
+    {
+        *notice = None;
+    }
+}
+
 impl App {
     pub(super) fn on_core(&mut self, event: Event) -> Task<Message> {
         tracing::debug!(?event, "core event");
@@ -16,6 +30,7 @@ impl App {
             }
             Event::SyncFinished(id) => {
                 self.sync_ended(id);
+                sync_recovered(&mut self.notice, &mut self.sync_errors, id);
                 self.came_online(id);
             }
             Event::SyncOffline(id) => {
@@ -33,7 +48,9 @@ impl App {
                     .iter()
                     .find(|a| a.id == id)
                     .map(|a| a.config.email.clone());
-                self.notice = Some(format!("{}: {error}", name.unwrap_or_default()));
+                let notice = format!("{}: {error}", name.unwrap_or_default());
+                self.sync_errors.insert(id, notice.clone());
+                self.notice = Some(notice);
             }
             Event::OutboxChanged => self.reload_outbox(),
             Event::ContactsChanged(_) => {
@@ -321,5 +338,23 @@ impl App {
             None => Task::none(),
         };
         Task::batch([focus, open])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HashMap, sync_recovered};
+
+    #[test]
+    fn an_account_syncing_again_takes_only_its_own_error_away() {
+        let mut errors = HashMap::from([(1, "a: refused".to_owned()), (2, "b: refused".into())]);
+        let mut notice = Some("b: refused".to_owned());
+        sync_recovered(&mut notice, &mut errors, 1);
+        assert_eq!(notice.as_deref(), Some("b: refused"), "another account's");
+        sync_recovered(&mut notice, &mut errors, 2);
+        assert_eq!(notice, None);
+        notice = Some("Could not delete".into());
+        sync_recovered(&mut notice, &mut errors, 2);
+        assert!(notice.is_some(), "about something else");
     }
 }
