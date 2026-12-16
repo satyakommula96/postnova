@@ -145,24 +145,31 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # To sign it as built here.
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.update.outputs.tag }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: flatpak
+      - name: Name it after the version
+        run: mv postnova.flatpak "postnova-${TAG#v}-x86_64.flatpak"
+      - uses: actions/attest@v4
+        with:
+          subject-path: postnova-*-x86_64.flatpak
       - name: Upload the Flatpak
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.update.outputs.tag }}
         run: |
           # The release workflow makes the release; wait for it.
           for _ in $(seq 60); do
             gh release view "$TAG" >/dev/null 2>&1 && break
             sleep 30
           done
-          file="postnova-${TAG#v}-x86_64.flatpak"
-          mv postnova.flatpak "$file"
-          gh release upload "$TAG" "$file" --clobber
+          gh release upload "$TAG" "postnova-${TAG#v}-x86_64.flatpak" --clobber
 
   flathub:
     name: Send to Flathub

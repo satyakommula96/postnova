@@ -116,8 +116,21 @@ first time Postnova starts from the AppImage it adds the applet to
 so it can be added in Settings → Desktop → Panel → Applets. Moving the
 AppImage is fine; starting it again updates the applet's entry.
 
+From the first release after 0.5.0, tools such as Gear Lever and
+AppImageUpdate can update it, downloading only what changed.
+
 Passwords are stored in the desktop keyring (Secret Service), so a keyring
 such as gnome-keyring needs to be running.
+
+### Checking a download
+
+From the first release after 0.5.0, GitHub signs every file as built from
+this repository by its release workflows. With the
+[GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify Postnova-*-x86_64.AppImage -R satyakommula96/postnova
+```
 
 ## Layout
 
