@@ -1275,6 +1275,7 @@ version = "0.5.0"
 dependencies = [
  "chrono",
  "dirs",
+ "encoding_rs",
  "futures",
  "i18n-embed",
  "i18n-embed-fl",
@@ -1287,10 +1288,12 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "spellbook",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "xdgen",
  "zbus 6.6.0",
 ]
@@ -6812,6 +6815,16 @@ dependencies = [
  "web-sys",
  "windows-sys 0.52.0",
  "x11rb",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]

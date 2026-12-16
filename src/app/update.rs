@@ -444,6 +444,8 @@ impl App {
                 // Applies to the next message; an open one stays put.
                 self.composer_docked = true;
             }
+            Message::SetSpelling(index) => self.on_set_spelling(index),
+            Message::SpellingLoaded(choice, checker) => self.on_spelling_loaded(choice, checker),
             Message::SettleWidth(generation) => {
                 if generation == self.width_gen && self.resizing.is_none() {
                     self.settling = false;

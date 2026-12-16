@@ -100,6 +100,14 @@ impl App {
                     .on_toggle(Message::SetComposerWindow),
             ))
             .add(widget::settings::item(
+                fl!("spelling"),
+                widget::dropdown(
+                    &self.spelling.labels,
+                    self.spelling.position(&self.settings.spelling),
+                    Message::SetSpelling,
+                ),
+            ))
+            .add(widget::settings::item(
                 fl!("email-theme"),
                 widget::dropdown(
                     &self.email_theme_labels,

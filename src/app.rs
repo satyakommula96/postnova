@@ -187,6 +187,7 @@ mod reminders;
 mod rendering;
 mod sending;
 mod settings_page;
+mod spelling;
 mod tabs;
 mod update;
 mod window;
@@ -569,6 +570,10 @@ pub enum Message {
     /// A window opened: its display scale is asked for.
     WindowOpened(cosmic::iced::window::Id, f32),
     SetComposerWindow(bool),
+    /// A spell-checking language picked, by its place in the picker.
+    SetSpelling(usize),
+    /// The dictionary read for this setting, if there is one.
+    SpellingLoaded(String, Option<std::sync::Arc<crate::spelling::Checker>>),
     StartResize(Splitter),
     PointerMoved(f32),
     EndResize,
@@ -722,6 +727,7 @@ pub struct App {
     /// The choices of new-mail and reminder sound, in the pickers' order:
     /// see `mail_sound_choices` and `reminder_sound_choices`.
     mail_sound_labels: Vec<String>,
+    spelling: spelling::Spelling,
     reminder_sound_labels: Vec<String>,
     /// Downloaded sender logos, and domains already asked for.
     logos: message_list::Logos,

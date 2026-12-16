@@ -234,6 +234,7 @@ impl App {
         self.drawer = None;
         self.form = None;
         self.settings_open = true;
+        self.spelling.find_languages();
         // A dialog: the side panel (outbox, account form) closes.
         self.core.set_show_context(false);
         Task::none()
