@@ -49,6 +49,9 @@ pub struct Settings {
     pub full_history: bool,
     /// New messages are written in a window of their own.
     pub composer_window: bool,
+    /// The dictionary messages are checked with while written: a language
+    /// ("de_DE"), the desktop's ("system") or none ("off").
+    pub spelling: String,
     /// Folders besides the inboxes that notify of new mail.
     pub notify_folders: Vec<mail_core::models::FolderId>,
     /// Keep syncing and notifying after the window is closed.
@@ -116,6 +119,7 @@ impl Default for Settings {
             sender_logos: false,
             full_history: false,
             composer_window: false,
+            spelling: crate::spelling::DESKTOP.into(),
             notify_folders: Vec::new(),
             run_in_background: true,
             background_hint_shown: false,

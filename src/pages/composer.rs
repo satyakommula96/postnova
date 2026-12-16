@@ -3,6 +3,8 @@
 //! Writing a message: new, reply, reply all or forward. Plain text for now;
 //! the rich-text editor comes later.
 
+use std::sync::Arc;
+
 use cosmic::iced::widget::text_editor;
 use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
@@ -10,7 +12,9 @@ use cosmic::widget::{self, icon};
 use mail_core::compose::{self, Draft};
 use mail_core::models::{Account, AccountId, Outgoing};
 
+use super::spell_editor::{Body, Misspelled, spell_editor};
 use crate::fl;
+use crate::spelling::Checker;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -21,6 +25,15 @@ pub enum Msg {
     ShowCc,
     Subject(String),
     Edit(text_editor::Action),
+    /// A right click on a misspelled word, or (`None`) elsewhere.
+    Misspelled(Option<Misspelled>),
+    /// What a misspelled word may have been.
+    Corrections(String, Vec<String>),
+    /// Take the n-th of them.
+    Correct(usize),
+    /// Take the word as right: from now on, or (`false`) for now.
+    LearnWord(bool),
+    CloseCorrections,
     Send,
     Discard,
     SaveDraft,
@@ -242,7 +255,9 @@ pub struct Composer {
     bcc: String,
     show_cc: bool,
     subject: String,
-    body: text_editor::Content,
+    body: Body,
+    /// The misspelled word whose corrections are shown.
+    correcting: Option<Correcting>,
     in_reply_to: Option<String>,
     references: Vec<String>,
     pub sending: bool,
@@ -285,6 +300,14 @@ pub struct Composer {
     scheme_labels: Vec<String>,
     show_security: bool,
     send_later_text: String,
+}
+
+/// A misspelled word and, once found, what it may have been.
+struct Correcting {
+    misspelled: Misspelled,
+    /// They are being looked for.
+    asked: bool,
+    found: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,7 +437,8 @@ impl Composer {
             cc: chips(&draft.cc),
             bcc: chips(&draft.bcc),
             subject: draft.subject,
-            body: text_editor::Content::with_text(&draft.body),
+            body: Body::with_text(&draft.body),
+            correcting: None,
             in_reply_to: draft.in_reply_to,
             references: draft.references,
             sending: false,
@@ -805,6 +829,78 @@ impl Composer {
         self.account_ids.get(self.account).copied()
     }
 
+    /// Checks spelling with this from now on.
+    pub fn set_checker(&mut self, checker: Option<&Arc<Checker>>) {
+        let same = match (self.body.checker(), checker) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
+            self.body.set_checker(checker.cloned());
+            self.correcting = None;
+        }
+    }
+
+    /// A misspelled word whose corrections are to be looked for (once),
+    /// and where.
+    pub fn corrections_wanted(&mut self) -> Option<(Arc<Checker>, String)> {
+        let correcting = self.correcting.as_mut().filter(|c| !c.asked)?;
+        correcting.asked = true;
+        Some((
+            self.body.checker()?.clone(),
+            correcting.misspelled.word.clone(),
+        ))
+    }
+
+    /// The menu under a misspelled word.
+    fn corrections(correcting: &Correcting) -> Element<'_, Msg> {
+        let spacing = cosmic::theme::spacing();
+        let note = |text: String| {
+            widget::container(widget::text::body(text))
+                .padding([spacing.space_xxs, spacing.space_s])
+        };
+        let item = |text: Element<'static, Msg>, msg: Msg| {
+            widget::button::custom(text)
+                .class(cosmic::theme::Button::MenuItem)
+                .width(Length::Fill)
+                .padding([spacing.space_xxs, spacing.space_s])
+                .on_press(msg)
+        };
+        let mut menu = widget::column::with_capacity(8);
+        match &correcting.found {
+            None => menu = menu.push(note(fl!("spelling-searching"))),
+            Some(found) if found.is_empty() => {
+                menu = menu.push(note(fl!("spelling-no-suggestions")));
+            }
+            Some(found) => {
+                for (i, word) in found.iter().enumerate() {
+                    menu = menu.push(item(
+                        widget::text::heading(word.clone()).into(),
+                        Msg::Correct(i),
+                    ));
+                }
+            }
+        }
+        let menu = menu
+            .push(
+                widget::container(widget::divider::horizontal::light())
+                    .padding([spacing.space_xxxs, 0]),
+            )
+            .push(item(
+                widget::text::body(fl!("spelling-add")).into(),
+                Msg::LearnWord(true),
+            ))
+            .push(item(
+                widget::text::body(fl!("spelling-ignore")).into(),
+                Msg::LearnWord(false),
+            ));
+        widget::container(menu)
+            .width(Length::Fixed(240.0))
+            .padding(spacing.space_xxs)
+            .class(cosmic::theme::Container::Dropdown)
+            .into()
+    }
+
     pub fn update(&mut self, msg: Msg) {
         // Key and focus events come without the user doing anything to the
         // message itself: they change no error or draft state on their own.
@@ -823,11 +919,22 @@ impl Composer {
                 }
                 return;
             }
+            Msg::Corrections(word, found) => {
+                if let Some(correcting) = &mut self.correcting
+                    && correcting.misspelled.word == word
+                {
+                    correcting.found = Some(found);
+                }
+                return;
+            }
             _ => {}
         }
         self.error = None;
+        // The menu goes with whatever is done next.
+        let correcting = self.correcting.take();
         let edits = match &msg {
             Msg::Edit(action) => action.is_edit(),
+            Msg::Correct(_) => true,
             Msg::Format(_) | Msg::Paragraph(_) | Msg::Emoji(_) => true,
             Msg::Account(_) | Msg::To(_) | Msg::Cc(_) | Msg::Bcc(_) | Msg::Subject(_) => true,
             Msg::RemoveAddress(..) => true,
@@ -847,7 +954,7 @@ impl Composer {
                 let next = self.signatures.get(i).cloned().unwrap_or_default();
                 if previous != next {
                     let body = compose::place_signature(&self.body.text(), &previous, &next);
-                    self.body = text_editor::Content::with_text(&body);
+                    self.body.set_text(&body);
                 }
                 self.account = i;
             }
@@ -885,6 +992,37 @@ impl Composer {
             Msg::ShowCc => self.show_cc = true,
             Msg::Subject(v) => self.subject = v,
             Msg::Edit(action) => self.body.perform(action),
+            Msg::Misspelled(misspelled) => {
+                self.correcting = misspelled.map(|misspelled| Correcting {
+                    misspelled,
+                    asked: false,
+                    found: None,
+                });
+            }
+            Msg::Correct(i) => {
+                if let Some(Correcting {
+                    misspelled,
+                    found: Some(found),
+                    ..
+                }) = correcting
+                    && let Some(text) = found.get(i)
+                {
+                    self.body.replace(misspelled.line, misspelled.range, text);
+                }
+            }
+            Msg::LearnWord(keep) => {
+                if let (Some(correcting), Some(checker)) = (correcting, self.body.checker()) {
+                    let word = &correcting.misspelled.word;
+                    if !keep {
+                        checker.ignore(word);
+                    } else if let Err(e) = checker.add(word) {
+                        self.error = Some(fl!("spelling-not-added", error = e.to_string()));
+                    }
+                    self.body.check();
+                }
+            }
+            // Handled above.
+            Msg::Corrections(..) | Msg::CloseCorrections => {}
             // Handled by the app.
             Msg::Send | Msg::Discard | Msg::SaveDraft => {}
             Msg::Format(format) => {
@@ -928,7 +1066,7 @@ impl Composer {
     /// chat view's reply bar).
     pub fn begin_with(&mut self, text: &str) {
         let rest = self.body.text();
-        self.body = text_editor::Content::with_text(&format!("{}{rest}", text.trim_end()));
+        self.body.set_text(&format!("{}{rest}", text.trim_end()));
         self.dirty = true;
     }
 
@@ -1391,17 +1529,32 @@ impl Composer {
                 )
                 .height(Length::Fill),
             ),
-            None => card.push(
-                text_editor(&self.body)
-                    .on_action(Msg::Edit)
-                    .key_binding(body_keys)
-                    .placeholder(fl!("write-message"))
-                    .padding(spacing.space_m)
-                    .class(cosmic::theme::iced::TextEditor::Custom(Box::new(
-                        editor_style,
-                    )))
-                    .height(Length::Fill),
-            ),
+            None => {
+                let editor = spell_editor(
+                    &self.body,
+                    spacing.space_m,
+                    |editor| {
+                        editor
+                            .on_action(Msg::Edit)
+                            .key_binding(body_keys)
+                            .placeholder(fl!("write-message"))
+                            .class(cosmic::theme::iced::TextEditor::Custom(Box::new(
+                                editor_style,
+                            )))
+                    },
+                    self.correcting.is_some(),
+                    Msg::Misspelled,
+                );
+                let mut editor = widget::popover(editor).on_close(Msg::CloseCorrections);
+                if let Some(correcting) = &self.correcting {
+                    editor = editor
+                        .position(widget::popover::Position::Point(
+                            correcting.misspelled.below,
+                        ))
+                        .popup(Self::corrections(correcting));
+                }
+                card.push(editor)
+            }
         };
         if let Some(quote) = &self.quote {
             card = card.push(self.quote_view(quote));
@@ -1586,7 +1739,7 @@ mod tests {
     #[test]
     fn reply_bar_text_goes_before_the_signature() {
         let mut c = Composer::new(String::new(), &[], None, compose::Draft::default());
-        c.body = text_editor::Content::with_text("\n\n-- \nAda");
+        c.body = Body::with_text("\n\n-- \nAda");
         c.begin_with("Sounds good!  ");
         assert_eq!(c.body.text(), "Sounds good!\n\n-- \nAda");
         assert!(c.dirty);

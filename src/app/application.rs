@@ -114,6 +114,7 @@ impl cosmic::Application for App {
                 fl!("email-theme-dark"),
                 fl!("email-theme-match"),
             ],
+            spelling: Default::default(),
             mail_sound_labels: super::settings_page::mail_sound_choices()
                 .into_iter()
                 .map(|(_, label)| label)
@@ -468,6 +469,7 @@ impl cosmic::Application for App {
         let badge = self.update_badge();
         let composer = self.sync_composer_window();
         let unlock = self.unlock_missing();
+        let spelling = self.sync_spelling();
         let total = started.elapsed();
         if let Some(kind) = kind
             && total > SLOW_UI
@@ -479,7 +481,9 @@ impl cosmic::Application for App {
                 "slow update: the window could not respond meanwhile"
             );
         }
-        Task::batch([task, render, previews, logos, badge, composer, unlock])
+        Task::batch([
+            task, render, previews, logos, badge, composer, unlock, spelling,
+        ])
     }
 
     fn view_window(&self, id: cosmic::iced::window::Id) -> Element<'_, Message> {

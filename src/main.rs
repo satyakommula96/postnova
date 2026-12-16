@@ -17,6 +17,7 @@ mod screenshots;
 mod settings;
 mod shortcuts;
 mod sound;
+mod spelling;
 mod upcoming;
 
 fn main() -> cosmic::iced::Result {

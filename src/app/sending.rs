@@ -270,6 +270,9 @@ impl App {
         if let Some(composer) = &mut self.composer {
             let keys_before = key_check(&self.accounts, composer);
             composer.update(msg);
+            if let Some((checker, word)) = composer.corrections_wanted() {
+                tasks.push(spelling::suggest(checker, word));
+            }
             // Signing or encrypting: look the keys up again when what
             // they depend on changed (or no answer is shown yet).
             let keys = key_check(&self.accounts, composer);
