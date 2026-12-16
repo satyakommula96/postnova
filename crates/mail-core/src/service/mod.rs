@@ -144,6 +144,9 @@ pub struct MailService {
     server_filters: Arc<Mutex<std::collections::HashSet<AccountId>>>,
     /// Accounts whose server filter was brought up to date this run.
     filters_checked: Arc<Mutex<std::collections::HashSet<AccountId>>>,
+    /// Accounts found this run to have no address books or no calendars
+    /// at the address guessed for them (see [`crate::dav::guessed`]).
+    no_dav: Arc<Mutex<std::collections::HashSet<(AccountId, crate::dav::Service)>>>,
 }
 
 impl MailService {
@@ -175,6 +178,7 @@ impl MailService {
             contacts_synced: Arc::default(),
             server_filters: Arc::default(),
             filters_checked: Arc::default(),
+            no_dav: Arc::default(),
         }
     }
 
@@ -253,6 +257,47 @@ pub enum EventChange {
     },
 }
 
+impl MailService {
+    /// Whether to offer the account's address books or calendars: it has
+    /// somewhere to look for them, and a guess there has not already found
+    /// none.
+    pub fn offers_dav(&self, account: &Account, service: crate::dav::Service) -> bool {
+        crate::dav::account_start(&account.config, service).is_some()
+            && !locked(&self.no_dav).contains(&(account.id, service))
+    }
+
+    /// Whether looking for the account's address books or calendars is
+    /// known to find none.
+    fn dav_known_absent(&self, account: &Account, service: crate::dav::Service) -> bool {
+        crate::dav::guessed(&account.config, service)
+            && locked(&self.no_dav).contains(&(account.id, service))
+    }
+
+    /// `e` from looking for the account's address books or calendars.
+    /// At a guessed address it only means the server has none: `Ok`, and
+    /// nothing to show. That is remembered, so they are not offered,
+    /// unless the network was the problem.
+    fn dav_absent_at_guess(
+        &self,
+        account: &Account,
+        service: crate::dav::Service,
+        e: Error,
+    ) -> Result<()> {
+        if !crate::dav::guessed(&account.config, service) {
+            return Err(e);
+        }
+        tracing::info!(
+            account = account.id,
+            ?service,
+            "none at the guessed address: {e}"
+        );
+        if !e.is_network() {
+            locked(&self.no_dav).insert((account.id, service));
+        }
+        Ok(())
+    }
+}
+
 fn dav_denied(account: &Account, e: Error) -> Error {
     match e {
         Error::Dav(403) if account.config.auth.is_oauth() => {
@@ -268,6 +313,49 @@ mod tests {
     use crate::secrets::{MemoryStore, SecretStore};
 
     #[test]
+    fn a_mail_server_without_calendars_is_not_an_error() {
+        use crate::dav::Service::{CalDav, CardDav};
+        let service =
+            MailService::with_db(Db::in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let mut config = crate::config::guess_config("Me", "me@example.org");
+        config.imap.host = "mail.example.org".into();
+        let account = locked(&service.db).insert_account(&config).unwrap();
+        assert!(service.offers_dav(&account, CalDav));
+
+        // The network failing says nothing about the server: still offered.
+        let offline = Error::Io(std::io::Error::other("no route to host"));
+        assert!(
+            service
+                .dav_absent_at_guess(&account, CalDav, offline)
+                .is_ok()
+        );
+        assert!(service.offers_dav(&account, CalDav));
+
+        // A server that answers 405 at the guessed address has none.
+        assert!(
+            service
+                .dav_absent_at_guess(&account, CalDav, Error::Dav(405))
+                .is_ok()
+        );
+        assert!(!service.offers_dav(&account, CalDav));
+        assert!(service.dav_known_absent(&account, CalDav));
+        assert!(
+            service.offers_dav(&account, CardDav),
+            "address books are found apart"
+        );
+
+        // An address the user gave is not a guess: its errors are shown.
+        let mut given = account.clone();
+        given.config.caldav = Some("https://dav.example.org/".into());
+        assert!(
+            service
+                .dav_absent_at_guess(&given, CalDav, Error::Dav(405))
+                .is_err()
+        );
+        assert!(!service.dav_known_absent(&given, CalDav));
+    }
+
+    #[test]
     fn nothing_of_a_removed_account_carries_over_to_the_next() {
         let secrets = Arc::new(MemoryStore::default());
         let service = MailService::with_db(Db::in_memory().unwrap(), secrets.clone());
@@ -278,6 +366,7 @@ mod tests {
         locked(&service.condstore).insert(account.id, true);
         locked(&service.server_filters).insert(account.id);
         locked(&service.filters_checked).insert(account.id);
+        locked(&service.no_dav).insert((account.id, crate::dav::Service::CalDav));
         service.remove_account(account.id).unwrap();
         // Added again, it gets the same id: its contacts sync at once.
         let again = locked(&service.db).insert_account(&config).unwrap();
@@ -286,5 +375,6 @@ mod tests {
         assert!(locked(&service.condstore).is_empty());
         assert!(locked(&service.server_filters).is_empty());
         assert!(locked(&service.filters_checked).is_empty());
+        assert!(locked(&service.no_dav).is_empty());
     }
 }

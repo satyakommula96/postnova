@@ -306,10 +306,12 @@ impl App {
     /// the settings at the bottom.
     fn rail(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
+        // Only where some account has them: not for a mail server found
+        // to have no calendars or address books.
         let has = |service| {
-            self.accounts
-                .iter()
-                .any(|a| mail_core::dav::account_start(&a.config, service).is_some())
+            self.service
+                .as_ref()
+                .is_ok_and(|s| self.accounts.iter().any(|a| s.offers_dav(a, service)))
         };
         let contacts_open = self.drawer == Some(Drawer::Contacts);
         let space = |icon_name: &'static str, label: String, on: bool, message: Message| {

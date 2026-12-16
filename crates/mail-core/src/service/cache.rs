@@ -100,15 +100,23 @@ impl MailService {
     pub async fn sync_contacts(&self, id: AccountId) -> Result<usize> {
         let account = locked(&self.db).account(id)?;
         let config = &account.config;
-        let Some(start) = crate::dav::account_start(config, crate::dav::Service::CardDav) else {
+        let service = crate::dav::Service::CardDav;
+        if self.dav_known_absent(&account, service) {
+            return Ok(0);
+        }
+        let Some(start) = crate::dav::account_start(config, service) else {
             return Ok(0);
         };
         let start = start?;
         let credential = self.credential(&account).await?;
         let dav = crate::dav::Dav::new(&config.username, &credential)?;
-        let books = crate::carddav::address_books(&dav, &start)
-            .await
-            .map_err(|e| dav_denied(&account, e))?;
+        let books = match crate::carddav::address_books(&dav, &start).await {
+            Ok(books) => books,
+            Err(e) => {
+                self.dav_absent_at_guess(&account, service, dav_denied(&account, e))?;
+                return Ok(0);
+            }
+        };
         let mut changed = 0;
         for book in &books {
             let path = book.path().to_owned();
