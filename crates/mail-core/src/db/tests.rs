@@ -155,6 +155,46 @@ fn folder_colour_is_kept_across_syncs() {
 }
 
 #[test]
+fn favourites_keep_their_order_across_accounts_and_syncs() {
+    let (mut db, account, inbox) = setup();
+    let other = db
+        .insert_account(&guess_config("Me", "me@work.example"))
+        .unwrap();
+    db.replace_folders(other.id, &[("Invoices".into(), "Invoices".into(), None)])
+        .unwrap();
+    let invoices = db.folders(other.id).unwrap()[0].id;
+    let place = |db: &Db, id| db.folder(id).unwrap().favourite;
+    assert_eq!(place(&db, inbox), None);
+
+    db.set_favourites(&[invoices, inbox]).unwrap();
+    assert_eq!(
+        (place(&db, invoices), place(&db, inbox)),
+        (Some(0), Some(1))
+    );
+    // The next folder sync leaves them; one listing shows them too.
+    db.replace_folders(
+        account.id,
+        &[("INBOX".into(), "Inbox".into(), Some(FolderRole::Inbox))],
+    )
+    .unwrap();
+    assert_eq!(db.folders(account.id).unwrap()[0].favourite, Some(1));
+
+    db.set_favourites(&[inbox]).unwrap();
+    assert_eq!((place(&db, invoices), place(&db, inbox)), (None, Some(0)));
+
+    // A folder made after a favourite was deleted can get its id, not its
+    // place.
+    db.set_favourites(&[invoices]).unwrap();
+    db.replace_folders(other.id, &[]).unwrap();
+    db.replace_folders(other.id, &[("New".into(), "New".into(), None)])
+        .unwrap();
+    assert_eq!(db.folders(other.id).unwrap()[0].favourite, None);
+    // Ids of folders that are gone do no harm.
+    db.set_favourites(&[9999, inbox]).unwrap();
+    assert_eq!(place(&db, inbox), Some(1));
+}
+
+#[test]
 fn messages_newest_first_with_unread_count() {
     let (mut db, _, inbox) = setup();
     db.insert_messages(inbox, &[msg(1, 5, true), msg(2, 1, true), msg(3, 3, false)])
@@ -191,7 +231,10 @@ fn an_older_database_keeps_the_plain_keyring_names() {
     let path = dir.path().join("mail.sqlite3");
     // A database as the version before the names left it.
     let conn = Connection::open(&path).unwrap();
-    let before = MIGRATIONS.len() - 1;
+    let before = MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("CREATE TABLE meta"))
+        .unwrap();
     for (i, sql) in MIGRATIONS[..before].iter().enumerate() {
         conn.execute_batch(&format!(
             "BEGIN; {sql}; PRAGMA user_version = {}; COMMIT;",

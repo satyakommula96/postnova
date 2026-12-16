@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The folder sidebar: a compose button, a folder filter, combined folders
-//! across all accounts, and each account's own folders.
+//! The folder sidebar: a compose button, a folder filter, the favourite
+//! folders, combined folders across all accounts, and each account's own
+//! folders.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -11,7 +12,7 @@ use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
 use mail_core::models::{Account, AccountId, Folder, FolderId, FolderRole};
 
-use crate::app::{ComposeKind, Message};
+use crate::app::{ComposeKind, FavouriteMsg, Message};
 use crate::fl;
 
 /// What the message list shows.
@@ -26,9 +27,21 @@ pub enum Mailbox {
     Folder(FolderId),
 }
 
+/// Where in the sidebar a folder is: a favourite is there twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Favourites,
+    Account,
+}
+
 pub struct SidebarData<'a> {
     pub accounts: &'a [Account],
     pub folders: &'a HashMap<AccountId, Vec<Folder>>,
+    /// The favourites, of all accounts, in order.
+    pub favourites: Vec<&'a Folder>,
+    pub favourites_folded: bool,
+    /// The favourite being dragged to another place.
+    pub dragged: Option<FolderId>,
     pub starred: u32,
     pub snoozed: u32,
     pub active: Mailbox,
@@ -36,13 +49,16 @@ pub struct SidebarData<'a> {
     pub collapsed: HashSet<AccountId>,
     pub filter: &'a str,
     /// The folder whose menu (colours, Delete) is open.
-    pub folder_menu: Option<FolderId>,
+    pub folder_menu: Option<(Section, FolderId)>,
     /// Messages waiting in the outbox.
     pub queued: usize,
     /// Address-book and directory photos, by address: an account whose
     /// own address has one shows it instead of its initials.
     pub photos: &'a super::message_list::Photos,
 }
+
+/// Between one row and the next.
+const ROW_GAP: f32 = 2.0;
 
 /// The combined folders, with several accounts: the everyday ones, in the
 /// accounts' own order (Starred follows the inbox). Archive, Junk and
@@ -72,7 +88,23 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         find = find.on_clear(Message::FolderFilter(String::new()));
     }
 
-    let mut list = widget::column::with_capacity(32).spacing(2);
+    let mut list = widget::column::with_capacity(32).spacing(ROW_GAP);
+
+    // The favourites, once there are any.
+    if !d.favourites.is_empty() {
+        let folded = d.favourites_folded && filter.is_empty();
+        list = list.push(favourites_title(folded));
+        if !folded {
+            for folder in &d.favourites {
+                if matches(&folder_label(folder)) {
+                    list = list.push(favourite_row(&d, folder, filter.is_empty()));
+                    if d.folder_menu == Some((Section::Favourites, folder.id)) {
+                        list = list.push(folder_menu(folder));
+                    }
+                }
+            }
+        }
+    }
 
     // Combined folders, when there is more than one account to combine.
     if d.accounts.len() > 1 {
@@ -122,37 +154,10 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
             if !matches(&label) {
                 continue;
             }
-            let row = folder_row(
-                role_icon(folder.role),
-                folder
-                    .color
-                    .map(|[r, g, b]| Color::from_rgb8(r, g, b))
-                    .or_else(|| role_color(folder.role)),
-                label,
-                folder.unread,
-                d.active == Mailbox::Folder(folder.id),
-                Mailbox::Folder(folder.id),
-                1,
-            );
-            // Every folder has a menu on right click: how much of it is
-            // kept offline; your own folders and labels also a colour, and
-            // Delete.
-            list = list.push(
-                cosmic::iced::widget::mouse_area(row)
-                    .on_right_press(Message::ToggleFolderMenu(folder.id)),
-            );
-            if d.folder_menu == Some(folder.id) {
-                if folder.role.is_none() {
-                    list = list.push(color_picker(folder));
-                }
-                list = list.push(offline_picker(folder));
-                if folder.role.is_none() {
-                    list = list.push(menu_row(
-                        "user-trash-symbolic",
-                        fl!("delete-folder"),
-                        Message::AskDeleteFolder(folder.id),
-                    ));
-                }
+            let row = own_folder_row(&d, folder, label, 1);
+            list = list.push(with_menu(row.into(), Section::Account, folder.id));
+            if d.folder_menu == Some((Section::Account, folder.id)) {
+                list = list.push(folder_menu(folder));
             }
             // With one account there is no combined section; keep Starred handy.
             if single && folder.role == Some(FolderRole::Inbox) && matches(&fl!("starred")) {
@@ -187,6 +192,100 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         .push_maybe(outbox)
         .width(Length::Fill)
         .height(Length::Fill)
+        .into()
+}
+
+/// The row of an account's own folder, here and among the favourites.
+fn own_folder_row<'a>(
+    d: &SidebarData<'a>,
+    folder: &Folder,
+    label: String,
+    indent: u16,
+) -> widget::Button<'a, Message> {
+    folder_button(
+        role_icon(folder.role),
+        folder
+            .color
+            .map(|[r, g, b]| Color::from_rgb8(r, g, b))
+            .or_else(|| role_color(folder.role)),
+        label,
+        folder.unread,
+        d.active == Mailbox::Folder(folder.id),
+        Mailbox::Folder(folder.id),
+        indent,
+    )
+}
+
+/// A favourite: opened with a click, and dragged to another place among
+/// them when `movable`.
+fn favourite_row<'a>(
+    d: &SidebarData<'a>,
+    folder: &'a Folder,
+    movable: bool,
+) -> Element<'a, Message> {
+    let id = folder.id;
+    let mut label = folder_label(folder);
+    // Two accounts' inboxes, say, are told apart.
+    let shared = d
+        .favourites
+        .iter()
+        .any(|f| f.account_id != folder.account_id && folder_label(f) == label);
+    if shared && let Some(account) = d.accounts.iter().find(|a| a.id == folder.account_id) {
+        label = fl!(
+            "notify-folder-in-account",
+            folder = label,
+            account = account.title()
+        );
+    }
+    let mut row = own_folder_row(d, folder, label, 0);
+    if d.dragged == Some(id) {
+        row = row.class(lifted_class(d.active == Mailbox::Folder(id)));
+    }
+    if movable {
+        row = row.on_press_down_with_rectangle(move |_, bounds| {
+            Message::Favourite(FavouriteMsg::Press(id, bounds.height + ROW_GAP))
+        });
+    }
+    with_menu(row.into(), Section::Favourites, id)
+}
+
+/// A folder's row, its menu opened with a right click.
+fn with_menu<'a>(
+    row: Element<'a, Message>,
+    section: Section,
+    id: FolderId,
+) -> Element<'a, Message> {
+    cosmic::iced::widget::mouse_area(row)
+        .on_right_press(Message::ToggleFolderMenu(section, id))
+        .into()
+}
+
+/// The menu under a folder: in or out of the favourites, and how much of
+/// it is kept offline; your own folders and labels also a colour, and
+/// Delete.
+fn folder_menu<'a>(folder: &Folder) -> Element<'a, Message> {
+    let own = folder.role.is_none();
+    let favourite = folder.favourite.is_some();
+    widget::column::with_capacity(4)
+        .spacing(ROW_GAP)
+        .push(menu_row(
+            "emblem-favorite-symbolic",
+            if favourite {
+                fl!("remove-favourite")
+            } else {
+                fl!("add-favourite")
+            },
+            Message::Favourite(FavouriteMsg::Set(folder.id, !favourite)),
+        ))
+        .push_maybe(own.then(|| color_picker(folder)))
+        .push(offline_picker(folder))
+        .push_maybe(own.then(|| {
+            menu_row(
+                "user-trash-symbolic",
+                fl!("delete-folder"),
+                Message::AskDeleteFolder(folder.id),
+            )
+        }))
         .into()
 }
 
@@ -230,6 +329,42 @@ fn section_title<'a>(title: String) -> Element<'a, Message> {
         ])
         .push(widget::text::caption_heading(title.to_uppercase()).width(Length::Fill))
         .into()
+}
+
+/// The favourites' title, which folds them away.
+fn favourites_title<'a>(folded: bool) -> Element<'a, Message> {
+    let spacing = cosmic::theme::spacing();
+    widget::button::custom(
+        widget::row::with_capacity(2)
+            .align_y(Alignment::Center)
+            .push(
+                widget::text::caption_heading(fl!("favourites").to_uppercase())
+                    // As bright as the titles that are not buttons.
+                    .class(cosmic::theme::Text::Custom(|theme| {
+                        cosmic::iced::widget::text::Style {
+                            color: Some(theme.cosmic().on_bg_color().into()),
+                            ..Default::default()
+                        }
+                    }))
+                    .width(Length::Fill),
+            )
+            .push(chevron(folded)),
+    )
+    .class(row_class(false))
+    .padding([spacing.space_xxs, spacing.space_xs])
+    .width(Length::Fill)
+    .on_press(Message::Favourite(FavouriteMsg::Fold))
+    .into()
+}
+
+/// Whether what is under a title is folded away.
+fn chevron(folded: bool) -> icon::Named {
+    icon::from_name(if folded {
+        "pan-end-symbolic"
+    } else {
+        "pan-down-symbolic"
+    })
+    .size(16)
 }
 
 fn account_row<'a>(
@@ -289,16 +424,10 @@ fn account_row<'a>(
         )
         .width(Length::Fill);
 
-    let chevron = icon::from_name(if collapsed {
-        "pan-end-symbolic"
-    } else {
-        "pan-down-symbolic"
-    })
-    .size(16);
     let content = widget::row::with_capacity(3)
         .spacing(spacing.space_xs)
         .align_y(Alignment::Center)
-        .push(chevron)
+        .push(chevron(collapsed))
         .push(avatar)
         .push(names);
     widget::button::custom(content)
@@ -318,6 +447,18 @@ fn folder_row<'a>(
     target: Mailbox,
     indent: u16,
 ) -> Element<'a, Message> {
+    folder_button(icon_name, color, label, count, selected, target, indent).into()
+}
+
+fn folder_button<'a>(
+    icon_name: &'static str,
+    color: Option<Color>,
+    label: String,
+    count: u32,
+    selected: bool,
+    target: Mailbox,
+    indent: u16,
+) -> widget::Button<'a, Message> {
     let spacing = cosmic::theme::spacing();
     // Folders and labels without a colour of their own are drawn in a
     // muted text colour, lighter than the names beside them.
@@ -368,7 +509,6 @@ fn folder_row<'a>(
         ])
         .width(Length::Fill)
         .on_press(Message::SelectMailbox(target))
-        .into()
 }
 
 /// A rounded unread-count badge.
@@ -398,30 +538,47 @@ fn pill<'a>(count: u32, selected: bool) -> Element<'a, Message> {
         .into()
 }
 
+fn row_style(selected: bool, hovered: bool, theme: &cosmic::Theme) -> widget::button::Style {
+    let cosmic = theme.cosmic();
+    let component = &cosmic.background(theme.transparent).component;
+    let mut s = widget::button::Style::new();
+    s.border_radius = cosmic.corner_radii.radius_s.into();
+    s.text_color = Some(component.on.into());
+    s.icon_color = Some(component.on.into());
+    if selected {
+        let mut tint: Color = cosmic.accent.base.into();
+        tint.a = 0.16;
+        s.background = Some(tint.into());
+        s.text_color = Some(cosmic.accent_text_color().into());
+    } else if hovered {
+        s.background = Some(Color::from(component.hover).into());
+    }
+    s
+}
+
 /// Sidebar row: transparent, soft accent when selected.
 fn row_class(selected: bool) -> cosmic::theme::Button {
-    let style = move |hovered: bool, theme: &cosmic::Theme| {
-        let cosmic = theme.cosmic();
-        let component = &cosmic.background(theme.transparent).component;
-        let mut s = cosmic::widget::button::Style::new();
-        s.border_radius = cosmic.corner_radii.radius_s.into();
-        s.text_color = Some(component.on.into());
-        s.icon_color = Some(component.on.into());
-        if selected {
-            let mut tint: Color = cosmic.accent.base.into();
-            tint.a = 0.16;
-            s.background = Some(tint.into());
-            s.text_color = Some(cosmic.accent_text_color().into());
-        } else if hovered {
-            s.background = Some(Color::from(component.hover).into());
-        }
+    cosmic::theme::Button::Custom {
+        active: Box::new(move |_, t| row_style(selected, false, t)),
+        disabled: Box::new(move |t| row_style(selected, false, t)),
+        hovered: Box::new(move |_, t| row_style(selected, true, t)),
+        pressed: Box::new(move |_, t| row_style(selected, true, t)),
+    }
+}
+
+/// The row being dragged, wherever the pointer is: outlined.
+fn lifted_class(selected: bool) -> cosmic::theme::Button {
+    let style = move |t: &cosmic::Theme| {
+        let mut s = row_style(selected, true, t);
+        s.border_width = 1.0;
+        s.border_color = t.cosmic().accent.base.into();
         s
     };
     cosmic::theme::Button::Custom {
-        active: Box::new(move |_, t| style(false, t)),
-        disabled: Box::new(move |t| style(false, t)),
-        hovered: Box::new(move |_, t| style(true, t)),
-        pressed: Box::new(move |_, t| style(true, t)),
+        active: Box::new(move |_, t| style(t)),
+        disabled: Box::new(style),
+        hovered: Box::new(move |_, t| style(t)),
+        pressed: Box::new(move |_, t| style(t)),
     }
 }
 

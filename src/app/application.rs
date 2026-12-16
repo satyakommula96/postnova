@@ -63,6 +63,7 @@ impl cosmic::Application for App {
             collapsed: HashSet::new(),
             folder_filter: String::new(),
             folder_menu: None,
+            favourite_drag: None,
             selecting: false,
             show_sidebar: true,
             renderer: mail_render::Renderer::new(),
@@ -397,6 +398,26 @@ impl cosmic::Application for App {
                     _ => None,
                 },
             ));
+        }
+        // And while a favourite folder is.
+        if self.favourite_drag.is_some() {
+            subs.push(cosmic::iced::event::listen_with(|event, _, _| {
+                use cosmic::iced::{mouse, touch};
+                let msg = match event {
+                    cosmic::iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                        FavouriteMsg::DragMove(position.y)
+                    }
+                    // A finger scrolls the folders instead.
+                    cosmic::iced::Event::Mouse(mouse::Event::ButtonReleased(
+                        mouse::Button::Left,
+                    ))
+                    | cosmic::iced::Event::Touch(
+                        touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. },
+                    ) => FavouriteMsg::DragEnd,
+                    _ => return None,
+                };
+                Some(Message::Favourite(msg))
+            }));
         }
         if self.resizing.is_some() {
             subs.push(cosmic::iced::event::listen_with(

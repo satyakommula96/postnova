@@ -92,6 +92,10 @@ pub struct Folder {
     /// A colour picked by the user; kept on this computer only.
     #[serde(default)]
     pub color: Option<[u8; 3]>,
+    /// Its place among the favourites, which all accounts share; `None`
+    /// when it is not one. Kept on this computer only.
+    #[serde(default)]
+    pub favourite: Option<u32>,
     /// How much of the folder is kept on this computer.
     #[serde(default)]
     pub offline: Offline,

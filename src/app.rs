@@ -160,6 +160,7 @@ struct Outgoing {
 }
 
 pub use calendar::{CalMsg, Section};
+pub use favourites::FavouriteMsg;
 pub use flags::Flags;
 use flags::*;
 use layout::*;
@@ -172,6 +173,7 @@ mod application;
 mod calendar;
 mod compose;
 mod event_form;
+mod favourites;
 mod flags;
 mod keys;
 mod layout;
@@ -419,8 +421,9 @@ pub enum Message {
     AskRemoveAccount(AccountId),
     /// Ask before deleting a folder (a label, on Gmail), then delete it.
     AskDeleteFolder(mail_core::models::FolderId),
-    /// Opens or closes the menu under one of the user's folders.
-    ToggleFolderMenu(mail_core::models::FolderId),
+    /// Opens or closes the menu under a folder, where it was asked for.
+    ToggleFolderMenu(sidebar::Section, mail_core::models::FolderId),
+    Favourite(FavouriteMsg),
     /// Sets or clears a folder's (or label's) colour.
     SetFolderColor(mail_core::models::FolderId, Option<[u8; 3]>),
     /// Sets how much of a folder is kept offline.
@@ -647,7 +650,8 @@ pub struct App {
     collapsed: HashSet<AccountId>,
     folder_filter: String,
     /// The folder whose menu (colours, Delete) is open in the sidebar.
-    folder_menu: Option<FolderId>,
+    folder_menu: Option<(sidebar::Section, FolderId)>,
+    favourite_drag: Option<favourites::FavouriteDrag>,
     /// Selection mode in the message list (checkboxes; clicks pick).
     selecting: bool,
     show_sidebar: bool,

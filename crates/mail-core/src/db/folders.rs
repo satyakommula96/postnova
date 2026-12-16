@@ -45,7 +45,7 @@ impl Db {
             "SELECT f.id, f.account_id, f.path, f.name, f.role,
                     (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id
                      AND (m.unread OR f.role = 'drafts')),
-                    f.color, f.keep, f.offline_bodies
+                    f.color, f.keep, f.offline_bodies, f.favourite
              FROM folders f WHERE f.account_id = ?1",
         )?;
         let mut folders: Vec<Folder> = stmt
@@ -65,13 +65,31 @@ impl Db {
                 "SELECT f.id, f.account_id, f.path, f.name, f.role,
                         (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id
                      AND (m.unread OR f.role = 'drafts')),
-                        f.color, f.keep, f.offline_bodies
+                        f.color, f.keep, f.offline_bodies, f.favourite
                  FROM folders f WHERE f.id = ?1",
                 [id],
                 folder_from_row,
             )
             .optional()?
             .ok_or(Error::NotFound("folder"))
+    }
+
+    /// Makes these folders the favourites, in this order, and no others.
+    /// Folders that are gone are passed over.
+    pub fn set_favourites(&mut self, ids: &[FolderId]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE folders SET favourite = NULL WHERE favourite IS NOT NULL",
+            [],
+        )?;
+        {
+            let mut place = tx.prepare("UPDATE folders SET favourite = ?2 WHERE id = ?1")?;
+            for (i, id) in ids.iter().enumerate() {
+                place.execute(params![id, i as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Sets or clears (`None`) the colour of a folder or label.
