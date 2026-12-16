@@ -124,6 +124,11 @@ impl MailService {
         Ok(())
     }
 
+    /// Makes these folders the favourites, in this order, and no others.
+    pub fn set_favourites(&self, ids: &[FolderId]) -> Result<()> {
+        locked(&self.db).set_favourites(ids)
+    }
+
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.unwatch(id);
         locked(&self.pool).remove(&id);

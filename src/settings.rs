@@ -61,6 +61,8 @@ pub struct Settings {
     /// sidebar; the rest start folded, the combined folders above them
     /// being what is used most.
     pub open_accounts: Vec<mail_core::models::AccountId>,
+    /// The favourites at the top of the sidebar are folded away.
+    pub favourites_folded: bool,
     /// Weeks in the calendar start on Sunday rather than Monday.
     pub week_starts_sunday: bool,
     /// A notification before each meeting.
@@ -119,6 +121,7 @@ impl Default for Settings {
             background_hint_shown: false,
             hidden_calendars: Vec::new(),
             open_accounts: Vec::new(),
+            favourites_folded: false,
             week_starts_sunday: false,
             meeting_reminders: true,
             attachment_previews: true,

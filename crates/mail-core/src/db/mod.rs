@@ -247,6 +247,7 @@ fn folder_from_row(r: &Row<'_>) -> rusqlite::Result<Folder> {
             keep: crate::models::Keep::from_sql(r.get::<_, Option<String>>(7)?.as_deref()),
             bodies: r.get(8)?,
         },
+        favourite: r.get(9)?,
     })
 }
 
