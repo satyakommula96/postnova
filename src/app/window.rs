@@ -90,6 +90,7 @@ impl App {
     pub(super) fn forget_window(&mut self) {
         self.core.set_main_window_id(None);
         self.resizing = None;
+        self.favourite_drag = None;
         self.pages.clear();
         self.renderer.retain([]);
         self.reader_measured.set(0.0);

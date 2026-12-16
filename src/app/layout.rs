@@ -651,6 +651,9 @@ impl App {
         let folders = || sidebar::SidebarData {
             accounts: &self.accounts,
             folders: &self.folders,
+            favourites: self.favourites(),
+            favourites_folded: self.settings.favourites_folded,
+            dragged: self.dragged_favourite(),
             starred: self.starred,
             snoozed: self.snoozed,
             active: self.active,

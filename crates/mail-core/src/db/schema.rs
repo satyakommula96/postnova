@@ -217,4 +217,9 @@ CREATE TABLE meta (
     value TEXT NOT NULL
 )
 "#,
+    r#"
+-- The folder's place among the favourites at the top of the sidebar, of
+-- all accounts together (NULL: not a favourite). Kept on this computer.
+ALTER TABLE folders ADD COLUMN favourite INTEGER;
+"#,
 ];

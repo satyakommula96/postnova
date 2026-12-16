@@ -790,9 +790,11 @@ impl App {
                 self.folder_menu = None;
                 self.confirm_delete_folder = Some(id);
             }
-            Message::ToggleFolderMenu(id) => {
-                self.folder_menu = (self.folder_menu != Some(id)).then_some(id);
+            Message::ToggleFolderMenu(section, id) => {
+                let menu = Some((section, id));
+                self.folder_menu = if self.folder_menu == menu { None } else { menu };
             }
+            Message::Favourite(msg) => self.on_favourite(msg),
             Message::SetFolderColor(id, color) => return self.on_set_folder_color(id, color),
             Message::SetFolderOffline(id, offline) => {
                 return self.on_set_folder_offline(id, offline);
