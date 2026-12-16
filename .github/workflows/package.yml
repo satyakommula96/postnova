@@ -13,6 +13,12 @@ env:
   # ID of Postnova's app registration, built in. Desktop apps ship theirs;
   # it is not a secret (see docs/oauth.md).
   POSTNOVA_MICROSOFT_CLIENT_ID: 6c6e3d02-0dd8-42c6-aca1-c826a9a4e934
+  # Google sign-in (Gmail with its calendar and contacts): Postnova's
+  # OAuth client. Google calls a desktop app's secret not confidential,
+  # but it is kept as a repository secret all the same; without it (a
+  # fork), the ID is left out too and Gmail falls back to app passwords.
+  POSTNOVA_GOOGLE_CLIENT_ID: ${{ secrets.POSTNOVA_GOOGLE_CLIENT_SECRET != '' && '15229342863-0ala54kjn04a01ps2lpstltk86n3a3pr.apps.googleusercontent.com' || '' }}
+  POSTNOVA_GOOGLE_CLIENT_SECRET: ${{ secrets.POSTNOVA_GOOGLE_CLIENT_SECRET }}
 
 jobs:
   deb:
