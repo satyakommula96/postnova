@@ -90,6 +90,9 @@ tag version:
 
 # AppImage (portable, for most distributions): target/appimage/*.AppImage.
 # Needs appimagetool (APPIMAGETOOL=path/to/appimagetool-x86_64.AppImage).
+# With APPIMAGE_UPDATES (where newer ones are found, in AppImage's format),
+# update tools can fetch only what changed; that needs the .zsync file
+# written beside it to be published too.
 appimage:
     cargo build --profile dist --locked -p {{name}} -p {{applet}}
     rm -rf target/AppDir
@@ -101,8 +104,9 @@ appimage:
     install -Dm0644 resources/icons/hicolor/scalable/apps/{{appid}}.svg target/AppDir/{{appid}}.svg
     install -Dm0644 resources/icons/hicolor/scalable/apps/{{appid}}.svg target/AppDir/usr/share/icons/hicolor/scalable/apps/{{appid}}.svg
     install -Dm0755 packaging/AppRun target/AppDir/AppRun
-    mkdir -p target/appimage
-    ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" --appimage-extract-and-run --no-appstream target/AppDir "target/appimage/Postnova-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)-x86_64.AppImage"
+    rm -rf target/appimage && mkdir -p target/appimage
+    # From that folder: the .zsync file is written to the current one.
+    tool=$(realpath "$(command -v "${APPIMAGETOOL:-appimagetool}")") && cd target/appimage && ARCH=x86_64 "$tool" --appimage-extract-and-run --no-appstream ${APPIMAGE_UPDATES:+-u "$APPIMAGE_UPDATES"} ../AppDir "Postnova-$(sed -n 's/^version = "\(.*\)"/\1/p' ../../Cargo.toml | head -1)-x86_64.AppImage"
 
 # Test coverage (needs cargo-llvm-cov): summary here, HTML report opened
 coverage:

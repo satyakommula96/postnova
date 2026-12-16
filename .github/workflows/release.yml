@@ -1,7 +1,7 @@
 name: Release
 # Pushing a version tag (just tag 0.2.0, then git push origin v0.2.0)
 # publishes a GitHub release with the .deb, an AppImage, the binaries and
-# their checksums.
+# their checksums, signed as built here (gh attestation verify).
 on:
   push:
     tags: ["v*"]
@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # To sign what was built.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - name: System libraries
@@ -38,6 +41,10 @@ jobs:
       - name: Debian package
         run: just deb
       - name: AppImage
+        env:
+          # Where update tools (Gear Lever, AppImageUpdate…) look for a
+          # newer one.
+          APPIMAGE_UPDATES: gh-releases-zsync|${{ github.repository_owner }}|${{ github.event.repository.name }}|latest|Postnova-*-x86_64.AppImage.zsync
         run: |
           curl -sSL -o "$RUNNER_TEMP/appimagetool" "$APPIMAGETOOL_URL"
           echo "$APPIMAGETOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum -c -
@@ -51,12 +58,13 @@ jobs:
             -C target/dist cosmic-ext-postnova cosmic-ext-postnova-applet \
             -C ../../target xdgen \
             -C .. resources LICENSE README.md
-          cp target/debian/*.deb target/appimage/*.AppImage dist/
+          cp target/debian/*.deb target/appimage/*.AppImage target/appimage/*.AppImage.zsync dist/
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
       - name: Check the AppImage
         run: |
           image=$(ls dist/*.AppImage)
           chmod +x "$image"
+          "$image" --appimage-updateinformation | grep '^gh-releases-zsync|'
           cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$image" --appimage-extract >/dev/null
           test -x squashfs-root/usr/bin/cosmic-ext-postnova
           test -f squashfs-root/io.github.satyakommula96.Postnova.desktop
@@ -64,6 +72,11 @@ jobs:
         with:
           name: release
           path: dist/*
+      - name: Sign the files as built by this workflow
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
