@@ -8,19 +8,21 @@ environment, or baked in at **build time** from the same variables.
 |---|---|
 | `POSTNOVA_GOOGLE_CLIENT_ID` | Gmail / Google Workspace |
 | `POSTNOVA_GOOGLE_CLIENT_SECRET` | Gmail (Google requires it even for desktop apps; it is not secret) |
-| `POSTNOVA_MICROSOFT_CLIENT_ID` | Outlook.com / Microsoft 365 |
+| `POSTNOVA_MICROSOFT_CLIENT_ID` | Outlook.com / Microsoft 365 (optional: Postnova's own is built in) |
 
 With one set, *Add account* shows a **Sign in with Google** (or Microsoft)
 button: you pick the account on the provider's page, and the address and
 name come back with the sign-in (the `openid email profile` scopes), so
 nothing needs typing. Typing the address works too.
 
-Without them, Gmail falls back to an app password and Microsoft accounts
-cannot be added.
+Without the Google ones, Gmail falls back to an app password.
 
-Release builds and the packages built from `main` (`release.yml`,
-`package.yml`) carry Postnova's Microsoft client ID, so Microsoft accounts
-sign in with no setup. A desktop app's client ID is not a secret: it ships
+Every build carries Postnova's Microsoft client ID, so Microsoft accounts
+sign in with no setup; `POSTNOVA_MICROSOFT_CLIENT_ID` replaces it. Release
+builds and the packages built from `main` (`release.yml`, `package.yml`)
+also carry Postnova's Google client ID. The Google client secret comes from the repository
+secret `POSTNOVA_GOOGLE_CLIENT_SECRET`; a build without it (a fork) leaves
+Google sign-in out. A desktop app's client ID is not a secret: it ships
 inside the app. The app is registered for personal and work or school
 accounts, with the loopback redirect URIs `http://127.0.0.1` and
 `http://127.0.0.1/` on the *Mobile and desktop applications* platform.
@@ -28,8 +30,9 @@ accounts, with the loopback redirect URIs `http://127.0.0.1` and
 ## Google
 
 1. Google Cloud Console → APIs & Services → Library: enable the **CardDAV API**
-   and the **CalDAV API** (for contacts and the calendar), and the **People
-   API** (for colleagues' photos on Google Workspace; mail needs none of them).
+   (contacts), the **CalDAV API** and the **Google Calendar API** (events,
+   and the list of calendars), and the **People API** (colleagues' photos on
+   Google Workspace). Mail needs none of them.
 2. APIs & Services → Credentials → *Create OAuth client ID* → **Desktop app**.
 3. OAuth consent screen: add the scopes `openid`, `email`, `profile`,
    `https://mail.google.com/`,
