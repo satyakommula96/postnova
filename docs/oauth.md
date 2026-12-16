@@ -8,19 +8,19 @@ environment, or baked in at **build time** from the same variables.
 |---|---|
 | `POSTNOVA_GOOGLE_CLIENT_ID` | Gmail / Google Workspace |
 | `POSTNOVA_GOOGLE_CLIENT_SECRET` | Gmail (Google requires it even for desktop apps; it is not secret) |
-| `POSTNOVA_MICROSOFT_CLIENT_ID` | Outlook.com / Microsoft 365 |
+| `POSTNOVA_MICROSOFT_CLIENT_ID` | Outlook.com / Microsoft 365 (optional: Postnova's own is built in) |
 
 With one set, *Add account* shows a **Sign in with Google** (or Microsoft)
 button: you pick the account on the provider's page, and the address and
 name come back with the sign-in (the `openid email profile` scopes), so
 nothing needs typing. Typing the address works too.
 
-Without them, Gmail falls back to an app password and Microsoft accounts
-cannot be added.
+Without the Google ones, Gmail falls back to an app password.
 
-Release builds and the packages built from `main` (`release.yml`,
-`package.yml`) carry Postnova's Microsoft and Google client IDs, so both
-sign in with no setup. The Google client secret comes from the repository
+Every build carries Postnova's Microsoft client ID, so Microsoft accounts
+sign in with no setup; `POSTNOVA_MICROSOFT_CLIENT_ID` replaces it. Release
+builds and the packages built from `main` (`release.yml`, `package.yml`)
+also carry Postnova's Google client ID. The Google client secret comes from the repository
 secret `POSTNOVA_GOOGLE_CLIENT_SECRET`; a build without it (a fork) leaves
 Google sign-in out. A desktop app's client ID is not a secret: it ships
 inside the app. The app is registered for personal and work or school

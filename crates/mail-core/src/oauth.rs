@@ -38,6 +38,11 @@ pub struct Provider {
     pub client_secret: Option<String>,
 }
 
+/// Postnova's own Microsoft app registration, used when no other client ID
+/// is set, so every build signs in to Outlook.com and Microsoft 365. A
+/// desktop app's client ID is not a secret: it ships inside the app.
+const MICROSOFT_CLIENT_ID: &str = "6c6e3d02-0dd8-42c6-aca1-c826a9a4e934";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
     Google,
@@ -76,6 +81,8 @@ impl Builtin {
                         option_env!("COSMIC_MAIL_GOOGLE_CLIENT_ID").map(str::to_owned),
                         option_env!("COSMIC_MAIL_GOOGLE_CLIENT_SECRET").map(str::to_owned),
                     ),
+                    // Google requires a secret, so there is no default.
+                    (None, None),
                 ],
             ),
             Builtin::Microsoft => (
@@ -97,6 +104,7 @@ impl Builtin {
                         option_env!("COSMIC_MAIL_MICROSOFT_CLIENT_ID").map(str::to_owned),
                         option_env!("COSMIC_MAIL_MICROSOFT_CLIENT_SECRET").map(str::to_owned),
                     ),
+                    (Some(MICROSOFT_CLIENT_ID.to_owned()), None),
                 ],
             ),
         };
@@ -536,6 +544,18 @@ pub fn xoauth2(user: &str, access_token: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microsoft_sign_in_is_in_every_build() {
+        let microsoft = Builtin::Microsoft
+            .provider()
+            .expect("a client ID is built in");
+        assert!(!microsoft.client_id.trim().is_empty());
+        assert!(
+            microsoft.client_secret.is_none(),
+            "a public client has no secret"
+        );
+    }
 
     #[test]
     fn the_finished_page_says_what_happened() {
