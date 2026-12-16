@@ -543,11 +543,12 @@ fn sender(json: &str) -> String {
 }
 
 /// Starts `cosmic-ext-postnova` with `args`; it hands them to a running app.
+/// From an AppImage, the AppImage itself (`$APPIMAGE`) is Postnova.
 fn launch(args: &[String]) {
-    match std::process::Command::new("cosmic-ext-postnova")
-        .args(args)
-        .spawn()
-    {
+    let program = std::env::var_os("APPIMAGE")
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "cosmic-ext-postnova".into());
+    match std::process::Command::new(program).args(args).spawn() {
         // Reaped off the UI thread; the launch hands over and exits.
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());

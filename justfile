@@ -91,15 +91,16 @@ tag version:
 # AppImage (portable, for most distributions): target/appimage/*.AppImage.
 # Needs appimagetool (APPIMAGETOOL=path/to/appimagetool-x86_64.AppImage).
 appimage:
-    cargo build --profile dist --locked -p {{name}}
+    cargo build --profile dist --locked -p {{name}} -p {{applet}}
     rm -rf target/AppDir
     install -Dm0755 target/dist/{{name}} target/AppDir/usr/bin/{{name}}
+    install -Dm0755 target/dist/{{applet}} target/AppDir/usr/bin/{{applet}}
     install -Dm0644 target/xdgen/app.desktop target/AppDir/{{appid}}.desktop
     install -Dm0644 target/xdgen/app.desktop target/AppDir/usr/share/applications/{{appid}}.desktop
     install -Dm0644 target/xdgen/app.metainfo.xml target/AppDir/usr/share/metainfo/{{appid}}.appdata.xml
     install -Dm0644 resources/icons/hicolor/scalable/apps/{{appid}}.svg target/AppDir/{{appid}}.svg
     install -Dm0644 resources/icons/hicolor/scalable/apps/{{appid}}.svg target/AppDir/usr/share/icons/hicolor/scalable/apps/{{appid}}.svg
-    ln -sf usr/bin/{{name}} target/AppDir/AppRun
+    install -Dm0755 packaging/AppRun target/AppDir/AppRun
     mkdir -p target/appimage
     ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" --appimage-extract-and-run --no-appstream target/AppDir "target/appimage/Postnova-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)-x86_64.AppImage"
 

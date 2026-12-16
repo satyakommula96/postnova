@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod app;
+mod appimage;
 mod background;
 mod badge;
 mod i18n;
@@ -41,6 +42,9 @@ fn main() -> cosmic::iced::Result {
 
     let requested = i18n_embed::DesktopLanguageRequester::requested_languages();
     i18n::init(&requested);
+
+    // From an AppImage, its panel applet is offered in the panel's settings.
+    appimage::register_applet();
 
     // `--background` (login), `--refresh`, `--compose`, `--open <id>`, or a
     // `mailto:` link (the desktop entry's %u).
