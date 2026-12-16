@@ -178,6 +178,7 @@ mod layout;
 mod lifecycle;
 mod list_actions;
 mod mailbox;
+mod offline;
 mod panels;
 mod reading;
 mod reminders;
@@ -762,10 +763,8 @@ pub struct App {
     quick_reply: String,
     /// Accounts whose server could not be reached (no network).
     offline: HashSet<AccountId>,
-    /// While offline: the wait before the next retry, which grows.
-    retry_after: Option<Duration>,
-    /// Ignores scheduled retries made stale by a newer one.
-    retry_gen: u64,
+    /// While offline: when they are tried again.
+    retries: offline::Retries,
     /// Older mail being downloaded: folder, cached, total.
     backfill: Option<(String, u32, u32)>,
     /// Messages shown dark (`true`) or light against the email colours

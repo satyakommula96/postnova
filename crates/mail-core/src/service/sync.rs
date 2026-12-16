@@ -200,6 +200,9 @@ impl MailService {
             ok = result.is_ok(),
             "inbox synced"
         );
+        if result.is_ok() {
+            self.emit(Event::Reached(id));
+        }
         result
     }
 
