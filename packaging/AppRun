@@ -1,0 +1,9 @@
+#!/bin/sh
+# The AppImage's entry point: Postnova, or with --applet its panel applet
+# (which Postnova registers for the panel when started from the AppImage).
+here="$(dirname "$(readlink -f "$0")")"
+if [ "${1:-}" = "--applet" ]; then
+    shift
+    exec "$here/usr/bin/cosmic-ext-postnova-applet" "$@"
+fi
+exec "$here/usr/bin/cosmic-ext-postnova" "$@"

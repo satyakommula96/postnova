@@ -105,7 +105,16 @@ flatpak run io.github.satyakommula96.Postnova
 
 The Flatpak keeps its own mail cache and settings, apart from the Debian
 package's; both can be installed side by side. The panel applet comes with
-the Debian package only.
+the Debian package and the AppImage.
+
+### AppImage
+
+Each release also has an AppImage, `Postnova-<version>-x86_64.AppImage`:
+make it executable and run it. It carries the panel applet too: the
+first time Postnova starts from the AppImage it adds the applet to
+`~/.local/share/applications` (unless a package already installed it),
+so it can be added in Settings → Desktop → Panel → Applets. Moving the
+AppImage is fine; starting it again updates the applet's entry.
 
 Passwords are stored in the desktop keyring (Secret Service), so a keyring
 such as gnome-keyring needs to be running.
