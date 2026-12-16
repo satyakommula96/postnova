@@ -5,6 +5,6 @@ set -eu
 cd "$(dirname "$0")"
 rm -rf dist
 mkdir -p dist/assets
-cp index.html styles.css site.js dist/
+cp index.html privacy.html styles.css site.js dist/
 cp ../resources/icons/hicolor/scalable/apps/io.github.satyakommula96.Postnova.svg dist/assets/icon.svg
 cp ../resources/screenshots/*.png dist/assets/

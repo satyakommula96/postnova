@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · Postnova</title>
+<meta name="description" content="Postnova keeps your mail on your computer. It has no servers, no accounts and no tracking.">
+<meta name="theme-color" content="#0b1612">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/" aria-label="Postnova home">
+      <img src="/assets/icon.svg" width="32" height="32" alt="">
+      <span>Postnova</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="/#features">Features</a>
+      <a href="/#install">Install</a>
+      <a class="nav-gh" href="https://github.com/satyakommula96/postnova">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="doc">
+  <div class="wrap doc-inner">
+    <p class="eyebrow">Privacy policy</p>
+    <h1>Your mail stays on your computer.</h1>
+    <p class="doc-date">Last updated 16 December 2026</p>
+
+    <section class="summary">
+      <p><strong>In short:</strong> Postnova is an email program that runs on your computer. It has
+        no servers and no accounts of its own. It collects nothing about you, sends nothing to its
+        developers, and has no analytics, advertising or tracking. Your mail goes directly between
+        your computer and your mail provider.</p>
+    </section>
+
+    <h2>What Postnova stores, and where</h2>
+    <p>Everything Postnova keeps is on your own computer, in your user account:</p>
+    <ul>
+      <li><strong>Your mail, contacts and calendar events</strong>, downloaded from your accounts
+        into a local cache (<code>~/.local/share/postnova/</code>), so you can read and search them
+        quickly and offline.</li>
+      <li><strong>Passwords and sign-in tokens</strong>, in your desktop's keyring (Secret Service),
+        never in plain files.</li>
+      <li><strong>Settings</strong>, in <code>~/.config/</code>.</li>
+      <li><strong>A log</strong> for troubleshooting (<code>~/.local/state/postnova/</code>). It never
+        contains passwords or the contents of your messages.</li>
+    </ul>
+    <p>None of this is sent to the developers of Postnova or to anyone else. Removing an account
+      removes its mail from the cache and its password from the keyring; uninstalling Postnova and
+      deleting those folders removes everything.</p>
+
+    <h2>Who Postnova connects to</h2>
+    <p>Postnova connects only where it needs to, to do what you ask:</p>
+    <ul>
+      <li><strong>Your mail provider's servers</strong> (IMAP and SMTP), to download, send and
+        organise your mail, and its calendar and contacts servers (CalDAV and CardDAV) where it
+        has them.</li>
+      <li><strong>Google or Microsoft</strong>, when you choose to sign in with them, to sign you in
+        and, for Google, to list your calendars.</li>
+      <li><strong>When you add an account</strong>: your mail domain and Thunderbird's public
+        database of mail providers (<code>autoconfig.thunderbird.net</code>), to find the right
+        server settings. Only the domain of your address is looked up, never your password.</li>
+      <li><strong>Only if you allow it</strong>:
+        <ul>
+          <li>remote images in an email, which you load per message or per sender (they are
+            blocked by default, as they can tell the sender you opened the email);</li>
+          <li>senders' logos, downloaded from each sender's own website (off by default);</li>
+          <li>when you encrypt a message, the recipient's domain, to find their public key.</li>
+        </ul>
+      </li>
+    </ul>
+    <p>Emails never run code in Postnova: there is no JavaScript in your inbox, and remote fonts
+      and style sheets are never loaded.</p>
+
+    <h2>Google user data</h2>
+    <p>If you sign in with Google, Postnova asks Google for permission to:</p>
+    <ul>
+      <li><strong>read, send and organise your Gmail</strong> (<code>https://mail.google.com/</code>),
+        over IMAP and SMTP, to show your mail and send what you write;</li>
+      <li><strong>see and edit your calendars</strong>, to show your events and add the invitations
+        you accept;</li>
+      <li><strong>see and edit your contacts</strong>, to show them and complete addresses as you
+        type;</li>
+      <li><strong>see your organisation's directory</strong> (Google Workspace only), to show
+        colleagues' photos beside their messages;</li>
+      <li><strong>know your name and email address</strong>, to set the account up without asking.</li>
+    </ul>
+    <p>This data is used only to provide these features to you, inside Postnova on your computer.
+      It is stored only on your computer, as described above. It is never sent to the developers
+      of Postnova or any other server, never sold, never shared with anyone, never used for
+      advertising, and never used to develop, improve or train artificial intelligence or machine
+      learning models. No person reads it.</p>
+    <p>Postnova's use and transfer to any other app of information received from Google APIs will
+      adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google
+      API Services User Data Policy</a>, including the Limited Use requirements.</p>
+    <p>You can withdraw Postnova's access at any time in your
+      <a href="https://myaccount.google.com/connections">Google Account</a>, and by removing the
+      account in Postnova.</p>
+
+    <h2>Microsoft accounts</h2>
+    <p>If you sign in with Microsoft, Postnova asks for permission to read and send your mail over
+      IMAP and SMTP, to stay signed in, and to know your name and email address. The same applies
+      as for Google: the data stays on your computer and is used only to provide Postnova's
+      features to you. You can withdraw access in your
+      <a href="https://account.live.com/consent/Manage">Microsoft account</a>.</p>
+
+    <h2>This website</h2>
+    <p>This website sets no cookies and has no analytics. It asks GitHub for the latest release, to
+      show the version and link the downloads. It is hosted on Vercel, which, like any web host,
+      handles the requests your browser makes.</p>
+
+    <h2>Open source</h2>
+    <p>Postnova is free software (GPL-3.0). Anyone can check what it does in its
+      <a href="https://github.com/satyakommula96/postnova">source code</a>.</p>
+
+    <h2>Changes and contact</h2>
+    <p>If this policy changes, the new version is published here, with its date. Questions about
+      privacy are welcome as an <a href="https://github.com/satyakommula96/postnova/issues/new">issue on
+      GitHub</a>.</p>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="brand">
+      <img src="/assets/icon.svg" width="24" height="24" alt="">
+      <span>Postnova</span>
+    </div>
+    <p><a href="/privacy">Privacy policy</a> ·
+      <a href="https://github.com/satyakommula96/postnova/blob/main/LICENSE">GPL-3.0</a> ·
+      <a href="https://github.com/satyakommula96/postnova">Source code</a></p>
+  </div>
+</footer>
+
+</body>
+</html>
