@@ -108,6 +108,8 @@ impl cosmic::Application for App {
             tabs: Vec::new(),
             tabs_shown: false,
             move_menu: false,
+            message_menu: None,
+            source: None,
             show_all_messages: false,
             email_theme_labels: vec![
                 fl!("email-theme-original"),
@@ -601,6 +603,8 @@ impl cosmic::Application for App {
             self.settings_open = false;
         } else if self.move_menu {
             self.move_menu = false;
+        } else if self.message_menu.take().is_some() || self.source.take().is_some() {
+            // Back to the conversation.
         } else if self.core.show_context() {
             self.drawer = None;
             self.core.set_show_context(false);

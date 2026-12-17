@@ -50,6 +50,8 @@ pub struct Html<'a> {
     pub pictures: super::message_list::Pictures<'a>,
     /// The "Move to" folder list is open.
     pub move_menu: bool,
+    /// The message whose own menu is open.
+    pub message_menu: Option<MessageId>,
     /// Every collapsed message is listed (no "N older messages" fold).
     pub show_all: bool,
     /// Invitations answered in this session (or being answered: `None`).
@@ -340,7 +342,7 @@ fn actions<'a>(
 
 /// Read-only text being selected: looks like the text it stands in for
 /// (no field border or fill), with a soft accent highlight.
-fn selectable_style(
+pub(super) fn selectable_style(
     theme: &cosmic::Theme,
     _status: cosmic::iced::widget::text_editor::Status,
 ) -> cosmic::iced::widget::text_editor::Style {
@@ -612,7 +614,7 @@ fn sender_header<'a>(
 
     // The name on one line, cut off at its own edge so it never runs under
     // the date; Unsubscribe sits on the recipients line below.
-    let top = widget::row::with_capacity(2)
+    let top = widget::row::with_capacity(3)
         .spacing(spacing.space_xs)
         .align_y(Alignment::Center)
         .push(
@@ -626,7 +628,8 @@ fn sender_header<'a>(
         .push(
             widget::text::caption(date.to_owned())
                 .wrapping(cosmic::iced::widget::text::Wrapping::None),
-        );
+        )
+        .push(message_menu(m.id, ctx));
     let mut unsubscribe = can_unsubscribe
         .then(|| widget::button::text(fl!("unsubscribe")).on_press(Message::AskUnsubscribe(m.id)));
 
@@ -756,6 +759,62 @@ fn sender_header<'a>(
             &m.from.email,
         ))
         .push(details.width(Length::Fill))
+        .into()
+}
+
+/// The "⋮" of one message and its menu: what the bar at the top does for
+/// the newest message or all of them, for this one.
+fn message_menu<'a>(id: MessageId, ctx: Html<'a>) -> Element<'a, Message> {
+    let spacing = cosmic::theme::spacing();
+    let open = ctx.message_menu == Some(id);
+    let button = widget::button::icon(icon::from_name("view-more-symbolic"))
+        .extra_small()
+        .tooltip(fl!("message-menu"))
+        .selected(open)
+        .on_press(Message::ShowMessageMenu((!open).then_some(id)));
+    let popover = widget::popover(button)
+        .position(widget::popover::Position::Bottom)
+        .on_close(Message::ShowMessageMenu(None));
+    if !open {
+        return popover.into();
+    }
+    let item = |label: String, message: Message| {
+        widget::button::custom(
+            widget::text::body(label).wrapping(cosmic::iced::widget::text::Wrapping::None),
+        )
+        .class(cosmic::theme::Button::MenuItem)
+        .width(Length::Fill)
+        .padding([spacing.space_xxs, spacing.space_s])
+        .on_press(Message::PickFromMenu(Box::new(message)))
+    };
+    let reply = |how| Message::ComposeFrom(ComposeKind::Reply(id, how));
+    let unread = if ctx.in_thread {
+        fl!("mark-unread-from-here")
+    } else {
+        fl!("mark-unread")
+    };
+    let menu = widget::column::with_capacity(8)
+        .push(item(fl!("reply"), reply(ReplyKind::Sender)))
+        .push(item(fl!("reply-all"), reply(ReplyKind::All)))
+        .push(item(
+            fl!("forward"),
+            Message::ComposeFrom(ComposeKind::Forward(id)),
+        ))
+        .push(widget::divider::horizontal::light())
+        .push(item(unread, Message::UnreadFromHere(id)))
+        .push(widget::divider::horizontal::light())
+        .push(item(
+            fl!("print"),
+            Message::MakePdf(id, crate::app::PdfFor::Print),
+        ))
+        .push(item(fl!("show-source"), Message::ShowSource(id)));
+    popover
+        .popup(
+            widget::container(menu)
+                .width(Length::Fixed(240.0))
+                .padding(spacing.space_xxs)
+                .class(cosmic::theme::Container::Dropdown),
+        )
         .into()
 }
 
@@ -1017,7 +1076,7 @@ fn chat_bubble<'a>(
     inner = inner
         .push(widget::text::body(text).wrapping(cosmic::iced::widget::text::Wrapping::WordOrGlyph))
         .push(
-            widget::row::with_capacity(2)
+            widget::row::with_capacity(4)
                 .spacing(spacing.space_xs)
                 .align_y(Alignment::Center)
                 .push(
@@ -1028,7 +1087,8 @@ fn chat_bubble<'a>(
                 .push(
                     widget::button::link(fl!("show-original"))
                         .on_press(Message::ToggleExpand(m.id)),
-                ),
+                )
+                .push(message_menu(m.id, ctx)),
         );
 
     let bubble = widget::container(inner)

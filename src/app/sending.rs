@@ -384,7 +384,7 @@ impl App {
         // A reply to everyone, with the signature and quote, sent
         // the usual way (undo window, outbox when offline).
         let save = self.save_replaced_composer();
-        self.open_composer(ComposeKind::Reply(latest, ReplyKind::All));
+        self.open_composer(ComposeKind::Reply(latest, ReplyKind::All), false);
         let Some(composer) = &mut self.composer else {
             return save;
         };

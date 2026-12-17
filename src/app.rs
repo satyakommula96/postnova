@@ -19,6 +19,7 @@ use crate::pages::add_account::{self, Form};
 use crate::pages::composer::{self, Composer};
 use crate::pages::html_view::{PageState, ReadyPage};
 use crate::pages::sidebar::{self, Mailbox};
+use crate::pages::source_view::Source;
 use crate::pages::{message_list, reader};
 use crate::settings::Settings;
 use mail_core::compose::ReplyKind;
@@ -122,11 +123,8 @@ impl BodyState {
         let reply_only = match &body.html {
             Some(html) => mail_core::document::strip_quoted_html(html)
                 .map(|h| mail_core::document::from_html(&h)),
-            None => {
-                let fresh = mail_core::parse::strip_quoted(&body.text);
-                (!fresh.is_empty() && fresh.trim() != body.text.trim())
-                    .then(|| mail_core::document::from_plain(&fresh))
-            }
+            None => mail_core::parse::reply_only(&body.text)
+                .map(|reply| mail_core::document::from_plain(&reply)),
         };
         BodyState::Loaded(body, blocks, reply_only)
     }
@@ -440,6 +438,8 @@ pub enum Message {
     OpenHelp,
     OpenLink(String),
     Compose(ComposeKind),
+    /// The same from one message of a conversation, not its newest.
+    ComposeFrom(ComposeKind),
     Composer(composer::Msg),
     /// Screenshot tour: show step `usize` ([`crate::screenshots`]).
     Tour(usize),
@@ -588,6 +588,19 @@ pub enum Message {
     SetAttachmentPreviews(bool),
     OpenInTab(MessageId),
     ToggleMoveMenu,
+    /// Opens the menu of a message in the conversation, or closes it.
+    ShowMessageMenu(Option<MessageId>),
+    /// Something was picked in it: closes it and does that.
+    PickFromMenu(Box<Message>),
+    /// Marks a message and those after it in the conversation unread, and
+    /// closes the conversation.
+    UnreadFromHere(MessageId),
+    /// Shows a message exactly as it arrived.
+    ShowSource(MessageId),
+    SourceLoaded(MessageId, Result<Vec<u8>, String>),
+    SourceAction(cosmic::iced::widget::text_editor::Action),
+    CopySource,
+    CloseSource,
     ShowAllMessages,
     CloseMoveMenu,
     CloseTab(MessageId),
@@ -744,6 +757,10 @@ pub struct App {
     tabs_shown: bool,
     /// The reader's "Move to" folder list is open.
     move_menu: bool,
+    /// The message whose own menu is open.
+    message_menu: Option<MessageId>,
+    /// The message source shown in place of the conversation.
+    source: Option<Source>,
     /// The open conversation shows every collapsed message.
     show_all_messages: bool,
     pending: Vec<Pending>,
