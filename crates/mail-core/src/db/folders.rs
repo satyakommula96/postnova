@@ -40,6 +40,62 @@ impl Db {
         Ok(())
     }
 
+    /// The folder at `from` is at `to` now, and those inside it with it:
+    /// they keep their mail, colour and the rest. Gmail's labels on
+    /// messages are renamed too, as a sync may not bring them again.
+    pub fn rename_folder(
+        &mut self,
+        account_id: AccountId,
+        from: &str,
+        to: &str,
+        separator: Option<&str>,
+    ) -> Result<()> {
+        use crate::imap::{decode_utf7, moved_path};
+        let tx = self.conn.transaction()?;
+        let folders: Vec<(i64, String)> = tx
+            .prepare("SELECT id, path FROM folders WHERE account_id = ?1")?
+            .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, path) in folders {
+            let Some(path) = moved_path(&path, from, to, separator) else {
+                continue;
+            };
+            let name = separator
+                .and_then(|s| path.rsplit(s).next())
+                .unwrap_or(&path);
+            tx.execute(
+                "UPDATE folders SET path = ?2, name = ?3 WHERE id = ?1",
+                params![id, path, decode_utf7(name)],
+            )?;
+        }
+        let (from, to) = (decode_utf7(from), decode_utf7(to));
+        let labelled: Vec<(i64, String)> = tx
+            .prepare(
+                "SELECT id, labels FROM messages WHERE labels <> '[]'
+                 AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1)",
+            )?
+            .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, labels) in labelled {
+            let mut labels: Vec<String> = serde_json::from_str(&labels).unwrap_or_default();
+            let mut changed = false;
+            for label in &mut labels {
+                if let Some(new) = moved_path(label, &from, &to, separator) {
+                    *label = new;
+                    changed = true;
+                }
+            }
+            if changed {
+                tx.execute(
+                    "UPDATE messages SET labels = ?2 WHERE id = ?1",
+                    params![id, to_json(&labels)],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn folders(&self, account_id: AccountId) -> Result<Vec<Folder>> {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, f.account_id, f.path, f.name, f.role,

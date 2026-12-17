@@ -1053,6 +1053,80 @@ pub async fn delete_folder(session: &mut Session, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Renames a folder to `name`, where it is, and with it the folders inside
+/// it; returns its new path and the server's separator. Subscriptions are
+/// to a path, so they are moved too.
+pub async fn rename_folder(
+    session: &mut Session,
+    path: &str,
+    name: &str,
+) -> Result<(String, Option<String>)> {
+    let listed: Vec<_> = session
+        .list(Some(""), Some("*"))
+        .await?
+        .try_collect()
+        .await?;
+    let separator = listed
+        .iter()
+        .find(|n| n.name() == path)
+        .ok_or(Error::NotFound("folder on server"))?
+        .delimiter()
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
+    let separator = separator.as_deref();
+    let target = renamed(path, name, separator)?;
+    let subscribed: Vec<_> = match session.lsub(Some(""), Some("*")).await {
+        Ok(names) => names.try_collect().await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    // Some servers refuse to rename the selected folder.
+    session.select("INBOX").await?;
+    session.rename(path, &target).await?;
+    for old in &subscribed {
+        if let Some(new) = moved_path(old.name(), path, &target, separator) {
+            let _ = session.unsubscribe(old.name()).await;
+            let _ = session.subscribe(&new).await;
+        }
+    }
+    drain(session);
+    tracing::info!(path, target, "folder renamed");
+    Ok((target, separator.map(str::to_owned)))
+}
+
+/// The path of the folder at `path` once it is called `name`.
+fn renamed(path: &str, name: &str, separator: Option<&str>) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err(Error::Folder("a folder needs a name".into()));
+    }
+    let Some(separator) = separator else {
+        return Ok(encode_utf7(name));
+    };
+    // It would end up inside another folder.
+    if name.contains(separator) {
+        return Err(Error::Folder(format!(
+            "a folder's name cannot have “{separator}” in it"
+        )));
+    }
+    let parent = path
+        .rfind(separator)
+        .map_or("", |at| &path[..at + separator.len()]);
+    Ok(format!("{parent}{}", encode_utf7(name)))
+}
+
+/// Where `path` is after the folder `from` became `to`: `None` when it is
+/// neither that folder nor inside it.
+pub(crate) fn moved_path(
+    path: &str,
+    from: &str,
+    to: &str,
+    separator: Option<&str>,
+) -> Option<String> {
+    let rest = path.strip_prefix(from)?;
+    let inside = separator.is_some_and(|s| rest.starts_with(s));
+    (rest.is_empty() || inside).then(|| format!("{to}{rest}"))
+}
+
 fn flag_state(fetch: &async_imap::types::Fetch) -> Flags {
     let mut state = Flags {
         unread: true,
@@ -1086,9 +1160,46 @@ pub(crate) fn drain(session: &mut Session) {
     while session.unsolicited_responses.try_recv().is_ok() {}
 }
 
+/// Encodes a folder name in IMAP's modified UTF-7 (RFC 3501 §5.1.3).
+fn encode_utf7(s: &str) -> String {
+    fn flush(units: &mut Vec<u16>, out: &mut String) {
+        if units.is_empty() {
+            return;
+        }
+        let bytes: Vec<u8> = units.drain(..).flat_map(u16::to_be_bytes).collect();
+        out.push('&');
+        for chunk in bytes.chunks(3) {
+            let mut three = [0; 3];
+            three[..chunk.len()].copy_from_slice(chunk);
+            let bits = u32::from_be_bytes([0, three[0], three[1], three[2]]);
+            for i in 0..=chunk.len() {
+                out.push(UTF7[(bits >> (18 - 6 * i)) as usize & 63] as char);
+            }
+        }
+        out.push('-');
+    }
+    let mut out = String::new();
+    let mut units = Vec::new();
+    for c in s.chars() {
+        if matches!(c, ' '..='~') {
+            flush(&mut units, &mut out);
+            out.push(c);
+            if c == '&' {
+                out.push('-');
+            }
+        } else {
+            units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+        }
+    }
+    flush(&mut units, &mut out);
+    out
+}
+
+/// Modified UTF-7's digits.
+const UTF7: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+
 /// Decodes IMAP's modified UTF-7 folder names (RFC 3501 §5.1.3).
 pub fn decode_utf7(s: &str) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find('&') {
@@ -1106,7 +1217,7 @@ pub fn decode_utf7(s: &str) -> String {
             let mut nbits = 0;
             let mut units = Vec::new();
             for c in encoded.bytes() {
-                let Some(v) = ALPHABET.iter().position(|&a| a == c) else {
+                let Some(v) = UTF7.iter().position(|&a| a == c) else {
                     continue;
                 };
                 bits = (bits << 6) | v as u32;
@@ -1127,7 +1238,41 @@ pub fn decode_utf7(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Replies, decode_utf7};
+    use super::{Replies, decode_utf7, encode_utf7, moved_path, renamed};
+
+    #[test]
+    fn folder_names_are_encoded_as_they_are_read() {
+        assert_eq!(encode_utf7("Entwürfe"), "Entw&APw-rfe");
+        assert_eq!(encode_utf7("日本語"), "&ZeVnLIqe-");
+        assert_eq!(encode_utf7("Tom & Jerry"), "Tom &- Jerry");
+        for name in ["ü", "üä", "üäö", "Ré 🦀 b", "&", "a&ü&b", "हिन्दी"] {
+            assert_eq!(decode_utf7(&encode_utf7(name)), name);
+        }
+    }
+
+    #[test]
+    fn a_folder_is_renamed_where_it_is() {
+        let to = |path, name, separator| renamed(path, name, separator).ok();
+        assert_eq!(to("Work", " Büro ", Some("/")).as_deref(), Some("B&APw-ro"));
+        assert_eq!(
+            to("INBOX.Work.A", "B", Some(".")).as_deref(),
+            Some("INBOX.Work.B")
+        );
+        assert_eq!(to("A/B", "C", None).as_deref(), Some("C"));
+        assert_eq!(to("Work", "A/B", Some("/")), None);
+        assert_eq!(to("Work", "  ", Some("/")), None);
+        assert_eq!(to("Work", "a\nb", Some("/")), None);
+    }
+
+    #[test]
+    fn folders_inside_a_renamed_one_move_along() {
+        let moved = |path| moved_path(path, "Work", "Job", Some("/"));
+        assert_eq!(moved("Work").as_deref(), Some("Job"));
+        assert_eq!(moved("Work/2026").as_deref(), Some("Job/2026"));
+        assert_eq!(moved("Workshop"), None);
+        assert_eq!(moved("Old/Work"), None);
+        assert_eq!(moved_path("Work/A", "Work", "Job", None), None);
+    }
 
     fn replies(chunks: &[&[u8]]) -> Option<String> {
         let mut r = Replies::default();

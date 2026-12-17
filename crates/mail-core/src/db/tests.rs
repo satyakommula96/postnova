@@ -356,6 +356,52 @@ fn uid_validity_change_drops_cache() {
 }
 
 #[test]
+fn a_renamed_folder_keeps_what_is_in_it() {
+    let (mut db, account, inbox) = setup();
+    let account = account.id;
+    let listed = |paths: &[&str]| -> Vec<(String, String, Option<FolderRole>)> {
+        let mut all = vec![("INBOX".into(), "INBOX".into(), Some(FolderRole::Inbox))];
+        all.extend(
+            paths
+                .iter()
+                .map(|p| (p.to_string(), p.rsplit('/').next().unwrap().into(), None)),
+        );
+        all
+    };
+    db.replace_folders(account, &listed(&["Work", "Work/2026", "Workshop"]))
+        .unwrap();
+    let id = |db: &Db, path: &str| {
+        let folders = db.folders(account).unwrap();
+        folders.iter().find(|f| f.path == path).map(|f| f.id)
+    };
+    let (work, inside) = (id(&db, "Work").unwrap(), id(&db, "Work/2026").unwrap());
+    db.insert_messages(inside, &[msg(1, 1, true)]).unwrap();
+    let mut labelled = msg(2, 1, true);
+    labelled.labels = vec!["Work/2026".into(), "Workshop".into()];
+    db.insert_messages(inbox, &[labelled]).unwrap();
+
+    db.rename_folder(account, "Work", "B&APw-ro", Some("/"))
+        .unwrap();
+    // What the server lists afterwards changes nothing more.
+    db.replace_folders(
+        account,
+        &[
+            &listed(&["B&APw-ro/2026", "Workshop"])[..],
+            &[("B&APw-ro".into(), "Büro".into(), None)],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert_eq!(id(&db, "B&APw-ro"), Some(work));
+    assert_eq!(db.folder(work).unwrap().name, "Büro");
+    assert_eq!(id(&db, "B&APw-ro/2026"), Some(inside));
+    assert_eq!(db.messages(inside, 10).unwrap().len(), 1);
+    assert!(id(&db, "Workshop").is_some());
+    let labels = &db.messages(inbox, 10).unwrap()[0].labels;
+    assert_eq!(*labels, ["Büro/2026", "Workshop"]);
+}
+
+#[test]
 fn retain_and_flags() {
     let (mut db, _, inbox) = setup();
     db.insert_messages(inbox, &[msg(1, 1, true), msg(2, 2, true)])
