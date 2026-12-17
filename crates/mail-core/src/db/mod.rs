@@ -133,6 +133,7 @@ impl Db {
         db.name_keyring_entries(version == 0)?;
         db.backfill_contacts()?;
         db.backfill_text_index()?;
+        db.remake_previews()?;
         if fill_attachments {
             db.backfill_attachments()?;
         }
@@ -209,6 +210,43 @@ impl Db {
             let has = !crate::parse::body(id, &raw).attachments.is_empty();
             self.set_has_attachments(id, has)?;
         }
+        Ok(())
+    }
+
+    /// Makes the previews of mail already here again, once for each change
+    /// in how they are made.
+    fn remake_previews(&self) -> Result<()> {
+        const MADE: &str = "2";
+        let done: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'previews' AND value = ?1)",
+            [MADE],
+            |r| r.get(0),
+        )?;
+        if done {
+            return Ok(());
+        }
+        let ids: Vec<i64> = self
+            .conn
+            .prepare("SELECT id FROM messages WHERE preview <> ''")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            // One at a time: all the texts together may be large.
+            let mut text = tx.prepare("SELECT body FROM message_text WHERE rowid = ?1")?;
+            let mut store = tx.prepare("UPDATE messages SET preview = ?2 WHERE id = ?1")?;
+            for id in ids {
+                let body: Option<String> = text.query_row([id], |r| r.get(0)).optional()?;
+                if let Some(body) = body {
+                    store.execute(params![id, crate::preview::preview(&body)])?;
+                }
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('previews', ?1)",
+            [MADE],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
