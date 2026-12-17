@@ -117,7 +117,7 @@ impl App {
                 if let Some(drag) = &mut self.favourite_drag {
                     drag.follow(y);
                     if drag.moved {
-                        // An open menu would stand between the rows.
+                        // An open menu would stand in the way.
                         self.folder_menu = None;
                     }
                 }

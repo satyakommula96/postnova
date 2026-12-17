@@ -50,6 +50,8 @@ pub struct SidebarData<'a> {
     pub filter: &'a str,
     /// The folder whose menu (colours, Rename, Delete) is open.
     pub folder_menu: Option<(Section, FolderId)>,
+    /// The folder under the pointer.
+    pub hovered: Option<(Section, FolderId)>,
     /// Messages waiting in the outbox.
     pub queued: usize,
     /// Address-book and directory photos, by address: an account whose
@@ -98,9 +100,6 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
             for folder in &d.favourites {
                 if matches(&folder_label(folder)) {
                     list = list.push(favourite_row(&d, folder, filter.is_empty()));
-                    if d.folder_menu == Some((Section::Favourites, folder.id)) {
-                        list = list.push(folder_menu(folder));
-                    }
                 }
             }
         }
@@ -154,11 +153,8 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
             if !matches(&label) {
                 continue;
             }
-            let row = own_folder_row(&d, folder, label, 1);
-            list = list.push(with_menu(row.into(), Section::Account, folder.id));
-            if d.folder_menu == Some((Section::Account, folder.id)) {
-                list = list.push(folder_menu(folder));
-            }
+            let row = own_folder_row(&d, Section::Account, folder, label);
+            list = list.push(with_menu(&d, row, Section::Account, folder));
             // With one account there is no combined section; keep Starred handy.
             if single && folder.role == Some(FolderRole::Inbox) && matches(&fl!("starred")) {
                 list = list.push(starred_row(&d, 1));
@@ -195,25 +191,53 @@ pub fn view<'a>(d: SidebarData<'a>) -> Element<'a, Message> {
         .into()
 }
 
-/// The row of an account's own folder, here and among the favourites.
+/// Whether a folder's row shows its "⋮": under the pointer, and while its
+/// menu is open. Not while a favourite is dragged past it.
+fn shows_menu_button(d: &SidebarData<'_>, section: Section, id: FolderId) -> bool {
+    let row = Some((section, id));
+    d.dragged.is_none() && (d.folder_menu == row || d.hovered == row)
+}
+
+/// The row of an account's own folder, here and among the favourites. The
+/// "⋮" takes the place of the count.
 fn own_folder_row<'a>(
     d: &SidebarData<'a>,
+    section: Section,
     folder: &Folder,
     label: String,
-    indent: u16,
 ) -> widget::Button<'a, Message> {
-    folder_button(
+    let selected = d.active == Mailbox::Folder(folder.id);
+    let menu = shows_menu_button(d, section, folder.id);
+    let end = if menu {
+        Some(
+            widget::space::horizontal()
+                .width(Length::Fixed(16.0))
+                .into(),
+        )
+    } else {
+        count_pill(folder.unread, selected)
+    };
+    let row = folder_button(
         role_icon(folder.role),
         folder
             .color
             .map(|[r, g, b]| Color::from_rgb8(r, g, b))
             .or_else(|| role_color(folder.role)),
         label,
-        folder.unread,
-        d.active == Mailbox::Folder(folder.id),
+        end,
+        selected,
         Mailbox::Folder(folder.id),
-        indent,
-    )
+        match section {
+            Section::Favourites => 0,
+            Section::Account => 1,
+        },
+    );
+    if menu {
+        // Also while the pointer is on the "⋮" or in the menu.
+        row.class(fixed_class(move |t| row_style(selected, true, t)))
+    } else {
+        row
+    }
 }
 
 /// A favourite: opened with a click, and dragged to another place among
@@ -237,7 +261,7 @@ fn favourite_row<'a>(
             account = account.title()
         );
     }
-    let mut row = own_folder_row(d, folder, label, 0);
+    let mut row = own_folder_row(d, Section::Favourites, folder, label);
     if d.dragged == Some(id) {
         row = row.class(lifted_class(d.active == Mailbox::Folder(id)));
     }
@@ -246,28 +270,71 @@ fn favourite_row<'a>(
             Message::Favourite(FavouriteMsg::Press(id, bounds.height + ROW_GAP))
         });
     }
-    with_menu(row.into(), Section::Favourites, id)
+    with_menu(d, row, Section::Favourites, folder)
 }
 
-/// A folder's row, its menu opened with a right click.
+/// A folder's row with the "⋮" that opens its menu, as a right click does.
 fn with_menu<'a>(
-    row: Element<'a, Message>,
+    d: &SidebarData<'a>,
+    row: widget::Button<'a, Message>,
     section: Section,
-    id: FolderId,
+    folder: &Folder,
 ) -> Element<'a, Message> {
+    let id = folder.id;
+    // Always two layers, so the row below stays the same widget.
+    let top: Element<'a, Message> = if shows_menu_button(d, section, id) {
+        widget::container(menu_button(d, section, folder))
+            .padding([0, 4])
+            .align_x(Alignment::End)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        widget::space::horizontal().into()
+    };
+    let row = cosmic::iced::widget::stack(vec![row.into(), top]);
     cosmic::iced::widget::mouse_area(row)
         .on_right_press(Message::ToggleFolderMenu(section, id))
+        .on_enter(Message::HoverFolder(section, id, true))
+        .on_exit(Message::HoverFolder(section, id, false))
         .into()
 }
 
-/// The menu under a folder: in or out of the favourites, and how much of
-/// it is kept offline; your own folders and labels also a colour, Rename
-/// and Delete.
+/// The "⋮" at the end of a folder's row, and its menu while that is open.
+fn menu_button<'a>(d: &SidebarData<'a>, section: Section, folder: &Folder) -> Element<'a, Message> {
+    let open = d.folder_menu == Some((section, folder.id));
+    let button = widget::button::icon(icon::from_name("view-more-symbolic"))
+        .extra_small()
+        .selected(open)
+        .on_press(Message::ToggleFolderMenu(section, folder.id));
+    let popover = widget::popover(button)
+        // Below the "⋮" and to its right, over the messages.
+        .position(widget::popover::Position::Point(cosmic::iced::Point::new(
+            0.0, 32.0,
+        )))
+        .on_close(Message::CloseFolderMenu(section, folder.id));
+    if !open {
+        return popover.into();
+    }
+    popover
+        .popup(
+            widget::container(folder_menu(folder))
+                .width(Length::Fixed(260.0))
+                .padding(cosmic::theme::spacing().space_xxs)
+                .class(cosmic::theme::Container::Dropdown),
+        )
+        .into()
+}
+
+/// A folder's menu: in or out of the favourites, and how much of it is
+/// kept offline; your own folders and labels also a colour, Rename and
+/// Delete.
 fn folder_menu<'a>(folder: &Folder) -> Element<'a, Message> {
     let own = folder.role.is_none();
     let favourite = folder.favourite.is_some();
-    widget::column::with_capacity(5)
-        .spacing(ROW_GAP)
+    let divider = widget::divider::horizontal::light;
+    let mut menu = widget::column::with_capacity(7)
         .push(menu_row(
             "emblem-favorite-symbolic",
             if favourite {
@@ -278,22 +345,23 @@ fn folder_menu<'a>(folder: &Folder) -> Element<'a, Message> {
             Message::Favourite(FavouriteMsg::Set(folder.id, !favourite)),
         ))
         .push_maybe(own.then(|| color_picker(folder)))
-        .push(offline_picker(folder))
-        .push_maybe(own.then(|| {
-            menu_row(
+        .push(divider())
+        .push(offline_picker(folder));
+    if own {
+        menu = menu
+            .push(divider())
+            .push(menu_row(
                 "edit-symbolic",
                 fl!("rename-folder"),
                 Message::AskRenameFolder(folder.id),
-            )
-        }))
-        .push_maybe(own.then(|| {
-            menu_row(
+            ))
+            .push(menu_row(
                 "user-trash-symbolic",
                 fl!("delete-folder"),
                 Message::AskDeleteFolder(folder.id),
-            )
-        }))
-        .into()
+            ));
+    }
+    menu.into()
 }
 
 fn starred_row<'a>(d: &SidebarData<'a>, indent: u16) -> Element<'a, Message> {
@@ -454,14 +522,15 @@ fn folder_row<'a>(
     target: Mailbox,
     indent: u16,
 ) -> Element<'a, Message> {
-    folder_button(icon_name, color, label, count, selected, target, indent).into()
+    let end = count_pill(count, selected);
+    folder_button(icon_name, color, label, end, selected, target, indent).into()
 }
 
 fn folder_button<'a>(
     icon_name: &'static str,
     color: Option<Color>,
     label: String,
-    count: u32,
+    end: Option<Element<'a, Message>>,
     selected: bool,
     target: Mailbox,
     indent: u16,
@@ -488,7 +557,7 @@ fn folder_button<'a>(
                 }
             },
         )));
-    let mut row = widget::row::with_capacity(3)
+    let row = widget::row::with_capacity(3)
         .spacing(spacing.space_s)
         .align_y(Alignment::Center)
         .push(glyph)
@@ -502,10 +571,8 @@ fn folder_button<'a>(
             .wrapping(cosmic::iced::widget::text::Wrapping::None)
             .ellipsize(ONE_LINE)
             .width(Length::Fill),
-        );
-    if count > 0 {
-        row = row.push(pill(count, selected));
-    }
+        )
+        .push_maybe(end);
     widget::button::custom(row)
         .class(row_class(selected))
         .padding([
@@ -516,6 +583,11 @@ fn folder_button<'a>(
         ])
         .width(Length::Fill)
         .on_press(Message::SelectMailbox(target))
+}
+
+/// The count at the end of a row, when there is something to count.
+fn count_pill<'a>(count: u32, selected: bool) -> Option<Element<'a, Message>> {
+    (count > 0).then(|| pill(count, selected))
 }
 
 /// A rounded unread-count badge.
@@ -575,12 +647,18 @@ fn row_class(selected: bool) -> cosmic::theme::Button {
 
 /// The row being dragged, wherever the pointer is: outlined.
 fn lifted_class(selected: bool) -> cosmic::theme::Button {
-    let style = move |t: &cosmic::Theme| {
+    fixed_class(move |t| {
         let mut s = row_style(selected, true, t);
         s.border_width = 1.0;
         s.border_color = t.cosmic().accent.base.into();
         s
-    };
+    })
+}
+
+/// One look, wherever the pointer is.
+fn fixed_class(
+    style: impl Fn(&cosmic::Theme) -> widget::button::Style + Copy + 'static,
+) -> cosmic::theme::Button {
     cosmic::theme::Button::Custom {
         active: Box::new(move |_, t| style(t)),
         disabled: Box::new(style),
@@ -644,7 +722,7 @@ pub const FOLDER_COLORS: [[u8; 3]; 8] = [
     [0xc0, 0x46, 0x8c],
 ];
 
-/// A row of colour dots under a folder, and one to go back to no colour.
+/// A row of colour dots, and one to go back to no colour.
 fn color_picker<'a>(folder: &Folder) -> Element<'a, Message> {
     let spacing = cosmic::theme::spacing();
     let id = folder.id;
@@ -701,12 +779,7 @@ fn color_picker<'a>(folder: &Folder) -> Element<'a, Message> {
         row = row.push(dot(Some(color)));
     }
     widget::container(row)
-        .padding([
-            spacing.space_xxxs,
-            spacing.space_xs,
-            spacing.space_xxxs,
-            spacing.space_l,
-        ])
+        .padding([spacing.space_xxxs, spacing.space_xs])
         .into()
 }
 
@@ -725,14 +798,14 @@ fn offline_picker<'a>(folder: &Folder) -> Element<'a, Message> {
                 .align_y(Alignment::Center)
                 .push(
                     widget::container(
-                        chosen.then(|| icon::from_name("object-select-symbolic").size(14)),
+                        chosen.then(|| icon::from_name("object-select-symbolic").size(16)),
                     )
-                    .width(Length::Fixed(14.0)),
+                    .width(Length::Fixed(16.0)),
                 )
                 .push(widget::text::body(label)),
         )
-        .class(row_class(false))
-        .padding([spacing.space_xxxs, spacing.space_s, spacing.space_xxxs, 44])
+        .class(cosmic::theme::Button::MenuItem)
+        .padding([spacing.space_xxxs, spacing.space_s])
         .width(Length::Fill)
         .on_press(Message::SetFolderOffline(id, Offline { keep, ..current }))
         .into()
@@ -742,14 +815,14 @@ fn offline_picker<'a>(folder: &Folder) -> Element<'a, Message> {
             .label(fl!("keep-offline-bodies"))
             .on_toggle(move |bodies| Message::SetFolderOffline(id, Offline { bodies, ..current })),
     )
-    .padding([spacing.space_xxs, spacing.space_s, spacing.space_xxs, 44]);
+    .padding([spacing.space_xxs, spacing.space_s]);
     widget::column::with_capacity(6)
         .push(
             widget::container(widget::text::caption_heading(fl!("keep-offline"))).padding([
                 spacing.space_xxs,
                 spacing.space_s,
                 0,
-                44,
+                spacing.space_s,
             ]),
         )
         .push(choice(Keep::Newest, fl!("keep-newest")))
@@ -760,18 +833,18 @@ fn offline_picker<'a>(folder: &Folder) -> Element<'a, Message> {
         .into()
 }
 
-/// A compact menu entry under an account.
+/// An entry of a folder's menu.
 fn menu_row<'a>(icon_name: &'static str, label: String, msg: Message) -> Element<'a, Message> {
     let spacing = cosmic::theme::spacing();
     widget::button::custom(
         widget::row::with_capacity(2)
-            .spacing(spacing.space_s)
+            .spacing(spacing.space_xs)
             .align_y(Alignment::Center)
             .push(icon::from_name(icon_name).size(16))
             .push(widget::text::body(label)),
     )
-    .class(row_class(false))
-    .padding([spacing.space_xxs, spacing.space_s, spacing.space_xxs, 44])
+    .class(cosmic::theme::Button::MenuItem)
+    .padding([spacing.space_xxs, spacing.space_s])
     .width(Length::Fill)
     .on_press(msg)
     .into()

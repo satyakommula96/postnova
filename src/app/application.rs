@@ -64,6 +64,7 @@ impl cosmic::Application for App {
             collapsed: HashSet::new(),
             folder_filter: String::new(),
             folder_menu: None,
+            hovered_folder: None,
             favourite_drag: None,
             selecting: false,
             show_sidebar: true,
@@ -625,6 +626,8 @@ impl cosmic::Application for App {
             // The folder keeps its name.
         } else if self.settings_open {
             self.settings_open = false;
+        } else if self.folder_menu.take().is_some() {
+            // Back to the folders.
         } else if self.move_menu {
             self.move_menu = false;
         } else if self.message_menu.take().is_some() || self.source.take().is_some() {

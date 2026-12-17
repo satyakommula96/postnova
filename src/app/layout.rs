@@ -674,6 +674,7 @@ impl App {
             },
             filter: &self.folder_filter,
             folder_menu: self.folder_menu,
+            hovered: self.hovered_folder,
             queued: self.queued.len(),
             photos: &self.photos,
         };
