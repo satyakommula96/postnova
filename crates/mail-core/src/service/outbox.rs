@@ -282,6 +282,12 @@ impl MailService {
                 if !matches!(e, Error::Imap(async_imap::error::Error::No(_))) {
                     break; // the connection is probably gone
                 }
+                if e.is_temporary() {
+                    // This connection may go on failing; the folder is
+                    // synced next time.
+                    self.before_retry(account.id, e).await;
+                    session = self.session(account).await?;
+                }
                 result = Ok(());
             }
         }
