@@ -153,6 +153,7 @@ impl App {
             }
             Message::EditDraft(summary, result) => return self.on_edit_draft(summary, result),
             Message::Composer(composer::Msg::Send) => return self.on_send(),
+            Message::Composer(composer::Msg::SendAnyway) => return self.on_send_anyway(),
             Message::SendNow(generation) => return self.send_outgoing(generation),
             Message::Composer(composer::Msg::PopOut) => {
                 self.composer_docked = false;

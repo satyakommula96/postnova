@@ -169,6 +169,9 @@ impl App {
             composer.error = Some(e);
             return Task::none();
         }
+        if composer.asks_for_attachment(composer::SendTime::Now) {
+            return Task::none();
+        }
         // The composer closes now; the message waits out the undo
         // window before it reaches the server.
         let Some(mut composer) = self.composer.take() else {
@@ -193,6 +196,15 @@ impl App {
         Task::batch([toast, send])
     }
 
+    /// Sends what was asked about, at the time first picked.
+    pub(super) fn on_send_anyway(&mut self) -> Task<Message> {
+        match self.composer.as_mut().and_then(Composer::send_anyway) {
+            Some(composer::SendTime::Now) => self.on_send(),
+            Some(composer::SendTime::At(at)) => self.on_send_at(at),
+            None => Task::none(),
+        }
+    }
+
     pub(super) fn on_send_at(&mut self, at: chrono::DateTime<chrono::Local>) -> Task<Message> {
         let (Some(composer), Ok(service)) = (&mut self.composer, self.service.clone()) else {
             return Task::none();
@@ -204,6 +216,9 @@ impl App {
                 return Task::none();
             }
         };
+        if composer.asks_for_attachment(composer::SendTime::At(at)) {
+            return Task::none();
+        }
         if let Err(e) = service.queue_message(account, &out, at.with_timezone(&chrono::Utc)) {
             composer.error = Some(e.to_string());
             return Task::none();

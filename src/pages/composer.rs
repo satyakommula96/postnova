@@ -61,6 +61,8 @@ pub enum Msg {
     ToggleSendLater,
     /// The typed date and time for "Send later".
     SendLaterText(String),
+    /// Send although nothing is attached (handled by the app).
+    SendAnyway,
     /// Send at this time (handled by the app).
     SendAt(chrono::DateTime<chrono::Local>),
     /// Move the message to a window of its own (handled by the app).
@@ -300,6 +302,18 @@ pub struct Composer {
     scheme_labels: Vec<String>,
     show_security: bool,
     send_later_text: String,
+    /// The text mentions an attachment and there is none: asked when it
+    /// was to be sent like this.
+    asking: Option<SendTime>,
+    /// Asked before, and it is fine.
+    nothing_to_attach: bool,
+}
+
+/// When a message is to be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendTime {
+    Now,
+    At(chrono::DateTime<chrono::Local>),
 }
 
 /// A misspelled word and, once found, what it may have been.
@@ -470,6 +484,8 @@ impl Composer {
             scheme_labels: vec![fl!("openpgp"), fl!("smime")],
             show_security: false,
             send_later_text: String::new(),
+            asking: None,
+            nothing_to_attach: false,
             paragraph_labels: vec![
                 fl!("paragraph-normal"),
                 fl!("heading-1"),
@@ -820,6 +836,7 @@ impl Composer {
             }
             total += file.data.len();
             self.attachments.push(file);
+            self.asking = None;
             self.dirty = true;
         }
     }
@@ -942,6 +959,7 @@ impl Composer {
         };
         if edits {
             self.dirty = true;
+            self.asking = None;
         }
         match msg {
             Msg::Account(i) => {
@@ -1024,7 +1042,7 @@ impl Composer {
             // Handled above.
             Msg::Corrections(..) | Msg::CloseCorrections => {}
             // Handled by the app.
-            Msg::Send | Msg::Discard | Msg::SaveDraft => {}
+            Msg::Send | Msg::SendAnyway | Msg::Discard | Msg::SaveDraft => {}
             Msg::Format(format) => {
                 self.apply(format);
                 self.dirty = true;
@@ -1088,6 +1106,23 @@ impl Composer {
                     || !self.bcc.trim().is_empty()
                     || !self.subject.trim().is_empty()
                     || !self.attachments.is_empty()))
+    }
+
+    /// Whether to ask before sending: the text says something is attached,
+    /// and nothing is. The question then shows above the footer.
+    pub fn asks_for_attachment(&mut self, when: SendTime) -> bool {
+        let missing = !self.nothing_to_attach
+            && self.attachments.is_empty()
+            && compose::mentions_attachment(&self.body.text());
+        self.asking = missing.then_some(when);
+        missing
+    }
+
+    /// The question was answered with "Send anyway": when to send.
+    pub fn send_anyway(&mut self) -> Option<SendTime> {
+        let when = self.asking.take()?;
+        self.nothing_to_attach = true;
+        Some(when)
     }
 
     pub fn outgoing(&self) -> Result<(AccountId, Outgoing), String> {
@@ -1565,6 +1600,30 @@ impl Composer {
             );
         }
 
+        if self.asking.is_some() {
+            let question = widget::flex_row(vec![
+                widget::row::with_capacity(2)
+                    .spacing(spacing.space_xs)
+                    .align_y(Alignment::Center)
+                    .push(icon::from_name("mail-attachment-symbolic").size(16))
+                    .push(widget::text::body(fl!("attachment-missing")))
+                    .into(),
+                widget::row::with_capacity(2)
+                    .spacing(spacing.space_xs)
+                    .push(widget::button::suggested(fl!("attach-files")).on_press(Msg::Attach))
+                    .push(widget::button::standard(fl!("send-anyway")).on_press(Msg::SendAnyway))
+                    .into(),
+            ])
+            .row_spacing(spacing.space_xs)
+            .column_spacing(spacing.space_m)
+            .align_items(Alignment::Center)
+            .justify_content(cosmic::widget::JustifyContent::SPACE_BETWEEN)
+            .width(Length::Fill);
+            card = card
+                .push(divider())
+                .push(widget::container(question).padding([spacing.space_xs, spacing.space_m]));
+        }
+
         let footer = widget::container(self.footer()).padding([spacing.space_s, spacing.space_m]);
         if !self.attachments.is_empty() {
             let mut chips: Vec<Element<'_, Msg>> = Vec::new();
@@ -1743,6 +1802,28 @@ mod tests {
         c.begin_with("Sounds good!  ");
         assert_eq!(c.body.text(), "Sounds good!\n\n-- \nAda");
         assert!(c.dirty);
+    }
+
+    #[test]
+    fn a_missing_attachment_is_asked_about_once() {
+        let mut c = Composer::new(String::new(), &[], None, compose::Draft::default());
+        c.body = Body::with_text("The plan is attached.");
+        assert!(c.asks_for_attachment(SendTime::Now));
+        // Asked until it is answered.
+        assert!(c.asks_for_attachment(SendTime::Now));
+        assert_eq!(c.send_anyway(), Some(SendTime::Now));
+        // Sent, undone and sent again.
+        assert!(!c.asks_for_attachment(SendTime::Now));
+
+        c.nothing_to_attach = false;
+        assert!(c.asks_for_attachment(SendTime::Now));
+        c.add_attachments(vec![mail_core::models::OutgoingAttachment {
+            name: "plan.pdf".into(),
+            mime_type: "application/pdf".into(),
+            data: vec![1].into(),
+        }]);
+        assert_eq!(c.send_anyway(), None, "the question is gone");
+        assert!(!c.asks_for_attachment(SendTime::Now));
     }
 
     #[test]
