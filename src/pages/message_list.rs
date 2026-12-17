@@ -8,6 +8,7 @@ use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
 use mail_core::models::{Account, MessageId, MessageSummary};
 
+use super::sidebar::ONE_LINE;
 use crate::app::Message;
 use crate::fl;
 
@@ -102,9 +103,8 @@ pub struct Pictures<'a> {
     pub logos: Option<&'a Logos>,
 }
 
-/// Approximate width of one character of body and caption text, used to
-/// cut the subject and preview to a single line.
-const BODY_CHAR_PX: f32 = 7.4;
+/// Approximate width of one character of caption text, used to tell how
+/// many labels fit.
 const CAPTION_CHAR_PX: f32 = 6.2;
 /// Gmail labels shown on a card; more would crowd out the preview.
 const MAX_LABELS: usize = 2;
@@ -386,27 +386,34 @@ fn card<'a>(
     face: Element<'a, Message>,
     labels: Vec<Label<'_>>,
 ) -> Element<'a, Message> {
-    // Text room beside the avatar, minus card and list padding.
-    let room = (width - AVATAR - 64.0).max(80.0);
-    let subject_chars = (room / BODY_CHAR_PX) as usize;
-    let preview_chars =
-        ((room - if account.is_some() { 70.0 } else { 0.0 }) / CAPTION_CHAR_PX) as usize;
     let spacing = cosmic::theme::spacing();
+
+    // Beside the avatar, the card's and list's padding, the date and the
+    // marks: a long name stops short of the unread dot.
+    let marks = [m.answered, m.has_attachments, m.flagged, m.thread_count > 1];
+    let marks_px = marks.iter().filter(|shown| **shown).count() as f32 * 26.0;
+    let sender_px = (width - AVATAR - 64.0 - DATE_PX - marks_px - 16.0).max(80.0);
 
     // Unread mail stands out: sender and subject in the accent colour.
     let sender = if m.unread {
         widget::text::heading(m.from.display()).class(cosmic::theme::Text::Accent)
     } else {
         widget::text::body(m.from.display())
-    };
-    let mut top = widget::row::with_capacity(6)
+    }
+    .wrapping(cosmic::iced::widget::text::Wrapping::None)
+    .ellipsize(ONE_LINE);
+    let mut sender = widget::row::with_capacity(2)
         .spacing(spacing.space_xxs)
         .align_y(Alignment::Center)
-        .push(sender);
+        .push(widget::container(sender).max_width(sender_px));
     if m.unread {
-        top = top.push(dot(None, 7.0));
+        sender = sender.push(dot(None, 7.0));
     }
-    top = top.push(widget::space::horizontal());
+    // The sender takes what the marks and the date leave it.
+    let mut top = widget::row::with_capacity(5)
+        .spacing(spacing.space_xxs)
+        .align_y(Alignment::Center)
+        .push(sender.width(Length::Fill));
     top = top.push_maybe(markers(m));
     if m.flagged {
         top = top.push(star(m));
@@ -423,31 +430,47 @@ fn card<'a>(
     let subject = if m.subject.is_empty() {
         fl!("no-subject")
     } else {
-        truncate(&m.subject, subject_chars)
+        m.subject.clone()
     };
     let subject = if m.unread {
         widget::text::heading(subject).class(cosmic::theme::Text::Accent)
     } else {
         widget::text::body(subject)
     }
-    .wrapping(cosmic::iced::widget::text::Wrapping::None);
+    .wrapping(cosmic::iced::widget::text::Wrapping::None)
+    .width(Length::Fill)
+    .ellipsize(ONE_LINE);
 
+    // The account keeps its place; the chips and then the preview are cut
+    // to the room beside it.
+    let code = code_chip(m);
+    let mut room = width - AVATAR - 64.0;
+    if account.is_some() {
+        room -= ACCOUNT_PX + f32::from(spacing.space_xs);
+    }
+    if code.is_some() {
+        room -= 80.0;
+    }
+    let most = labels_that_fit(labels.iter().map(|(name, _)| *name), room);
+    let mut about = widget::row::with_capacity(4)
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center)
+        .push_maybe(code);
+    for label in labels.into_iter().take(most) {
+        about = about.push(label_chip(label));
+    }
+    about = about.push(
+        widget::text::caption(m.preview.as_str())
+            .wrapping(cosmic::iced::widget::text::Wrapping::None)
+            .width(Length::Fill)
+            .ellipsize(ONE_LINE),
+    );
     let mut bottom = widget::row::with_capacity(2)
         .spacing(spacing.space_xs)
-        .align_y(Alignment::Center);
-    if let Some(chip) = code_chip(m) {
-        bottom = bottom.push(chip);
-    }
-    for label in labels {
-        bottom = bottom.push(label_chip(label));
-    }
-    bottom = bottom.push(
-        widget::text::caption(truncate(&m.preview, preview_chars))
-            .wrapping(cosmic::iced::widget::text::Wrapping::None)
-            .width(Length::Fill),
-    );
+        .align_y(Alignment::Center)
+        .push(widget::container(about).width(Length::Fill).clip(true));
     if let Some((name, color)) = account {
-        bottom = bottom.push(account_tag(name, color));
+        bottom = bottom.push(widget::container(account_tag(name, color)).max_width(ACCOUNT_PX));
     }
 
     let text = widget::column::with_capacity(3)
@@ -469,6 +492,20 @@ fn card<'a>(
         .padding([spacing.space_xs, spacing.space_s])
         .width(Length::Fill)
         .into()
+}
+
+/// How many of these labels a card has room for: as many as show whole,
+/// and the first in any case.
+fn labels_that_fit<'a>(names: impl Iterator<Item = &'a str>, room: f32) -> usize {
+    let mut left = room;
+    names
+        .take_while(|name| {
+            let letters = label_name(name).chars().count().min(LABEL_CHARS);
+            left -= letters as f32 * CAPTION_CHAR_PX + 24.0;
+            left >= 0.0
+        })
+        .count()
+        .max(1)
 }
 
 /// A single-line card for the compact, full-width list. Every row shares
@@ -494,36 +531,33 @@ fn compact_row<'a>(
             widget::text::body(t)
         }
         .wrapping(Wrapping::None)
+        .ellipsize(ONE_LINE)
     };
 
     let code = code_chip(m);
-    let fit = compact_fit(
-        m,
-        width,
-        account.is_some(),
-        code.is_some(),
-        labels.len(),
-        gap,
-    );
+    let fit = compact_fit(width, account.is_some(), code.is_some(), labels.len(), gap);
 
     let mut sender = widget::row::with_capacity(2)
         .spacing(spacing.space_xxs)
         .align_y(Alignment::Center)
-        .push(strong(truncate(m.from.display(), fit.sender_chars)));
+        .push(
+            // Stops short of the unread dot.
+            widget::container(strong(m.from.display().to_owned())).max_width(fit.sender_px - 12.0),
+        );
     if m.unread {
         sender = sender.push(dot(None, 7.0));
     }
     let subject = if m.subject.is_empty() {
         fl!("no-subject")
     } else {
-        truncate(&m.subject, fit.subject_chars)
+        m.subject.clone()
     };
 
     // Chips first, then as much of the preview as fits.
     let mut preview = widget::row::with_capacity(4)
         .spacing(spacing.space_xs)
         .align_y(Alignment::Center);
-    if fit.preview_chars > 0 {
+    if fit.preview {
         preview = preview.push_maybe(code);
         if fit.labels {
             for label in labels {
@@ -531,7 +565,10 @@ fn compact_row<'a>(
             }
         }
         preview = preview.push(
-            widget::text::caption(truncate(&m.preview, fit.preview_chars)).wrapping(Wrapping::None),
+            widget::text::caption(m.preview.as_str())
+                .wrapping(Wrapping::None)
+                .width(Length::Fill)
+                .ellipsize(ONE_LINE),
         );
     }
 
@@ -563,10 +600,18 @@ fn compact_row<'a>(
         )
         .push(
             widget::container(strong(subject))
-                .width(Length::Fixed(fit.subject_px))
+                .width(if fit.preview {
+                    Length::Fixed(fit.subject_px)
+                } else {
+                    // All that the slots after it leave.
+                    Length::Fill
+                })
                 .clip(true),
         )
-        .push(widget::container(preview).width(Length::Fill).clip(true))
+        .push_maybe(
+            fit.preview
+                .then(|| widget::container(preview).width(Length::Fill).clip(true)),
+        )
         .push(
             widget::container(marks)
                 .width(Length::Fixed(MARKS_PX))
@@ -604,10 +649,9 @@ const ACCOUNT_PX: f32 = 110.0;
 #[derive(Debug, PartialEq)]
 struct CompactFit {
     sender_px: f32,
-    sender_chars: usize,
     subject_px: f32,
-    subject_chars: usize,
-    preview_chars: usize,
+    /// There is room for the preview.
+    preview: bool,
     labels: bool,
 }
 
@@ -615,14 +659,7 @@ struct CompactFit {
 /// fixed slots (avatar, marks, account, date) have taken theirs. The
 /// columns depend on the width alone, never on the message, so every row
 /// lines up.
-fn compact_fit(
-    m: &MessageSummary,
-    width: f32,
-    account: bool,
-    code: bool,
-    labels: usize,
-    gap: f32,
-) -> CompactFit {
+fn compact_fit(width: f32, account: bool, code: bool, labels: usize, gap: f32) -> CompactFit {
     // Card and list padding on both sides, and the scrollbar.
     let mut room = width - 4.0 * gap - 20.0;
     room -= AVATAR + gap;
@@ -649,26 +686,10 @@ fn compact_fit(
     }
     let labels_px = labels as f32 * (100.0 + gap);
     let show_labels = labels > 0 && text_px - labels_px > 240.0;
-    if show_labels {
-        text_px -= labels_px;
-    }
-    // Bold text is wider.
-    let subject_char = if m.unread {
-        BODY_CHAR_PX + 0.6
-    } else {
-        BODY_CHAR_PX
-    };
-    let chars = |px: f32, per: f32| ((px / per) as usize).max(4);
     CompactFit {
         sender_px,
-        sender_chars: chars(sender_px - 12.0, subject_char),
         subject_px,
-        subject_chars: chars(subject_px, subject_char),
-        preview_chars: if preview_px > 0.0 {
-            chars(text_px.max(0.0), CAPTION_CHAR_PX)
-        } else {
-            0
-        },
+        preview: preview_px > 0.0,
         labels: show_labels,
     }
 }
@@ -781,7 +802,11 @@ fn account_tag<'a>(name: &'a str, [r, g, b]: [u8; 3]) -> Element<'a, Message> {
         .spacing(4)
         .align_y(Alignment::Center)
         .push(dot)
-        .push(widget::text::caption(name).wrapping(cosmic::iced::widget::text::Wrapping::None))
+        .push(
+            widget::text::caption(name)
+                .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                .ellipsize(ONE_LINE),
+        )
         .into()
 }
 
@@ -796,12 +821,11 @@ fn label_chip<'a>((label, picked): Label<'_>) -> Element<'a, Message> {
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
     let [r, g, b] = picked.unwrap_or(LABEL_COLORS[hue as usize % LABEL_COLORS.len()]);
     let color = Color::from_rgb8(r, g, b);
-    // Nested labels ("Clients/Acme") show their last part.
-    let name = label.rsplit('/').next().unwrap_or(label);
     widget::container(
-        widget::text::caption(truncate(name, 16))
+        widget::text::caption(truncate(label_name(label), LABEL_CHARS))
             .class(cosmic::theme::Text::Color(color))
-            .wrapping(cosmic::iced::widget::text::Wrapping::None),
+            .wrapping(cosmic::iced::widget::text::Wrapping::None)
+            .ellipsize(ONE_LINE),
     )
     .padding([0, 6])
     .class(cosmic::theme::Container::custom(move |_| {
@@ -815,6 +839,14 @@ fn label_chip<'a>((label, picked): Label<'_>) -> Element<'a, Message> {
         }
     }))
     .into()
+}
+
+/// The most letters of a label shown.
+const LABEL_CHARS: usize = 16;
+
+/// Nested labels ("Clients/Acme") show their last part.
+fn label_name(label: &str) -> &str {
+    label.rsplit('/').next().unwrap_or(label)
 }
 
 const LABEL_COLORS: [[u8; 3]; 6] = [
@@ -1052,17 +1084,24 @@ mod tests {
     }
 
     #[test]
+    fn a_card_shows_the_labels_it_has_room_for() {
+        let fit = |names: &[&str], room| labels_that_fit(names.iter().copied(), room);
+        assert_eq!(fit(&["Work", "Clients/Acme"], 160.0), 2);
+        assert_eq!(fit(&["Northwind Trading", "Quarterly reports"], 160.0), 1);
+        assert_eq!(fit(&["Northwind Trading"], 40.0), 1, "never none");
+    }
+
+    #[test]
     fn narrow_compact_rows_drop_the_preview() {
-        let fit = compact_fit(&summary(), 640.0, false, false, 0, 12.0);
-        assert_eq!(fit.preview_chars, 0);
-        assert!(fit.subject_chars > 20);
+        let fit = compact_fit(640.0, false, false, 0, 12.0);
+        assert!(!fit.preview);
+        assert!(fit.subject_px > 150.0);
     }
 
     #[test]
     fn wide_compact_rows_share_subject_and_preview() {
-        let m = summary();
-        let fit = compact_fit(&m, 1600.0, false, false, 0, 12.0);
-        assert!(fit.preview_chars > 40);
+        let fit = compact_fit(1600.0, false, false, 0, 12.0);
+        assert!(fit.preview);
         assert!(fit.sender_px <= 200.0);
         // Never wider than the row: the parts and the fixed bits fit.
         assert!(fit.sender_px + fit.subject_px < 1600.0 - AVATAR - DATE_PX);
