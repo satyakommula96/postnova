@@ -168,7 +168,12 @@ async fn dragging_selects_text_and_repaints_it() {
         .await
         .unwrap();
     let selection = renderer
-        .select(24, page.generation, Some(((2.0, 210.0), (390.0, 248.0))))
+        .select(
+            24,
+            page.generation,
+            Some(((2.0, 210.0), (390.0, 248.0))),
+            Unit::Character,
+        )
         .await
         .unwrap();
     let text = selection.text.expect("text is selected");
@@ -191,9 +196,75 @@ async fn dragging_selects_text_and_repaints_it() {
         .filter(|p| p[2] > p[0].saturating_add(40))
         .count();
     assert!(highlighted > 100, "a highlight is painted");
-    let cleared = renderer.select(24, page.generation, None).await.unwrap();
+    let cleared = renderer
+        .select(24, page.generation, None, Unit::Character)
+        .await
+        .unwrap();
     assert!(cleared.text.is_none());
     assert!(!cleared.patches.is_empty(), "the highlight is painted away");
+}
+
+#[test]
+fn a_word_is_what_one_copies() {
+    use crate::selection::{paragraph_at, word_at};
+    // The word at the first character of `at`.
+    let word = |text: &'static str, at: &str| &text[word_at(text, text.find(at).unwrap())];
+    let text = "Code ZX-4471-908, see me@example.com. It's 12.50 (a\u{200B}B) – ok";
+    assert_eq!(word(text, "4471"), "ZX-4471-908");
+    assert_eq!(word(text, "-908"), "ZX-4471-908");
+    assert_eq!(word(text, "Code"), "Code");
+    assert_eq!(word(text, "@"), "me@example.com");
+    assert_eq!(word(text, "It"), "It's");
+    assert_eq!(word(text, "12"), "12.50");
+    assert_eq!(word(text, "a\u{200B}"), "a\u{200B}B");
+    // After its last letter, as when that is clicked on its right half.
+    assert_eq!(&text[word_at(text, 4)], "Code");
+    assert_eq!(word("राम हिन्दी में", "न्दी"), "हिन्दी");
+    assert_eq!(word("x -- y", "-"), "-");
+    assert_eq!(word("a\u{200B}/\u{200B}b.c", "c"), "a\u{200B}/\u{200B}b.c");
+    assert_eq!(word_at("", 0), 0..0);
+    for text in ["-", ".a", "a-", "日本語", "\u{200B}", "é-ü"] {
+        for (at, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            assert!(text.get(word_at(text, at)).is_some(), "{text:?} at {at}");
+        }
+    }
+    let text = "one two\nthree four\n";
+    assert_eq!(&text[paragraph_at(text, 4)], "one two");
+    assert_eq!(&text[paragraph_at(text, 7)], "one two");
+    assert_eq!(&text[paragraph_at(text, 8)], "three four");
+    assert_eq!(&text[paragraph_at(text, text.len())], "");
+}
+
+#[tokio::test]
+async fn clicks_select_words_and_paragraphs() {
+    let renderer = Renderer::new();
+    let html = r#"<body style="margin:0;font-size:20px;line-height:30px">
+        <p style="margin:0">ZX-<b>4471</b>-908 is here<br>and more</p>
+        <p style="margin:0">Last words</p></body>"#;
+    let page = renderer
+        .render_all(25, html.into(), opts(false))
+        .await
+        .unwrap();
+    let select = async |from, to, unit| {
+        let selection = renderer
+            .select(25, page.generation, Some((from, to)), unit)
+            .await
+            .unwrap();
+        selection.text.unwrap_or_default()
+    };
+    let (first, last) = ((50.0, 15.0), (12.0, 75.0));
+    assert_eq!(select(first, first, Unit::Word).await, "ZX-4471-908");
+    assert_eq!(
+        select(first, first, Unit::Paragraph).await,
+        "ZX-4471-908 is here"
+    );
+    // Dragged on, by whole words, down and up.
+    let both = select(first, last, Unit::Word).await;
+    assert!(
+        both.starts_with("ZX-") && both.ends_with("Last"),
+        "{both:?}"
+    );
+    assert_eq!(select(last, first, Unit::Word).await, both);
 }
 
 #[tokio::test]
@@ -673,7 +744,12 @@ async fn identifiers_in_tables_too_wide_wrap_at_their_punctuation() {
     let page = renderer.render_all(31, html, opts(false)).await.unwrap();
     assert_eq!(page.width, 400, "no overflow");
     let selection = renderer
-        .select(31, page.generation, Some(((2.0, 8.0), (300.0, 30.0))))
+        .select(
+            31,
+            page.generation,
+            Some(((2.0, 8.0), (300.0, 30.0))),
+            Unit::Character,
+        )
         .await
         .unwrap();
     let text = selection.text.expect("text is selected");
@@ -703,7 +779,12 @@ async fn text_cut_short_by_its_box_ends_in_an_ellipsis() {
         .await
         .unwrap();
     let selection = renderer
-        .select(33, page.generation, Some(((2.0, 9.0), (148.0, 10.0))))
+        .select(
+            33,
+            page.generation,
+            Some(((2.0, 9.0), (148.0, 10.0))),
+            Unit::Character,
+        )
         .await
         .unwrap();
     let text = selection.text.expect("text is selected");
@@ -777,7 +858,12 @@ async fn ellipsis_also_ends_text_in_inline_elements_and_rtl() {
         .await
         .unwrap();
     let text = renderer
-        .select(90, page.generation, Some(((2.0, 9.0), (148.0, 10.0))))
+        .select(
+            90,
+            page.generation,
+            Some(((2.0, 9.0), (148.0, 10.0))),
+            Unit::Character,
+        )
         .await
         .unwrap()
         .text
@@ -793,7 +879,12 @@ async fn ellipsis_also_ends_text_in_inline_elements_and_rtl() {
         .unwrap();
     let text = renderer
         // From its start on the right to past its end on the left.
-        .select(91, page.generation, Some(((149.0, 9.0), (0.5, 10.0))))
+        .select(
+            91,
+            page.generation,
+            Some(((149.0, 9.0), (0.5, 10.0))),
+            Unit::Character,
+        )
         .await
         .unwrap()
         .text

@@ -716,6 +716,8 @@ pub struct App {
     press: Option<(MessageId, cosmic::iced::Point)>,
     /// Text selected (or being selected) in a rendered message.
     page_select: Option<PageSelect>,
+    /// The last press on a message, to tell a double or triple click.
+    page_click: Option<(MessageId, cosmic::iced::advanced::mouse::Click)>,
     /// The open conversation's subject as selectable text, while selecting.
     subject_select: Option<(String, cosmic::iced::widget::text_editor::Content)>,
     /// Where the left button went down on the subject, and the pointer.

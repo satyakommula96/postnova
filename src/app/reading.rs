@@ -306,6 +306,7 @@ impl App {
                 generation,
                 anchor,
                 focus,
+                unit: mail_render::Unit::Character,
                 dragging: true,
                 busy: false,
                 stale: false,
@@ -314,6 +315,58 @@ impl App {
             return Task::batch([clear, self.request_selection()]);
         }
         self.probe_link()
+    }
+
+    /// A press on a message: the start of a click or a drag, or the second
+    /// or third of a double or triple click, which selects the word or
+    /// paragraph there (and more of them when dragged on).
+    pub(super) fn on_page_press(&mut self, id: MessageId) -> Task<Message> {
+        use cosmic::iced::advanced::mouse::{Click, click::Kind};
+        let hover = self.hover.filter(|(hovered, _)| *hovered == id);
+        self.press = hover.or(Some((id, cosmic::iced::Point::ORIGIN)));
+        let Some((_, point)) = hover else {
+            self.page_click = None;
+            return Task::none();
+        };
+        let before = self.page_click.take().filter(|(clicked, _)| *clicked == id);
+        let click = Click::new(
+            point,
+            cosmic::iced::mouse::Button::Left,
+            before.map(|(_, click)| click),
+        );
+        self.page_click = Some((id, click));
+        let unit = match click.kind() {
+            Kind::Single => return Task::none(),
+            Kind::Double => mail_render::Unit::Word,
+            Kind::Triple => mail_render::Unit::Paragraph,
+        };
+        // The simple view selects its text in its own way.
+        let Some((at, generation)) = self.page_css(id, point) else {
+            return Task::none();
+        };
+        self.press = None;
+        // The word just selected grows to its paragraph.
+        if let Some(select) = &mut self.page_select
+            && select.id == id
+            && select.generation == generation
+        {
+            (select.anchor, select.focus) = (at, at);
+            (select.unit, select.dragging) = (unit, true);
+            return self.request_selection();
+        }
+        let clear = self.clear_selection();
+        self.page_select = Some(PageSelect {
+            id,
+            generation,
+            anchor: at,
+            focus: at,
+            unit,
+            dragging: true,
+            busy: false,
+            stale: false,
+            text: None,
+        });
+        Task::batch([clear, self.request_selection()])
     }
 
     pub(super) fn on_page_selected(
@@ -853,6 +906,8 @@ pub(super) struct PageSelect {
     pub(super) generation: u64,
     pub(super) anchor: (f32, f32),
     pub(super) focus: (f32, f32),
+    /// Whole words after a double click, paragraphs after a triple one.
+    pub(super) unit: mail_render::Unit,
     /// The button is still down.
     pub(super) dragging: bool,
     /// A selection is with the renderer; `stale` when the pointer moved
@@ -916,13 +971,15 @@ impl App {
         select.busy = true;
         select.stale = false;
         let (id, generation) = (select.id, select.generation);
-        let span = (select.anchor, select.focus);
+        let (span, unit) = ((select.anchor, select.focus), select.unit);
         let renderer = self.renderer.clone();
         cosmic::task::future(async move {
             Message::PageSelected(
                 id,
                 generation,
-                renderer.select(id as u64, generation, Some(span)).await,
+                renderer
+                    .select(id as u64, generation, Some(span), unit)
+                    .await,
             )
         })
     }
@@ -938,7 +995,12 @@ impl App {
                 select.id,
                 select.generation,
                 renderer
-                    .select(select.id as u64, select.generation, None)
+                    .select(
+                        select.id as u64,
+                        select.generation,
+                        None,
+                        Default::default(),
+                    )
                     .await,
             )
         })

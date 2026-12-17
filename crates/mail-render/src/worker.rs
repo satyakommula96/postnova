@@ -26,6 +26,7 @@ pub(crate) enum Job {
         key: u64,
         generation: u64,
         span: Option<((f32, f32), (f32, f32))>,
+        unit: Unit,
         reply: oneshot::Sender<Result<Selection, String>>,
     },
 }
@@ -270,6 +271,7 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
                 key,
                 generation,
                 span,
+                unit,
                 reply,
             } => {
                 // Only the latest of selections queued for the page.
@@ -283,7 +285,7 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
                 let result = match documents.iter_mut().find(|k| k.key == key) {
                     Some(kept) if kept.generation == generation => {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            select(&mut kept.doc, &mut kept.painting, span)
+                            select(&mut kept.doc, &mut kept.painting, span, unit)
                         }))
                         .map_err(|_| "the renderer crashed on this message".to_owned())
                     }

@@ -4434,6 +4434,7 @@ dependencies = [
  "stylo",
  "tokio",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]

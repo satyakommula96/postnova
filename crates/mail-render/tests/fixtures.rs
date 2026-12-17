@@ -85,7 +85,12 @@ async fn fixtures_fit_the_pane_and_keep_their_content() {
             // first to past the end of the last.
             let all = ((2.0, 8.0), (width as f32 - 2.0, page.height as f32 - 6.0));
             let text = renderer
-                .select(key, page.generation, Some(all))
+                .select(
+                    key,
+                    page.generation,
+                    Some(all),
+                    mail_render::Unit::Character,
+                )
                 .await
                 .ok()
                 .and_then(|s| s.text)

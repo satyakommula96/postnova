@@ -77,6 +77,7 @@ impl cosmic::Application for App {
             previews: HashMap::new(),
             select_text: HashMap::new(),
             page_select: None,
+            page_click: None,
             previews_requested: HashSet::new(),
             hover: None,
             on_link: None,

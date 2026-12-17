@@ -186,6 +186,16 @@ pub struct Patch {
     pub pixels: Vec<u8>,
 }
 
+/// What a selection takes whole: a double click selects words, a triple
+/// click paragraphs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Unit {
+    #[default]
+    Character,
+    Word,
+    Paragraph,
+}
+
 /// A page's text selection, from [`Renderer::select`].
 #[derive(Clone, Default)]
 pub struct Selection {
@@ -319,13 +329,15 @@ impl Renderer {
 
     /// Selects the text of `key`'s page (render `generation`) from one
     /// CSS-pixel position to another, as a pointer dragged from `from` to
-    /// `to` would; `None` clears the selection. Returns the selected text
-    /// and the painted rows that changed.
+    /// `to` would; `None` clears the selection. With a larger `unit`, both
+    /// ends grow to take in whole words or paragraphs. Returns the selected
+    /// text and the painted rows that changed.
     pub async fn select(
         &self,
         key: u64,
         generation: u64,
         span: Option<((f32, f32), (f32, f32))>,
+        unit: Unit,
     ) -> Result<Selection, String> {
         let (reply, rx) = oneshot::channel();
         self.jobs
@@ -333,6 +345,7 @@ impl Renderer {
                 key,
                 generation,
                 span,
+                unit,
                 reply,
             })
             .map_err(|_| "renderer stopped".to_string())?;
