@@ -822,6 +822,14 @@ impl App {
                 let menu = Some((section, id));
                 self.folder_menu = if self.folder_menu == menu { None } else { menu };
             }
+            Message::CloseFolderMenu(section, id) => {
+                self.folder_menu.take_if(|menu| *menu == (section, id));
+            }
+            Message::HoverFolder(section, id, true) => self.hovered_folder = Some((section, id)),
+            // The next row may have said so first.
+            Message::HoverFolder(section, id, false) => {
+                self.hovered_folder.take_if(|row| *row == (section, id));
+            }
             Message::Favourite(msg) => self.on_favourite(msg),
             Message::SetFolderColor(id, color) => return self.on_set_folder_color(id, color),
             Message::SetFolderOffline(id, offline) => {

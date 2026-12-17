@@ -420,8 +420,12 @@ pub enum Message {
     AskRemoveAccount(AccountId),
     /// Ask before deleting a folder (a label, on Gmail), then delete it.
     AskDeleteFolder(mail_core::models::FolderId),
-    /// Opens or closes the menu under a folder, where it was asked for.
+    /// Opens or closes a folder's menu, where it was asked for.
     ToggleFolderMenu(sidebar::Section, mail_core::models::FolderId),
+    /// Closes that folder's menu, not one opened since.
+    CloseFolderMenu(sidebar::Section, mail_core::models::FolderId),
+    /// The pointer came over a folder, or left it.
+    HoverFolder(sidebar::Section, mail_core::models::FolderId, bool),
     Favourite(FavouriteMsg),
     /// Sets or clears a folder's (or label's) colour.
     SetFolderColor(mail_core::models::FolderId, Option<[u8; 3]>),
@@ -677,6 +681,8 @@ pub struct App {
     folder_filter: String,
     /// The folder whose menu (colours, Delete) is open in the sidebar.
     folder_menu: Option<(sidebar::Section, FolderId)>,
+    /// The folder under the pointer, which shows its "⋮".
+    hovered_folder: Option<(sidebar::Section, FolderId)>,
     favourite_drag: Option<favourites::FavouriteDrag>,
     /// Selection mode in the message list (checkboxes; clicks pick).
     selecting: bool,
