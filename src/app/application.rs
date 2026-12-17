@@ -44,6 +44,7 @@ impl cosmic::Application for App {
             roles: HashMap::new(),
             confirm_remove: None,
             confirm_delete_folder: None,
+            renaming: None,
             composer: None,
             settings: {
                 let mut settings = Settings::load();
@@ -272,6 +273,27 @@ impl cosmic::Application for App {
                     .primary_action(
                         widget::button::destructive(fl!("unsubscribe"))
                             .on_press(Message::Unsubscribe(id)),
+                    )
+                    .secondary_action(
+                        widget::button::standard(fl!("cancel")).on_press(Message::CancelDialog),
+                    )
+                    .into(),
+            );
+        }
+        if let Some((_, name)) = &self.renaming {
+            let can = self.new_folder_name().is_some();
+            return Some(
+                widget::dialog()
+                    .title(fl!("rename-folder-title"))
+                    .control(
+                        widget::text_input(fl!("rename-folder-name"), name)
+                            .id(super::accounts::rename_id())
+                            .on_input(Message::FolderNameInput)
+                            .on_submit(|_| Message::RenameFolder),
+                    )
+                    .primary_action(
+                        widget::button::suggested(fl!("rename"))
+                            .on_press_maybe(can.then_some(Message::RenameFolder)),
                     )
                     .secondary_action(
                         widget::button::standard(fl!("cancel")).on_press(Message::CancelDialog),
@@ -599,6 +621,8 @@ impl cosmic::Application for App {
         if self.form.is_some() {
             // Settings (if it was open) shows again.
             self.form = None;
+        } else if self.renaming.take().is_some() {
+            // The folder keeps its name.
         } else if self.settings_open {
             self.settings_open = false;
         } else if self.move_menu {

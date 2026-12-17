@@ -4,6 +4,11 @@
 
 use super::*;
 
+/// The field for a folder's new name.
+pub(super) fn rename_id() -> widget::Id {
+    widget::Id::new("rename-folder")
+}
+
 impl App {
     pub(super) fn on_account_updated(&mut self, result: Result<Account, String>) -> Task<Message> {
         match result {
@@ -261,6 +266,42 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    pub(super) fn on_ask_rename_folder(&mut self, id: FolderId) -> Task<Message> {
+        self.folder_menu = None;
+        let Some(folder) = self.folders.values().flatten().find(|f| f.id == id) else {
+            return Task::none();
+        };
+        self.renaming = Some((id, folder.name.clone()));
+        Task::batch([
+            widget::text_input::focus(rename_id()),
+            widget::text_input::select_all(rename_id()),
+        ])
+    }
+
+    /// The folder being renamed, its name and the new one, once there is
+    /// one.
+    pub(super) fn new_folder_name(&self) -> Option<(FolderId, &str, &str)> {
+        let (id, new) = self.renaming.as_ref()?;
+        let folder = self.folders.values().flatten().find(|f| f.id == *id)?;
+        let new = new.trim();
+        (!new.is_empty() && new != folder.name).then_some((*id, &folder.name, new))
+    }
+
+    pub(super) fn on_rename_folder(&mut self) -> Task<Message> {
+        let Some((id, old, new)) = self.new_folder_name() else {
+            return Task::none();
+        };
+        let (old, new) = (old.to_owned(), new.to_owned());
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        self.renaming = None;
+        cosmic::task::future(async move {
+            let result = service.rename_folder(id, &new).await;
+            Message::FolderRenamed(old, result.map_err(|e| e.to_string()))
+        })
     }
 
     pub(super) fn on_set_folder_color(

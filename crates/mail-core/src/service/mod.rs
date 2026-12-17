@@ -27,8 +27,8 @@ use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::events::Event;
 
-/// How long deleting a folder may take; Gmail is slow with large labels.
-const DELETE_FOLDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long deleting or renaming a folder may take; Gmail is slow with large labels.
+const SLOW_FOLDER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 use crate::models::*;
 use crate::parse;
 use crate::secrets::{Keyring, SecretStore};

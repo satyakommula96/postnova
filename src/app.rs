@@ -428,6 +428,12 @@ pub enum Message {
     /// Sets how much of a folder is kept offline.
     SetFolderOffline(mail_core::models::FolderId, mail_core::models::Offline),
     DeleteFolder(mail_core::models::FolderId),
+    /// Asks for a folder's (or label's) new name.
+    AskRenameFolder(mail_core::models::FolderId),
+    FolderNameInput(String),
+    RenameFolder,
+    /// The old name, and how it went.
+    FolderRenamed(String, Result<(), String>),
     FolderDeleted(String, Result<(), String>),
     RemoveAccount(AccountId),
     CancelDialog,
@@ -655,6 +661,8 @@ pub struct App {
     confirm_remove: Option<AccountId>,
     /// The folder waiting for "Delete folder?" to be answered.
     confirm_delete_folder: Option<mail_core::models::FolderId>,
+    /// The folder being renamed, and the name typed for it.
+    renaming: Option<(FolderId, String)>,
     composer: Option<Composer>,
     settings: Settings,
     settings_open: bool,

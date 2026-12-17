@@ -829,10 +829,25 @@ impl App {
             }
             Message::DeleteFolder(id) => return self.on_delete_folder(id),
             Message::FolderDeleted(name, result) => return self.on_folder_deleted(name, result),
+            Message::AskRenameFolder(id) => return self.on_ask_rename_folder(id),
+            Message::FolderNameInput(name) => {
+                if let Some(renaming) = &mut self.renaming {
+                    renaming.1 = name;
+                }
+            }
+            Message::RenameFolder => return self.on_rename_folder(),
+            Message::FolderRenamed(name, result) => {
+                self.reload();
+                if let Err(e) = result {
+                    tracing::warn!(folder = name, "could not rename folder: {e}");
+                    self.notice = Some(fl!("folder-rename-failed", name = name, error = e));
+                }
+            }
             Message::CloseSettings => self.settings_open = false,
             Message::CloseAccountForm => self.form = None,
             Message::CancelDialog => {
                 self.confirm_delete_folder = None;
+                self.renaming = None;
                 self.confirm_remove = None;
                 self.confirm_unsubscribe = None;
             }

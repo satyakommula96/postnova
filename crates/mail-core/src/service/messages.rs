@@ -165,7 +165,7 @@ impl MailService {
     pub async fn delete_folder(&self, folder: FolderId) -> Result<()> {
         let folder = locked(&self.db).folder(folder)?;
         if folder.role.is_some() {
-            return Err(Error::Message(format!(
+            return Err(Error::Folder(format!(
                 "{} is a system folder and cannot be deleted",
                 folder.name
             )));
@@ -176,7 +176,7 @@ impl MailService {
         let credential = self.credential(&account).await?;
         let deleted = async {
             let mut session =
-                Connection::connect_with(&account.config, &credential, Some(DELETE_FOLDER_TIMEOUT))
+                Connection::connect_with(&account.config, &credential, Some(SLOW_FOLDER_TIMEOUT))
                     .await?;
             session.delete_folder(&folder.path).await?;
             session.logout().await;
@@ -198,6 +198,32 @@ impl MailService {
             Ok(()) => {}
         }
         self.emit(Event::MailboxChanged(account.id));
+        Ok(())
+    }
+
+    /// Renames a folder (a label, on Gmail) on the server and here; the
+    /// folders inside it move along. Inbox, Sent, Drafts, Trash, Junk and
+    /// Archive keep their names.
+    pub async fn rename_folder(&self, folder: FolderId, name: &str) -> Result<()> {
+        let folder = locked(&self.db).folder(folder)?;
+        if folder.role.is_some() {
+            return Err(Error::Folder(format!(
+                "{} is a system folder and cannot be renamed",
+                folder.name
+            )));
+        }
+        let account = locked(&self.db).account(folder.account_id)?;
+        // Like deleting, this can take Gmail minutes for a large label.
+        let credential = self.credential(&account).await?;
+        let mut session =
+            Connection::connect_with(&account.config, &credential, Some(SLOW_FOLDER_TIMEOUT))
+                .await?;
+        let (path, separator) = session.rename_folder(&folder.path, name).await?;
+        // Before the folders are listed again: one whose path is gone is
+        // forgotten with its mail.
+        locked(&self.db).rename_folder(account.id, &folder.path, &path, separator.as_deref())?;
+        self.emit(Event::MailboxChanged(account.id));
+        session.logout().await;
         Ok(())
     }
 

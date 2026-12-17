@@ -48,7 +48,7 @@ pub struct SidebarData<'a> {
     /// Accounts whose folders are folded away.
     pub collapsed: HashSet<AccountId>,
     pub filter: &'a str,
-    /// The folder whose menu (colours, Delete) is open.
+    /// The folder whose menu (colours, Rename, Delete) is open.
     pub folder_menu: Option<(Section, FolderId)>,
     /// Messages waiting in the outbox.
     pub queued: usize,
@@ -261,12 +261,12 @@ fn with_menu<'a>(
 }
 
 /// The menu under a folder: in or out of the favourites, and how much of
-/// it is kept offline; your own folders and labels also a colour, and
-/// Delete.
+/// it is kept offline; your own folders and labels also a colour, Rename
+/// and Delete.
 fn folder_menu<'a>(folder: &Folder) -> Element<'a, Message> {
     let own = folder.role.is_none();
     let favourite = folder.favourite.is_some();
-    widget::column::with_capacity(4)
+    widget::column::with_capacity(5)
         .spacing(ROW_GAP)
         .push(menu_row(
             "emblem-favorite-symbolic",
@@ -279,6 +279,13 @@ fn folder_menu<'a>(folder: &Folder) -> Element<'a, Message> {
         ))
         .push_maybe(own.then(|| color_picker(folder)))
         .push(offline_picker(folder))
+        .push_maybe(own.then(|| {
+            menu_row(
+                "edit-symbolic",
+                fl!("rename-folder"),
+                Message::AskRenameFolder(folder.id),
+            )
+        }))
         .push_maybe(own.then(|| {
             menu_row(
                 "user-trash-symbolic",

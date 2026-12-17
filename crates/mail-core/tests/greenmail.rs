@@ -1164,7 +1164,7 @@ async fn replies_join_the_conversation_and_bulk_read() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a GreenMail server"]
-async fn folders_can_be_deleted_but_not_system_ones() {
+async fn folders_can_be_renamed_and_deleted_but_not_system_ones() {
     mailbox("folders");
     let cfg = config();
     let credential = mail_core::backend::Credential::Password("secret".into());
@@ -1190,15 +1190,35 @@ async fn folders_can_be_deleted_but_not_system_ones() {
         s.delete_folder(inbox.id).await.is_err(),
         "the inbox cannot be deleted"
     );
-    s.delete_folder(receipts.id).await.unwrap();
     assert!(
-        !s.folders(a).unwrap().iter().any(|f| f.path == "Receipts"),
-        "the folder is gone locally"
+        s.rename_folder(inbox.id, "Post").await.is_err(),
+        "nor renamed"
     );
+
+    // Renamed, it keeps its place here, also after a sync.
+    let kept = |name: &str| {
+        let folders = s.folders(a).unwrap();
+        assert!(!folders.iter().any(|f| f.path == "Receipts"), "{name}");
+        let folder = folders.iter().find(|f| f.name == name).expect("renamed");
+        assert_eq!(folder.id, receipts.id);
+        assert_eq!(folder.color, Some([1, 2, 3]));
+    };
+    s.set_folder_color(receipts.id, Some([1, 2, 3])).unwrap();
+    s.rename_folder(receipts.id, "Bücher & Belege")
+        .await
+        .unwrap();
+    kept("Bücher & Belege");
     s.sync_account(a).await.unwrap();
+    kept("Bücher & Belege");
+
+    s.delete_folder(receipts.id).await.unwrap();
+    let gone = || !s.folders(a).unwrap().iter().any(|f| f.id == receipts.id);
+    assert!(gone(), "the folder is gone locally");
+    s.sync_account(a).await.unwrap();
+    let names: Vec<_> = s.folders(a).unwrap().into_iter().map(|f| f.name).collect();
     assert!(
-        !s.folders(a).unwrap().iter().any(|f| f.path == "Receipts"),
-        "and on the server"
+        !names.iter().any(|n| n == "Bücher & Belege"),
+        "and on the server: {names:?}"
     );
 }
 

@@ -10,6 +10,9 @@ pub enum Error {
     Smtp(#[from] lettre::transport::smtp::Error),
     #[error("could not build message: {0}")]
     Message(String),
+    /// A folder that cannot be changed as asked, and why.
+    #[error("{0}")]
+    Folder(String),
     #[error("network: {0}")]
     Io(#[from] std::io::Error),
     #[error("TLS: {0}")]
