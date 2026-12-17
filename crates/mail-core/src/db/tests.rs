@@ -247,6 +247,44 @@ fn an_older_database_keeps_the_plain_keyring_names() {
 }
 
 #[test]
+fn stored_previews_are_made_again_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.sqlite3");
+    let db = Db::open(&path).unwrap();
+    db.conn
+        .execute_batch(
+            "INSERT INTO accounts (id, config, color) VALUES (1, '{}', 0);
+             INSERT INTO folders (id, account_id, path, name) VALUES (1, 1, 'INBOX', 'INBOX');
+             INSERT INTO messages (id, folder_id, uid, subject, from_addr, to_addr, cc_addr,
+                                   date, unread, flagged, preview)
+             VALUES (1, 1, 1, '', '{}', '[]', '[]', 0, 0, 0, 'Logo<https://x.org>'),
+                    (2, 1, 2, '', '{}', '[]', '[]', 0, 0, 0, 'no text kept');
+             INSERT INTO message_text (rowid, body)
+             VALUES (1, 'Logo<https://x.org>' || char(10) || 'Hello Ada.');
+             DELETE FROM meta WHERE key = 'previews';",
+        )
+        .unwrap();
+    let previews = |db: &Db| -> Vec<String> {
+        db.conn
+            .prepare("SELECT preview FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    assert_eq!(previews(&db), ["Hello Ada.", "no text kept"]);
+    // Not at every start.
+    db.conn
+        .execute("UPDATE messages SET preview = 'kept' WHERE id = 1", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(previews(&Db::open(&path).unwrap())[0], "kept");
+}
+
+#[test]
 fn folder_offline_choice_is_kept() {
     let (db, _, inbox) = setup();
     assert_eq!(db.folder(inbox).unwrap().offline, Offline::default());

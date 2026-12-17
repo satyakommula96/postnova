@@ -8,7 +8,7 @@ use mail_parser::{MessageParser, MimeHeaders};
 use crate::db::NewMessage;
 use crate::models::{Address, Attachment, MessageBody, MessageId};
 
-const PREVIEW_CHARS: usize = 160;
+pub use crate::preview::preview;
 
 /// Builds cache headers from a raw header block (or full message).
 pub fn headers(
@@ -319,26 +319,6 @@ pub fn safe_file_name(name: &str) -> String {
     }
 }
 
-/// A one-line summary of a message's text, skipping quoted replies.
-pub fn preview(text: &str) -> String {
-    let mut out = String::new();
-    for word in text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('>'))
-        .flat_map(str::split_whitespace)
-    {
-        if out.chars().count() >= PREVIEW_CHARS {
-            break;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out.chars().take(PREVIEW_CHARS).collect()
-}
-
 fn to_address(a: &mail_parser::Addr<'_>) -> Option<Address> {
     Some(Address {
         name: a.name().map(str::to_owned),
@@ -552,6 +532,12 @@ mod code_tests {
 /// "On … wrote:" / "-----Original Message-----" / Outlook "From: … Sent:"
 /// header of the quoted original onwards.
 pub fn strip_quoted(text: &str) -> String {
+    let kept: Vec<&str> = own_lines(text).into_iter().map(str::trim_end).collect();
+    kept.join("\n")
+}
+
+/// The lines [`strip_quoted`] keeps, as they are.
+pub(crate) fn own_lines(text: &str) -> Vec<&str> {
     let lines: Vec<&str> = text.lines().collect();
     let mut kept: Vec<&str> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -577,15 +563,15 @@ pub fn strip_quoted(text: &str) -> String {
         if t.starts_with('>') {
             continue;
         }
-        kept.push(line.trim_end());
+        kept.push(line);
     }
-    while kept.last().is_some_and(|l| l.is_empty()) {
+    while kept.last().is_some_and(|l| l.trim().is_empty()) {
         kept.pop();
     }
-    while kept.first().is_some_and(|l| l.is_empty()) {
+    while kept.first().is_some_and(|l| l.trim().is_empty()) {
         kept.remove(0);
     }
-    kept.join("\n")
+    kept
 }
 
 #[cfg(test)]
