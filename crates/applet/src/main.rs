@@ -13,11 +13,20 @@
 //! sends (`com.canonical.Unity.LauncherEntry`). Actions start
 //! `cosmic-ext-postnova` with an option, which a running app receives (it
 //! is a single-instance app).
+//!
+//! On Wayland an app comes to the front only with an activation token from
+//! what was clicked. The applet asks the compositor for one, over the
+//! connection the panel gives applets with `X-HostWaylandDisplay` in their
+//! desktop entry, and hands it to Postnova.
 
 use std::time::Duration;
 
 use cosmic::Element;
 use cosmic::app::{Core, Task};
+use cosmic::applet::token::subscription::{
+    TokenRequest, TokenUpdate, activation_token_subscription,
+};
+use cosmic::cctk::sctk::reexports::calloop;
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Length, Rectangle, Subscription};
 use cosmic::surface::action::{app_popup, destroy_popup};
@@ -26,6 +35,8 @@ use futures::StreamExt;
 
 const APP_ID: &str = "io.github.satyakommula96.Postnova.Applet";
 const MAIL_ID: &str = "io.github.satyakommula96.Postnova";
+/// Where the panel puts its connection to the compositor.
+const HOST_SOCKET: &str = "X_PRIVILEGED_WAYLAND_SOCKET";
 const REFRESH: Duration = Duration::from_secs(30);
 /// Unread messages listed in the popup.
 const RECENT: usize = 5;
@@ -82,6 +93,9 @@ struct Applet {
     /// Whether Postnova is running (it owns its name on the session bus).
     /// When it is not, no mail is checked and the count may be old.
     running: bool,
+    /// Asks the compositor for activation tokens; `None` when the panel
+    /// gave no connection for it.
+    tokens: Option<calloop::channel::Sender<TokenRequest>>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +110,8 @@ enum Message {
     PopupClosed(Id),
     /// Run `cosmic-ext-postnova` with these options, closing the popup.
     Launch(Vec<String>),
+    /// An activation token, for the options it was asked with.
+    Token(TokenUpdate),
 }
 
 impl cosmic::Application for Applet {
@@ -122,6 +138,7 @@ impl cosmic::Application for Applet {
                 popup: None,
                 // Until the bus says otherwise.
                 running: true,
+                tokens: None,
             },
             Task::none(),
         )
@@ -162,9 +179,17 @@ impl cosmic::Application for Applet {
                 }
             }
             Message::Launch(args) => {
-                launch(&args);
+                self.launch_in_front(&args);
                 if let Some(id) = self.popup.take() {
                     return self.update(Message::Surface(destroy_popup(id)));
+                }
+            }
+            Message::Token(TokenUpdate::Init(tokens)) => self.tokens = Some(tokens),
+            Message::Token(TokenUpdate::Finished) => self.tokens = None,
+            Message::Token(TokenUpdate::ActivationToken { token, exec }) => {
+                match serde_json::from_str::<Vec<String>>(&exec) {
+                    Ok(args) => launch(&args, token.as_deref()),
+                    Err(e) => tracing::warn!("unreadable launch request: {e}"),
                 }
             }
         }
@@ -260,7 +285,15 @@ impl cosmic::Application for Applet {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        // Without the panel's connection (an older desktop entry) there is
+        // no compositor to ask.
+        let tokens = if std::env::var_os(HOST_SOCKET).is_some() {
+            activation_token_subscription(0).map(Message::Token)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
+            tokens,
             cosmic::iced::time::every(REFRESH).map(|_| Message::Refresh),
             Subscription::run(|| announced_counts().map(Message::Count)),
             Subscription::run(|| running_changes().map(Message::Running)),
@@ -273,6 +306,25 @@ impl cosmic::Application for Applet {
 }
 
 impl Applet {
+    /// Starts Postnova with `args`, with a token to come to the front when
+    /// they show its window.
+    fn launch_in_front(&self, args: &[String]) {
+        if shows_window(args)
+            && let Some(tokens) = &self.tokens
+            && let Ok(exec) = serde_json::to_string(args)
+            && tokens
+                .send(TokenRequest {
+                    app_id: MAIL_ID.to_owned(),
+                    exec,
+                })
+                .is_ok()
+        {
+            // Launched when the token comes (see `Message::Token`).
+            return;
+        }
+        launch(args, None);
+    }
+
     /// The popup: newest unread messages, then actions.
     fn popup_view(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
@@ -542,13 +594,27 @@ fn sender(json: &str) -> String {
         .to_owned()
 }
 
-/// Starts `cosmic-ext-postnova` with `args`; it hands them to a running app.
+/// Whether Postnova shows its window for `args`. Given a token, it comes to
+/// the front whatever it was asked, so checking for mail goes without one.
+fn shows_window(args: &[String]) -> bool {
+    !args.iter().any(|a| a == "--refresh" || a == "--quit")
+}
+
+/// Starts `cosmic-ext-postnova` with `args`; it hands them to a running app,
+/// with the activation `token` that lets it come to the front.
 /// From an AppImage, the AppImage itself (`$APPIMAGE`) is Postnova.
-fn launch(args: &[String]) {
+fn launch(args: &[String], token: Option<&str>) {
     let program = std::env::var_os("APPIMAGE")
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "cosmic-ext-postnova".into());
-    match std::process::Command::new(program).args(args).spawn() {
+    let mut command = std::process::Command::new(program);
+    command.args(args).env_remove(HOST_SOCKET);
+    if let Some(token) = token {
+        command
+            .env("XDG_ACTIVATION_TOKEN", token)
+            .env("DESKTOP_STARTUP_ID", token);
+    }
+    match command.spawn() {
         // Reaped off the UI thread; the launch hands over and exits.
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
@@ -640,6 +706,16 @@ mod tests {
     fn counts_are_short() {
         assert_eq!(count_label(7), "7");
         assert_eq!(count_label(120), "99+");
+    }
+
+    #[test]
+    fn only_what_shows_the_window_brings_it_forward() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(shows_window(&args(&[])));
+        assert!(shows_window(&args(&["--open", "7"])));
+        assert!(shows_window(&args(&["--compose"])));
+        assert!(!shows_window(&args(&["--refresh"])));
+        assert!(!shows_window(&args(&["--quit"])));
     }
 
     #[test]

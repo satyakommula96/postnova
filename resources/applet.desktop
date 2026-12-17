@@ -10,5 +10,6 @@ Keywords=COSMIC;Applet;Mail;Email;Unread;
 NoDisplay=true
 X-CosmicApplet=true
 X-CosmicHoverPopup=Auto
+X-HostWaylandDisplay=true
 X-CosmicShrinkable=true
 X-OverflowPriority=10

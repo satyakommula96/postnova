@@ -109,6 +109,8 @@ mod tests {
         let entry = entry_for(Path::new("/home/ada/Apps/Postnova 0.6.AppImage")).unwrap();
         assert!(entry.contains("\nExec=\"/home/ada/Apps/Postnova 0.6.AppImage\" --applet\n"));
         assert!(entry.contains("X-CosmicApplet=true"));
+        // Without it the applet cannot bring Postnova to the front.
+        assert!(entry.contains("X-HostWaylandDisplay=true"));
         assert_eq!(entry.matches("Exec=").count(), 1);
     }
 
