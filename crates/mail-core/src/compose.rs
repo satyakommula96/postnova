@@ -232,6 +232,80 @@ pub fn place_signature(body: &str, previous: &str, signature: &str) -> String {
     }
 }
 
+/// How people say that something is attached, in the languages the app
+/// is in.
+const ATTACHED: [&str; 41] = [
+    // English
+    "attached",
+    "attaching",
+    "attachment",
+    "attachments",
+    "enclosed",
+    // German
+    "angehängt",
+    "angehängte",
+    "angehängten",
+    "anhang",
+    "anhänge",
+    "anbei",
+    "beigefügt",
+    "beigefügte",
+    "beigefügten",
+    // Spanish and Portuguese
+    "adjunto",
+    "adjunta",
+    "adjuntos",
+    "adjuntas",
+    "anexo",
+    "anexos",
+    "anexado",
+    "anexada",
+    // French
+    "ci-joint",
+    "ci-jointe",
+    "ci-joints",
+    "ci-jointes",
+    "pièce jointe",
+    "pièces jointes",
+    // Italian
+    "allegato",
+    "allegata",
+    "allegati",
+    "allegate",
+    // Dutch
+    "bijlage",
+    "bijlagen",
+    "bijgevoegd",
+    "bijgevoegde",
+    // Swedish
+    "bifogat",
+    "bifogad",
+    "bifogar",
+    "bilaga",
+    // Hindi
+    "संलग्न",
+];
+
+/// Whether what was written says that something is attached. The quoted
+/// message, the signature and web addresses do not count.
+pub fn mentions_attachment(body: &str) -> bool {
+    let own = crate::parse::strip_quoted(body);
+    let words: Vec<&str> = own
+        .lines()
+        .take_while(|line| line.trim_end() != "--")
+        .flat_map(str::split_whitespace)
+        .filter(|word| !word.contains("://"))
+        .collect();
+    let text = words.join(" ").to_lowercase();
+    ATTACHED.iter().any(|said| {
+        text.match_indices(said).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + said.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    })
+}
+
 /// The parts of a message: plain text, and HTML when the new text is
 /// formatted or the quoted original is HTML.
 pub fn assemble(body: &str, quote: Option<&Quote>) -> (String, Option<String>) {
@@ -632,6 +706,32 @@ mod tests {
         assert!(quote.text.contains("From: Ada <ada@example.org>"));
         assert!(quote.text.ends_with("\nBody"));
         assert!(d.to.is_empty() && d.in_reply_to.is_none());
+    }
+
+    #[test]
+    fn saying_that_something_is_attached() {
+        for text in [
+            "The plan is attached.",
+            "See **attached**, please",
+            "Attachment below",
+            "Die Rechnung finden Sie im Anhang.",
+            "Vous trouverez en pièce\njointe le plan",
+            "Ci-joint, le plan",
+            "Yes, attached.\n\nOn Tue, Ada wrote:\n> Where is it?",
+        ] {
+            assert!(mentions_attachment(text), "{text}");
+        }
+        for text in [
+            "",
+            "See you at nine",
+            "An unattached garage",
+            "https://example.org/attachments/1 has it",
+            "Thanks!\n\nOn Tue, Ada wrote:\n> The plan is attached.",
+            "Thanks!\n> The plan is attached.",
+            "Hi\n\n-- \nAda\nFiles attached may be confidential",
+        ] {
+            assert!(!mentions_attachment(text), "{text}");
+        }
     }
 
     #[test]
