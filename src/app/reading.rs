@@ -100,6 +100,16 @@ impl App {
         })
     }
 
+    /// Loads a message exactly as it arrived, to show it.
+    pub(super) fn on_show_source(&mut self, id: MessageId) -> Task<Message> {
+        let Ok(service) = self.service.clone() else {
+            return Task::none();
+        };
+        cosmic::task::future(async move {
+            Message::SourceLoaded(id, service.raw_message(id).await.map_err(|e| e.to_string()))
+        })
+    }
+
     /// Saves the message, exactly as received, as an .eml file.
     pub(super) fn on_save_eml(&mut self, id: MessageId) -> Task<Message> {
         let Ok(service) = self.service.clone() else {

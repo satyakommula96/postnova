@@ -38,8 +38,10 @@ impl App {
         })
     }
 
-    /// Opens the composer, prefilled for a reply or forward.
-    pub(super) fn open_composer(&mut self, kind: ComposeKind) {
+    /// Opens the composer, prefilled for a reply or forward. Asked for the
+    /// open conversation, that is of its newest message; `exact` is for the
+    /// message named alone.
+    pub(super) fn open_composer(&mut self, kind: ComposeKind, exact: bool) {
         let original = |id: MessageId| -> Option<(MessageSummary, String, Option<String>)> {
             let m = self
                 .conversation
@@ -59,9 +61,8 @@ impl App {
             };
             Some((m, text, html))
         };
-        // Reply to the newest message of the open conversation.
         let latest = |id: MessageId| {
-            if self.selected == Some(id) {
+            if !exact && self.selected == Some(id) {
                 self.conversation.last().map_or(id, |m| m.id)
             } else {
                 id

@@ -600,6 +600,11 @@ impl App {
                 composer.view().map(Message::Composer)
             }
             _ if !self.picked.is_empty() => self.bulk_view(),
+            // Outside `responsive` too, to keep the selection's focus.
+            _ if self.source.is_some() => self
+                .source
+                .as_ref()
+                .map_or_else(|| widget::space::vertical().into(), Source::view),
             _ => cosmic::iced::widget::responsive(move |size| {
                 measured.set(size.width);
                 let content = reader::view(
@@ -624,6 +629,7 @@ impl App {
                         move_targets: &self.move_targets,
                         pictures: self.pictures(),
                         move_menu: self.move_menu,
+                        message_menu: self.message_menu,
                         show_all: self.show_all_messages,
                         invite_answers: &self.invite_answers,
                         dark_override: &self.dark_override,

@@ -119,6 +119,8 @@ impl App {
 
     pub(super) fn clear_reader(&mut self) {
         self.move_menu = false;
+        self.message_menu = None;
+        self.source = None;
         self.pages.clear();
         self.select_text.clear();
         self.hover = None;
@@ -267,6 +269,17 @@ impl App {
                     .map_err(|e| e.to_string()),
             )
         })
+    }
+
+    /// Leaves a conversation to be read on from one of its messages.
+    pub(super) fn on_unread_from_here(&mut self, id: MessageId) -> Task<Message> {
+        let ids = from_here(&self.conversation, id, &self.my_addresses);
+        for m in self.messages.iter_mut().filter(|m| ids.contains(&m.id)) {
+            m.unread = true;
+        }
+        // Closed, as reading it again marks it read.
+        let close = cosmic::Application::update(self, Message::CloseReader);
+        Task::batch([close, self.set_unread_many(ids, true)])
     }
 
     /// Re-reads accounts, folders and messages from the cache.
@@ -502,4 +515,60 @@ fn read_list(
     result
         .map_err(|e| tracing::warn!("could not read the message list: {e}"))
         .unwrap_or_default()
+}
+
+/// Message `id` and those after it in its conversation, but for the
+/// user's own later ones: those were never unread.
+fn from_here(conversation: &[MessageSummary], id: MessageId, me: &[String]) -> Vec<MessageId> {
+    let mine = |m: &MessageSummary| me.iter().any(|a| a.eq_ignore_ascii_case(&m.from.email));
+    conversation
+        .iter()
+        .skip_while(|m| m.id != id)
+        .filter(|m| m.id == id || !mine(m))
+        .map(|m| m.id)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unread_from_here_leaves_out_my_later_messages() {
+        let message = |id, from: &str| MessageSummary {
+            id,
+            account_id: 1,
+            folder_id: 1,
+            uid: 1,
+            message_id: None,
+            thread_key: None,
+            subject: String::new(),
+            from: Address {
+                name: None,
+                email: from.into(),
+            },
+            to: Vec::new(),
+            cc: Vec::new(),
+            preview: String::new(),
+            date: chrono::Utc::now(),
+            unread: false,
+            flagged: false,
+            answered: false,
+            has_attachments: false,
+            thread_count: 1,
+            labels: Vec::new(),
+        };
+        let conversation = [
+            message(1, "ada@example.org"),
+            message(2, "me@example.org"),
+            message(3, "ada@example.org"),
+            message(4, "Me@example.org"),
+            message(5, "bob@example.org"),
+        ];
+        let me = ["me@example.org".to_owned()];
+        assert_eq!(from_here(&conversation, 3, &me), [3, 5]);
+        assert_eq!(from_here(&conversation, 2, &me), [2, 3, 5]);
+        assert_eq!(from_here(&conversation, 5, &me), [5]);
+        assert!(from_here(&conversation, 9, &me).is_empty());
+    }
 }

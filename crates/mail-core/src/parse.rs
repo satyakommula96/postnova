@@ -536,6 +536,19 @@ pub fn strip_quoted(text: &str) -> String {
     kept.join("\n")
 }
 
+/// The text without its quoted history; `None` when it quotes nothing, or
+/// nothing else.
+pub fn reply_only(text: &str) -> Option<String> {
+    let reply = strip_quoted(text);
+    // Line by line: the text has mail's line ends, the reply does not.
+    let quotes = !text
+        .trim()
+        .lines()
+        .map(str::trim_end)
+        .eq(reply.trim().lines());
+    (quotes && !reply.is_empty()).then_some(reply)
+}
+
 /// The lines [`strip_quoted`] keeps, as they are.
 pub(crate) fn own_lines(text: &str) -> Vec<&str> {
     let lines: Vec<&str> = text.lines().collect();
@@ -576,7 +589,17 @@ pub(crate) fn own_lines(text: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod quote_tests {
-    use super::strip_quoted;
+    use super::{reply_only, strip_quoted};
+
+    #[test]
+    fn only_a_quoting_text_has_a_reply_apart() {
+        assert_eq!(reply_only("See you at nine.\r\n\r\nBob \r\n"), None);
+        assert_eq!(reply_only("> all quoted\r\n"), None);
+        assert_eq!(
+            reply_only("Yes.\r\n\r\n> Nine?\r\n").as_deref(),
+            Some("Yes.")
+        );
+    }
 
     #[test]
     fn keeps_only_the_new_text() {

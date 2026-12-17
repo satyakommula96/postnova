@@ -21,6 +21,7 @@ impl App {
             && matches!(
                 message,
                 Message::Compose(_)
+                    | Message::ComposeFrom(_)
                     | Message::ComposeTo(_)
                     | Message::Open(_)
                     | Message::SelectMailbox(_)
@@ -50,7 +51,12 @@ impl App {
             Message::Compose(kind) => {
                 // A message being written is kept as a draft.
                 let save = self.save_replaced_composer();
-                self.open_composer(kind);
+                self.open_composer(kind, false);
+                return save;
+            }
+            Message::ComposeFrom(kind) => {
+                let save = self.save_replaced_composer();
+                self.open_composer(kind, true);
                 return save;
             }
             Message::Composer(composer::Msg::Discard) => return self.on_discard(),
@@ -751,6 +757,41 @@ impl App {
             Message::BulkMove(dest) => return self.on_bulk_move(dest),
             Message::BulkRead(unread) => return self.on_bulk_read(unread),
             Message::MarkAllRead => return self.on_mark_all_read(),
+            Message::ShowMessageMenu(id) => self.message_menu = id,
+            Message::PickFromMenu(message) => {
+                self.message_menu = None;
+                return cosmic::Application::update(self, *message);
+            }
+            Message::UnreadFromHere(id) => return self.on_unread_from_here(id),
+            Message::ShowSource(id) => return self.on_show_source(id),
+            Message::SourceLoaded(id, Ok(raw)) => {
+                // Unless another conversation was opened meanwhile.
+                if self.conversation.iter().any(|m| m.id == id) {
+                    self.source = Some(Source::new(id, &raw));
+                }
+            }
+            Message::SourceLoaded(_, Err(e)) => {
+                return cosmic::Application::update(self, Message::Done(Err(e)));
+            }
+            Message::SourceAction(action) => {
+                // Read-only: selection, movement and copy, never edits.
+                if !action.is_edit()
+                    && let Some(source) = &mut self.source
+                {
+                    source.editor.perform(action);
+                }
+            }
+            Message::CopySource => {
+                if let Some(source) = &self.source {
+                    let toast = self
+                        .toasts
+                        .push(widget::toaster::Toast::new(fl!("text-copied")))
+                        .map(cosmic::Action::App);
+                    let text = source.text.clone();
+                    return Task::batch([cosmic::iced::clipboard::write(text), toast]);
+                }
+            }
+            Message::CloseSource => self.source = None,
             Message::ToggleMoveMenu => self.move_menu = !self.move_menu,
             Message::ShowAllMessages => self.show_all_messages = true,
             Message::CloseMoveMenu => self.move_menu = false,
