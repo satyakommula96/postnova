@@ -109,6 +109,11 @@ pub(crate) fn selected_rows(doc: &BaseDocument, scale: f32, height: u32) -> Opti
     (bottom > top).then_some((top, bottom))
 }
 
+/// The link of the app's own "•••" in a page, where quoted text starts. The
+/// only one found besides links to sites and addresses: a message using
+/// it too could do no more than show or hide its own quoted text.
+pub const QUOTE_SWITCH: &str = "postnova:quoted";
+
 /// The `href` of the link at CSS position (x, y), if any.
 pub(crate) fn link_at(doc: &BaseDocument, x: f32, y: f32) -> Option<String> {
     let hit = doc.hit(x, y)?;
@@ -123,6 +128,7 @@ pub(crate) fn link_at(doc: &BaseDocument, x: f32, y: f32) -> Option<String> {
             if lower.starts_with("https://")
                 || lower.starts_with("http://")
                 || lower.starts_with("mailto:")
+                || href == QUOTE_SWITCH
             {
                 return Some(href.to_owned());
             }

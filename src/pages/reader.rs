@@ -10,6 +10,7 @@ use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
 use mail_core::calendar::{Invite, Method, PartStat, When};
+use mail_core::document::Block;
 use mail_core::models::{Address, FolderRole, MessageId, MessageSummary};
 use mail_core::service::Destination;
 
@@ -758,6 +759,48 @@ fn sender_header<'a>(
         .into()
 }
 
+/// A message's text with a "•••" where the quoted part starts, which
+/// opens and closes it below.
+fn with_quote_switch<'a>(
+    id: MessageId,
+    all: &'a [Block],
+    reply: &'a [Block],
+    hide: bool,
+) -> Element<'a, Message> {
+    let before = match quote_start(all, reply) {
+        // Answered below the quote: under the answer while that is hidden.
+        0 if hide => reply.len(),
+        start => start,
+    };
+    let after = if hide { reply } else { all };
+    let switch = widget::tooltip(
+        widget::button::custom(icon::from_name("view-more-horizontal-symbolic").size(16))
+            .class(cosmic::theme::Button::Standard)
+            .padding([0, 8])
+            .on_press(Message::ToggleQuoted(id)),
+        widget::text::caption(if hide {
+            fl!("show-quoted")
+        } else {
+            fl!("hide-quoted")
+        }),
+        widget::tooltip::Position::Bottom,
+    );
+    let mut column = widget::column::with_capacity(3).spacing(cosmic::theme::spacing().space_s);
+    if before > 0 {
+        column = column.push(super::document_view::view(&reply[..before]));
+    }
+    column = column.push(switch);
+    if after.len() > before {
+        column = column.push(super::document_view::view(&after[before..]));
+    }
+    column.into()
+}
+
+/// How many blocks come before the first quoted one.
+fn quote_start(all: &[Block], reply: &[Block]) -> usize {
+    all.iter().zip(reply).take_while(|(a, b)| a == b).count()
+}
+
 fn body_view<'a>(
     id: MessageId,
     sender: &'a str,
@@ -773,18 +816,11 @@ fn body_view<'a>(
             // messages are right above) and shown in a lone reply; the
             // button switches either way.
             let hide_quoted = html.in_thread != html.show_quoted.contains(&id);
-            let blocks = match (hide_quoted, reply_only) {
-                (true, Some(reply)) => reply,
-                _ => all_blocks,
+            // In a drawn page the switch is part of it.
+            let blocks = || match reply_only {
+                Some(reply) => with_quote_switch(id, all_blocks, reply, hide_quoted),
+                None => super::document_view::view(all_blocks),
             };
-            let quote_toggle = reply_only.is_some().then(|| {
-                widget::button::text(if hide_quoted {
-                    fl!("show-quoted")
-                } else {
-                    fl!("hide-quoted")
-                })
-                .on_press(Message::ToggleQuoted(id))
-            });
             let rendered = match (&body.html, html.simple.contains(&id), html.pages.get(&id)) {
                 // An honest fallback: the simple view here, and the
                 // browser for the original.
@@ -797,7 +833,7 @@ fn body_view<'a>(
                             fl!("open-in-browser"),
                             Message::OpenInBrowser(id),
                         )]))
-                        .push(super::document_view::view(blocks))
+                        .push(blocks())
                         .into(),
                 ),
                 (Some(_), false, Some(state)) => {
@@ -854,7 +890,7 @@ fn body_view<'a>(
                     }
                     tools.extend(text_tools(id));
                     // Dragging or right-clicking the text makes it selectable.
-                    let text = cosmic::iced::widget::mouse_area(super::document_view::view(blocks))
+                    let text = cosmic::iced::widget::mouse_area(blocks())
                         .on_move(move |p| Message::PageHover(id, p))
                         .on_press(Message::PageClick(id))
                         .on_release(Message::PageRelease(id))
@@ -904,9 +940,6 @@ fn body_view<'a>(
             let mut col = widget::column::with_capacity(3)
                 .spacing(spacing.space_m)
                 .push(content);
-            if let Some(toggle) = quote_toggle {
-                col = col.push(toggle);
-            }
             if !body.attachments.is_empty() {
                 col = col.push(widget::text::heading(fl!("attachments")));
                 let cards: Vec<Element<'a, Message>> = body
@@ -1563,7 +1596,21 @@ fn when_text(start: When, end: Option<When>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARD_NAME_CHARS, chat_text, file_kind, short_name};
+    use super::{CARD_NAME_CHARS, chat_text, file_kind, quote_start, short_name};
+
+    #[test]
+    fn the_quote_starts_after_the_reply() {
+        let blocks = |text: &str| {
+            let reply = mail_core::parse::strip_quoted(text);
+            let parse = mail_core::document::from_plain;
+            (parse(text), parse(&reply))
+        };
+        let (all, reply) = blocks("Yes.\n\nSee you.\n\nOn Mon, Ada <a@x.org> wrote:\n> When?");
+        assert_eq!(quote_start(&all, &reply), reply.len());
+        assert!(all.len() > reply.len());
+        let (all, reply) = blocks("> When?\n\nAt noon.");
+        assert_eq!(quote_start(&all, &reply), 0);
+    }
 
     #[test]
     fn long_file_names_keep_their_start_and_extension() {

@@ -375,7 +375,7 @@ impl App {
     }
 
     pub(super) fn on_link_to_copy(&mut self, id: MessageId, link: Option<String>) -> Task<Message> {
-        match link {
+        match link.filter(|l| l != mail_render::QUOTE_SWITCH) {
             Some(link) => {
                 let (text, toast) = match link
                     .strip_prefix("mailto:")
@@ -441,6 +441,8 @@ impl App {
         let renderer = self.renderer.clone();
         let link = cosmic::task::future(async move {
             match renderer.link_at(id as u64, x, y).await {
+                // The "•••" where the quoted text starts.
+                Some(url) if url == mail_render::QUOTE_SWITCH => Message::ToggleQuoted(id),
                 Some(url) => Message::OpenLink(url),
                 None => Message::Done(Ok(())),
             }

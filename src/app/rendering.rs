@@ -304,12 +304,11 @@ impl App {
             }
             // In a conversation, replies show without the quoted history
             // (earlier messages are right above) unless asked for.
-            let source = match (
-                (self.conversation.len() > 1) != self.show_quoted.contains(&id),
-                self.bodies.get(&id),
-            ) {
-                (true, Some(BodyState::Loaded(_, _, Some(_)))) => {
-                    mail_core::document::strip_quoted_html(html).unwrap_or_else(|| html.clone())
+            let hide = (self.conversation.len() > 1) != self.show_quoted.contains(&id);
+            let source = match self.bodies.get(&id) {
+                Some(BodyState::Loaded(_, _, Some(_))) => {
+                    mail_core::document::with_quote_switch(html, hide, mail_render::QUOTE_SWITCH)
+                        .unwrap_or_else(|| html.clone())
                 }
                 _ => html.clone(),
             };
@@ -397,11 +396,9 @@ impl App {
             return Task::none();
         };
         // As the reader would show it (see render_missing).
-        let source = if (ahead.messages > 1) != self.show_quoted.contains(&ahead.id) {
-            mail_core::document::strip_quoted_html(&html).unwrap_or(html)
-        } else {
-            html
-        };
+        let hide = (ahead.messages > 1) != self.show_quoted.contains(&ahead.id);
+        let source = mail_core::document::with_quote_switch(&html, hide, mail_render::QUOTE_SWITCH)
+            .unwrap_or(html);
         let html = mail_render::inline_cid_images(&source, &inline_images);
         let id = ahead.id;
         tracing::debug!(id, "rendering the next message ahead");
