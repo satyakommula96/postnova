@@ -124,8 +124,8 @@ install:
 uninstall:
     rm -f {{bin-dst}} {{desktop-dst}} {{metainfo-dst}} {{icon-dst}} {{symbolic-dst}} {{applet-dst}} {{applet-desktop-dst}}
 
-# Quits the running app, puts the new app and applet binaries in place of
-# the installed ones (sudo) and starts them again. Installing a .deb later
+# Quits the running app, puts the new app and applet binaries, and the
+# applet's desktop entry, in place of the installed ones (sudo) and starts them again. Installing a .deb later
 # puts the packaged binaries back.
 # Build a release and swap it in for the installed Postnova (for testing)
 dev-install: build-release
@@ -158,8 +158,9 @@ dev-install: build-release
     fi
     # One command, so pkexec asks once. If it is refused, start the
     # installed app again before giving up.
-    if ! "${as_root[@]}" sh -c 'install -s -m 0755 "$1" "$2" && install -s -m 0755 "$3" "$4"' sh \
-        "$PWD/{{target-dir}}/{{name}}" {{bin-dst}} "$PWD/{{target-dir}}/{{applet}}" {{applet-dst}}; then
+    if ! "${as_root[@]}" sh -c 'install -s -m 0755 "$1" "$2" && install -s -m 0755 "$3" "$4" && install -D -m 0644 "$5" "$6"' sh \
+        "$PWD/{{target-dir}}/{{name}}" {{bin-dst}} "$PWD/{{target-dir}}/{{applet}}" {{applet-dst}} \
+        "$PWD/target/xdgen/applet.desktop" {{applet-desktop-dst}}; then
         echo "Not installed; starting the installed Postnova again."
         setsid {{bin-dst}} --background >/dev/null 2>&1 < /dev/null &
         exit 1
