@@ -772,7 +772,7 @@ fn menu_row<'a>(icon_name: &'static str, label: String, msg: Message) -> Element
 
 /// Shortens text to `max` characters with an ellipsis.
 /// Text kept to one line, ending in "…" where it does not fit.
-const ONE_LINE: cosmic::iced::core::text::Ellipsize = cosmic::iced::core::text::Ellipsize::End(
+pub const ONE_LINE: cosmic::iced::core::text::Ellipsize = cosmic::iced::core::text::Ellipsize::End(
     cosmic::iced::core::text::EllipsizeHeightLimit::Lines(1),
 );
 
