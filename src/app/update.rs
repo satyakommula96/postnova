@@ -378,12 +378,7 @@ impl App {
                     .map(cosmic::Action::App);
                 return Task::batch([cosmic::iced::clipboard::write(text), toast]);
             }
-            Message::PageClick(id) => {
-                self.press = self
-                    .hover
-                    .filter(|(hovered, _)| *hovered == id)
-                    .or(Some((id, cosmic::iced::Point::ORIGIN)));
-            }
+            Message::PageClick(id) => return self.on_page_press(id),
             Message::PageLeave(id) => return self.on_page_leave(id),
             Message::SelectText(id) => self.show_selectable(id),
             Message::PageRightClick(id)
