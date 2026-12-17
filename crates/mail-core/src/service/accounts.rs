@@ -276,11 +276,47 @@ impl MailService {
         Ok(account)
     }
 
+    /// Does `work` on one of the account's sessions. When the server cannot
+    /// do it just now, it is tried once more on a new connection: the old
+    /// ones tend to give the same answer. `work` gives the session back with
+    /// its result.
+    pub(super) async fn on_server<T, F>(
+        &self,
+        account: &Account,
+        work: impl Fn(Connection) -> F,
+    ) -> Result<T>
+    where
+        F: Future<Output = (Connection, Result<T>)>,
+    {
+        let mut again = true;
+        loop {
+            let session = self.session(account).await?;
+            let (session, result) = work(session).await;
+            self.release(account.id, session, &result);
+            match result {
+                Err(e) if again && e.is_temporary() => {
+                    again = false;
+                    self.before_retry(account.id, &e).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// Drops the account's spare sessions and waits a moment.
+    pub(super) async fn before_retry(&self, id: AccountId, e: &Error) {
+        tracing::info!(account = id, "trying again on a new connection: {e}");
+        locked(&self.pool).remove(&id);
+        tokio::time::sleep(RETRY_AFTER).await;
+    }
+
     /// Returns a session to the pool. Sessions that saw a network or protocol
-    /// failure are dropped instead, since their state is unknown.
+    /// failure are dropped instead, since their state is unknown; so are
+    /// those the server could not serve, as Gmail keeps failing on them.
     pub(super) fn release<T>(&self, account: AccountId, session: Connection, result: &Result<T>) {
         let healthy = match result {
             Ok(_) => true,
+            Err(e) if e.is_temporary() => false,
             Err(Error::Imap(
                 async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_),
             )) => true,

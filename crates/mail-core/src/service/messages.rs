@@ -11,10 +11,14 @@ impl MailService {
             return Ok(body);
         }
         let (account, folder, uid) = self.locate(id)?;
-        let mut session = self.session(&account).await?;
-        let raw = session.fetch_raw(&folder.path, uid).await;
-        self.release(account.id, session, &raw);
-        self.store_body(id, &raw?)
+        let path = &folder.path;
+        let raw = self
+            .on_server(&account, |mut session| async move {
+                let result = session.fetch_raw(path, uid).await;
+                (session, result)
+            })
+            .await?;
+        self.store_body(id, &raw)
     }
 
     /// Bodies for several messages: cached ones at once, the rest in one
@@ -87,20 +91,18 @@ impl MailService {
         let mut result = Ok(());
         for ((account, folder), uids) in groups {
             let (account, folder) = self.account_folder(account, folder)?;
-            let stored = async {
-                let mut session = self.session(&account).await?;
-                let stored = session
-                    .set_flag(&folder.path, &uids, Flag::Seen, !unread)
-                    .await;
-                self.release(account.id, session, &stored);
-                stored
-            }
-            .await;
+            let (path, uids) = (&folder.path, &uids);
+            let stored = self
+                .on_server(&account, |mut session| async move {
+                    let result = session.set_flag(path, uids, Flag::Seen, !unread).await;
+                    (session, result)
+                })
+                .await;
             let change = PendingChange::Flag {
                 flag: PendingFlag::Seen,
                 on: !unread,
             };
-            if let Err(e) = self.queue_if_offline(stored, folder.id, &uids, change) {
+            if let Err(e) = self.queue_if_offline(stored, folder.id, uids, change) {
                 tracing::warn!(folder = folder.path, "could not store flags: {e}");
                 result = Err(e);
             }
@@ -143,13 +145,13 @@ impl MailService {
         local(&locked(&self.db))?;
         let (account, folder, uid) = self.locate(id)?;
         self.emit(Event::MailboxChanged(account.id));
-        let result = async {
-            let mut session = self.session(&account).await?;
-            let result = session.set_flag(&folder.path, &[uid], flag, on).await;
-            self.release(account.id, session, &result);
-            result
-        }
-        .await;
+        let path = &folder.path;
+        let result = self
+            .on_server(&account, |mut session| async move {
+                let result = session.set_flag(path, &[uid], flag, on).await;
+                (session, result)
+            })
+            .await;
         let change = PendingChange::Flag {
             flag: flag.into(),
             on,
@@ -205,17 +207,17 @@ impl MailService {
     pub async fn move_messages(&self, ids: &[MessageId], dest: Destination) -> Result<()> {
         for ((account, folder), uids) in self.group(ids)? {
             let (account, folder) = self.account_folder(account, folder)?;
-            let result = async {
-                let mut session = self.session(&account).await?;
-                let result = self
-                    .move_group(&mut session, &account, &folder, &uids, dest)
-                    .await;
-                self.release(account.id, session, &result);
-                result
-            }
-            .await;
-            self.queue_if_offline(result, folder.id, &uids, PendingChange::Move(dest.into()))?;
-            self.forget(&folder, &uids)?;
+            let (account, folder, uids) = (&account, &folder, &uids);
+            let result = self
+                .on_server(account, |mut session| async move {
+                    let result = self
+                        .move_group(&mut session, account, folder, uids, dest)
+                        .await;
+                    (session, result)
+                })
+                .await;
+            self.queue_if_offline(result, folder.id, uids, PendingChange::Move(dest.into()))?;
+            self.forget(folder, uids)?;
             self.emit(Event::MailboxChanged(account.id));
         }
         Ok(())
@@ -226,17 +228,15 @@ impl MailService {
     pub async fn delete_messages(&self, ids: &[MessageId]) -> Result<()> {
         for ((account, folder), uids) in self.group(ids)? {
             let (account, folder) = self.account_folder(account, folder)?;
-            let result = async {
-                let mut session = self.session(&account).await?;
-                let result = self
-                    .delete_group(&mut session, &account, &folder, &uids)
-                    .await;
-                self.release(account.id, session, &result);
-                result
-            }
-            .await;
-            self.queue_if_offline(result, folder.id, &uids, PendingChange::Delete)?;
-            self.forget(&folder, &uids)?;
+            let (account, folder, uids) = (&account, &folder, &uids);
+            let result = self
+                .on_server(account, |mut session| async move {
+                    let result = self.delete_group(&mut session, account, folder, uids).await;
+                    (session, result)
+                })
+                .await;
+            self.queue_if_offline(result, folder.id, uids, PendingChange::Delete)?;
+            self.forget(folder, uids)?;
             self.emit(Event::MailboxChanged(account.id));
         }
         Ok(())

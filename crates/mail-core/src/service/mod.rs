@@ -59,6 +59,8 @@ const FOLDER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const IDLE_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Inbox polling interval for servers without IDLE.
 const POLL_INTERVAL: Duration = Duration::from_secs(2 * 60);
+/// Before asking again what the server could not do just now.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
 const RECONNECT_MIN: Duration = Duration::from_secs(5);
 const RECONNECT_MAX: Duration = Duration::from_secs(5 * 60);
 

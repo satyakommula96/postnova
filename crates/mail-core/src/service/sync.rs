@@ -30,7 +30,7 @@ impl MailService {
         restart.as_mut().enable();
         self.emit(Event::SyncStarted(id));
         let result = tokio::select! {
-            result = self.sync_account_inner(id) => result,
+            result = self.sync_account_twice(id) => result,
             () = restart => {
                 tracing::info!(account = id, "sync stopped, to start again");
                 self.emit(Event::SyncStopped(id));
@@ -59,6 +59,18 @@ impl MailService {
 
     fn sync_lock(&self, id: AccountId) -> Arc<tokio::sync::Mutex<()>> {
         locked(&self.sync_locks).entry(id).or_default().clone()
+    }
+
+    /// Syncs, and once more when the server could not do it just now: only
+    /// a second failure is worth telling.
+    async fn sync_account_twice(&self, id: AccountId) -> Result<()> {
+        match self.sync_account_inner(id).await {
+            Err(e) if e.is_temporary() => {
+                self.before_retry(id, &e).await;
+                self.sync_account_inner(id).await
+            }
+            result => result,
+        }
     }
 
     async fn sync_account_inner(&self, id: AccountId) -> Result<()> {

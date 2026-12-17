@@ -59,6 +59,20 @@ impl Error {
         }
     }
 
+    /// The IMAP server could not do it just now, though nothing is wrong with
+    /// what was asked: Gmail's `NO System Error`, often on a connection it
+    /// has given up on, or `[UNAVAILABLE]` (RFC 5530). Worth trying again on
+    /// a new connection.
+    pub fn is_temporary(&self) -> bool {
+        let Self::Imap(async_imap::error::Error::No(answer)) = self else {
+            return false;
+        };
+        let answer = answer.to_ascii_lowercase();
+        ["system error", "[unavailable]", "temporary", "try again"]
+            .iter()
+            .any(|sign| answer.contains(sign))
+    }
+
     /// The message may have gone out although sending reported a failure
     /// (the connection broke or timed out after it was handed over).
     pub fn may_have_been_sent(&self) -> bool {
@@ -132,5 +146,15 @@ mod tests {
         assert!(Error::Io(Io::other("failed to lookup address information")).is_network());
         assert!(Error::Timeout.is_network());
         assert!(!Error::Auth("bad password".into()).is_network());
+    }
+
+    #[test]
+    fn temporary_refusals_are_told_apart() {
+        let no = |answer: &str| Error::Imap(async_imap::error::Error::No(answer.into()));
+        assert!(no("A0791 NO System Error (Failure)").is_temporary());
+        assert!(no("A1 NO [UNAVAILABLE] Backend down").is_temporary());
+        assert!(!no("A1 NO [NONEXISTENT] Unknown Mailbox").is_temporary());
+        assert!(!no("A1 NO [OVERQUOTA] Mailbox full").is_temporary());
+        assert!(!Error::Timeout.is_temporary());
     }
 }
