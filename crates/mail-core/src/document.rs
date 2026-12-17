@@ -605,6 +605,54 @@ mod tests {
 /// after it, and Yahoo's `yahoo_quoted`. `None` when nothing was quoted.
 pub fn strip_quoted_html(html: &str) -> Option<String> {
     let mut doc = Html::parse_document(html);
+    let quoted = quoted_nodes(&doc);
+    if quoted.is_empty() {
+        return None;
+    }
+    detach(&mut doc, quoted);
+    Some(doc.html())
+}
+
+/// The message with a "•••" linking to `link` where its quoted history
+/// starts, to show or hide it, and without that history if `hide`. `None` when nothing was
+/// quoted.
+pub fn with_quote_switch(html: &str, hide: bool, link: &str) -> Option<String> {
+    const PLACE: &str = "postnova-quote-switch";
+    let mut doc = Html::parse_document(html);
+    let quoted = quoted_nodes(&doc);
+    let first = doc
+        .tree
+        .root()
+        .descendants()
+        .map(|n| n.id())
+        .find(|id| quoted.contains(id))?;
+    doc.tree
+        .get_mut(first)?
+        .insert_before(Node::Comment(scraper::node::Comment {
+            comment: PLACE.into(),
+        }));
+    if hide {
+        detach(&mut doc, quoted);
+    }
+    let switch = format!(
+        "<div style=\"margin:10px 0\"><a href=\"{link}\" style=\"display:inline-block;\
+         padding:2px 8px;border-radius:8px;background:#dadce0;color:#3c4043;\
+         text-decoration:none;font-family:sans-serif;font-size:10px;line-height:12px;\
+         letter-spacing:1px\">•••</a></div>"
+    );
+    Some(doc.html().replacen(&format!("<!--{PLACE}-->"), &switch, 1))
+}
+
+fn detach(doc: &mut Html, nodes: Vec<ego_tree::NodeId>) {
+    for id in nodes {
+        if let Some(mut node) = doc.tree.get_mut(id) {
+            node.detach();
+        }
+    }
+}
+
+/// The parts of a message that quote earlier ones.
+fn quoted_nodes(doc: &Html) -> Vec<ego_tree::NodeId> {
     let mut remove = Vec::new();
     for node in doc.tree.nodes() {
         let Node::Element(el) = node.value() else {
@@ -637,15 +685,7 @@ pub fn strip_quoted_html(html: &str) -> Option<String> {
             }
         }
     }
-    if remove.is_empty() {
-        return None;
-    }
-    for id in remove {
-        if let Some(mut node) = doc.tree.get_mut(id) {
-            node.detach();
-        }
-    }
-    Some(doc.html())
+    remove
 }
 
 #[cfg(test)]
@@ -658,6 +698,25 @@ mod quote_tests {
             .map(Block::text)
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn the_quote_switch_sits_between_the_reply_and_the_quote() {
+        let gmail = r#"<div>Passes.</div><div class="gmail_quote"><div class="gmail_attr">Ada wrote:</div><blockquote>old</blockquote></div>"#;
+        assert_eq!(
+            text(&with_quote_switch(gmail, true, "app:q").unwrap()),
+            "Passes.\n•••"
+        );
+        assert_eq!(
+            text(&with_quote_switch(gmail, false, "app:q").unwrap()),
+            "Passes.\n•••\nAda wrote:\nold"
+        );
+        // Above the rule Outlook draws, not under it.
+        let outlook = r#"<div><p>Approved.</p><hr><div id="divRplyFwdMsg"><b>From:</b> Bob</div><div>Please</div></div>"#;
+        let shown = with_quote_switch(outlook, false, "app:q").unwrap();
+        assert!(shown.find("•••") < shown.find("<hr"));
+        assert_eq!(shown.matches("app:q").count(), 1);
+        assert_eq!(with_quote_switch("<p>Hello</p>", true, "app:q"), None);
     }
 
     #[test]

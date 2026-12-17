@@ -30,6 +30,7 @@ mod html;
 mod net;
 mod page;
 mod selection;
+pub use selection::QUOTE_SWITCH;
 mod tables;
 mod trackers;
 mod worker;

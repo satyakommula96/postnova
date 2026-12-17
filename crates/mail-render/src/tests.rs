@@ -1404,3 +1404,25 @@ async fn a_table_wider_than_any_number_lays_out() {
             .await;
     assert!(page.height > 0);
 }
+
+#[tokio::test]
+async fn the_quote_switch_can_be_clicked() {
+    let html = "<body style='margin:0'><div>Passes.</div><div style='margin:10px 0'><a href='postnova:quoted' style='display:inline-block;padding:2px 8px;font-size:10px;line-height:12px'>•••</a></div></body>";
+    let renderer = Renderer::new();
+    renderer
+        .render_all(1, html.into(), opts(false))
+        .await
+        .unwrap();
+    let mut found = false;
+    for y in 0..60 {
+        found |= renderer.link_at(1, 15.0, y as f32).await.as_deref() == Some(QUOTE_SWITCH);
+    }
+    assert!(found);
+    // Nothing else of the kind.
+    let other = "<a href='postnova:other' style='display:block;height:50px'>x</a>";
+    renderer
+        .render_all(2, other.into(), opts(false))
+        .await
+        .unwrap();
+    assert_eq!(renderer.link_at(2, 12.0, 20.0).await, None);
+}
