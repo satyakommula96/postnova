@@ -398,12 +398,7 @@ impl Applet {
             );
         }
         let now = chrono::Local::now();
-        let coming: Vec<&Coming> = self
-            .events
-            .iter()
-            .filter(|e| e.end > now)
-            .take(EVENTS)
-            .collect();
+        let (coming, unlisted) = listed(&self.events, now);
         if !coming.is_empty() {
             column = column.push(widget::divider::horizontal::light()).push(
                 widget::container(widget::text::heading("Coming up"))
@@ -433,6 +428,12 @@ impl Applet {
                 .on_press(launch(&["--calendar", &event.day])),
             );
         }
+        if unlisted > 0 {
+            column = column.push(
+                widget::container(widget::text::caption(format!("and {unlisted} more")))
+                    .padding([0, spacing.space_s]),
+            );
+        }
         column
             .push(widget::divider::horizontal::light())
             .push(menu_item(
@@ -460,6 +461,18 @@ impl Applet {
             }))
             .into()
     }
+}
+
+/// The events to list, soonest first, and how many are left out. Those at
+/// a time come before whole days: a few people's days off would otherwise
+/// take all the room, and hide the meeting tonight.
+fn listed(events: &[Coming], now: chrono::DateTime<chrono::Local>) -> (Vec<&Coming>, usize) {
+    let mut coming: Vec<&Coming> = events.iter().filter(|e| e.end > now).collect();
+    let left_out = coming.len().saturating_sub(EVENTS);
+    coming.sort_by_key(|e| (e.all_day, e.start));
+    coming.truncate(EVENTS);
+    coming.sort_by_key(|e| e.start);
+    (coming, left_out)
 }
 
 /// "3", or "99+" for many.
@@ -728,6 +741,28 @@ mod tests {
         assert_eq!(events[0].title, "Standup");
         assert_eq!(events[0].day, "2025-12-12");
         assert!(events_in(b"not json").is_empty());
+    }
+
+    #[test]
+    fn days_off_do_not_hide_a_meeting() {
+        let now = chrono::Local::now();
+        let event = |title: &str, start: i64, hours: i64, all_day| Coming {
+            title: title.to_owned(),
+            start: now + chrono::Duration::hours(start),
+            end: now + chrono::Duration::hours(start + hours),
+            all_day,
+            day: String::new(),
+        };
+        let mut events: Vec<Coming> = ["A", "B", "C", "D"]
+            .iter()
+            .map(|who| event(who, -9, 24, true))
+            .collect();
+        events.push(event("Over", -2, 1, false));
+        events.push(event("Town hall", 6, 1, false));
+        let (coming, left_out) = listed(&events, now);
+        let titles: Vec<&str> = coming.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["A", "B", "C", "Town hall"]);
+        assert_eq!(left_out, 1);
     }
 
     #[test]

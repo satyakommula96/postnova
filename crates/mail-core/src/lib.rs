@@ -23,6 +23,7 @@ pub mod http;
 pub mod imap;
 pub mod links;
 pub mod models;
+pub mod notes;
 pub mod oauth;
 pub mod parse;
 mod preview;

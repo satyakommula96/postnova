@@ -222,7 +222,10 @@ impl EventForm {
             title: item.map(|i| i.summary.clone()).unwrap_or_default(),
             location: item.and_then(|i| i.location.clone()).unwrap_or_default(),
             notes: text_editor::Content::with_text(
-                item.and_then(|i| i.description.as_deref()).unwrap_or(""),
+                &item
+                    .and_then(|i| i.description.as_deref())
+                    .map(mail_core::notes::plain)
+                    .unwrap_or_default(),
             ),
             all_day,
             start_date: date_text(start_local.date()),
@@ -239,6 +242,16 @@ impl EventForm {
             saving: false,
             error: None,
             original,
+        }
+    }
+
+    /// The notes to save: as they were, formatting and all, unless the text
+    /// was changed here.
+    fn description(&self) -> String {
+        let text = self.notes.text();
+        match self.original.as_ref().and_then(|i| i.description.as_ref()) {
+            Some(was) if mail_core::notes::plain(was).trim() == text.trim() => was.clone(),
+            _ => text,
         }
     }
 
@@ -278,7 +291,7 @@ impl EventForm {
                 self.title.clone()
             },
             location: self.location.clone(),
-            description: self.notes.text(),
+            description: self.description(),
             start,
             end,
             alarm: self.alarm_changed.then(|| ALARMS[self.alarm]),
