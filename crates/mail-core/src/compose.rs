@@ -44,7 +44,8 @@ pub enum ReplyKind {
 
 /// A reply to `original`, quoting `text` (and `html`, when the original has
 /// it). `me` is the replying account's address, left out of Reply All
-/// recipients.
+/// recipients. A reply to my own message goes on writing to the people it
+/// was for.
 pub fn reply(
     original: &MessageSummary,
     text: &str,
@@ -52,25 +53,35 @@ pub fn reply(
     me: &str,
     kind: ReplyKind,
 ) -> Draft {
-    let to = vec![original.from.clone()];
+    // Each address once, and never mine.
+    let mut seen: Vec<String> = vec![me.to_lowercase()];
+    let mut others = |people: &[Address]| -> Vec<Address> {
+        people
+            .iter()
+            .filter(|a| {
+                let email = a.email.to_lowercase();
+                let fresh = !email.is_empty() && !seen.contains(&email);
+                seen.push(email);
+                fresh
+            })
+            .cloned()
+            .collect()
+    };
+    let mine = original.from.email.eq_ignore_ascii_case(me);
+    let mut to = if mine {
+        others(&original.to)
+    } else {
+        others(std::slice::from_ref(&original.from))
+    };
     let cc = match kind {
         ReplyKind::Sender => vec![],
-        ReplyKind::All => {
-            let mut seen: Vec<String> = vec![me.to_lowercase(), original.from.email.to_lowercase()];
-            original
-                .to
-                .iter()
-                .chain(&original.cc)
-                .filter(|a| {
-                    let email = a.email.to_lowercase();
-                    let fresh = !email.is_empty() && !seen.contains(&email);
-                    seen.push(email);
-                    fresh
-                })
-                .cloned()
-                .collect()
-        }
+        ReplyKind::All if mine => others(&original.cc),
+        ReplyKind::All => [others(&original.to), others(&original.cc)].concat(),
     };
+    // A note to myself is answered to myself.
+    if to.is_empty() && cc.is_empty() {
+        to = vec![original.from.clone()];
+    }
     let mut references: Vec<String> = original.thread_key.iter().cloned().collect();
     if let Some(id) = &original.message_id
         && !references.iter().any(|r| r.eq_ignore_ascii_case(id))
@@ -546,6 +557,30 @@ mod tests {
         let d = reply(&original(), "", None, "ME@example.com", ReplyKind::All);
         let cc: Vec<_> = d.cc.iter().map(|a| a.email.as_str()).collect();
         assert_eq!(cc, ["bob@example.org"]);
+    }
+
+    #[test]
+    fn a_reply_to_my_own_message_goes_to_whom_i_wrote() {
+        let person = |email: &str| Address {
+            name: None,
+            email: email.into(),
+        };
+        let mut sent = original();
+        sent.from = person("Me@example.com");
+        sent.to = vec![person("ada@example.org"), person("me@example.com")];
+        sent.cc = vec![person("bob@example.org"), person("ADA@example.org")];
+        let d = reply(&sent, "", None, "me@example.com", ReplyKind::Sender);
+        assert_eq!(d.to, [person("ada@example.org")]);
+        assert!(d.cc.is_empty());
+        let d = reply(&sent, "", None, "me@example.com", ReplyKind::All);
+        assert_eq!(d.to, [person("ada@example.org")]);
+        assert_eq!(d.cc, [person("bob@example.org")]);
+
+        // A note to myself.
+        sent.to = vec![person("me@example.com")];
+        sent.cc.clear();
+        let d = reply(&sent, "", None, "me@example.com", ReplyKind::All);
+        assert_eq!(d.to, [person("Me@example.com")]);
     }
 
     #[test]
