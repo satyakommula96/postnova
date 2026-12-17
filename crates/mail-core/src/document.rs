@@ -442,6 +442,21 @@ pub fn from_plain(text: &str) -> Vec<Block> {
     blocks
 }
 
+/// `span` with the web addresses in its text as links.
+pub(crate) fn with_links(span: Span) -> Vec<Span> {
+    if span.link.is_some() {
+        return vec![span];
+    }
+    linkify(&span.text)
+        .into_iter()
+        .map(|part| Span {
+            text: part.text,
+            link: part.link,
+            ..span.clone()
+        })
+        .collect()
+}
+
 fn linkify(text: &str) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut plain = String::new();

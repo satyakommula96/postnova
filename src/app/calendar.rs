@@ -53,6 +53,8 @@ pub struct CalendarState {
     calendars: Vec<AccountCalendar>,
     /// The event shown in the side panel.
     pub selected: Option<AgendaItem>,
+    /// Its notes, as drawn.
+    notes: Vec<mail_core::document::Block>,
     /// The event being added or changed.
     pub form: Option<super::event_form::EventForm>,
     /// Asking whether to delete the selected event.
@@ -306,6 +308,11 @@ impl App {
             CalMsg::Open(item) => {
                 self.calendar.confirm_delete = false;
                 self.calendar.delete_error = None;
+                self.calendar.notes = item
+                    .description
+                    .as_deref()
+                    .map(mail_core::notes::blocks)
+                    .unwrap_or_default();
                 self.calendar.selected = Some(*item);
                 self.form = None;
                 self.settings_open = false;
@@ -1204,10 +1211,10 @@ impl App {
             }
             column = column.push(people);
         }
-        if let Some(notes) = item.description.as_ref().filter(|d| !d.trim().is_empty()) {
+        if !self.calendar.notes.is_empty() {
             column = column
                 .push(widget::divider::horizontal::default())
-                .push(widget::text::body(notes.trim().to_owned()));
+                .push(crate::pages::document_view::view(&self.calendar.notes));
         }
         if self.can_edit(item) {
             column = column
