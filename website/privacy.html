@@ -29,7 +29,7 @@
   <div class="wrap doc-inner">
     <p class="eyebrow">Privacy policy</p>
     <h1>Your mail stays on your computer.</h1>
-    <p class="doc-date">Last updated 16 December 2026</p>
+    <p class="doc-date">Last updated 18 December 2026</p>
 
     <section class="summary">
       <p><strong>In short:</strong> Postnova is an email program that runs on your computer. It has
@@ -50,9 +50,42 @@
       <li><strong>A log</strong> for troubleshooting (<code>~/.local/state/postnova/</code>). It never
         contains passwords or the contents of your messages.</li>
     </ul>
-    <p>None of this is sent to the developers of Postnova or to anyone else. Removing an account
-      removes its mail from the cache and its password from the keyring; uninstalling Postnova and
-      deleting those folders removes everything.</p>
+    <p>None of this is sent to the developers of Postnova or to anyone else.</p>
+
+    <h2>How it is protected</h2>
+    <ul>
+      <li><strong>Encrypted connections.</strong> Postnova talks to Google, Microsoft and other
+        mail providers over TLS, and checks their certificates. Only a server on your own computer,
+        such as Proton Mail Bridge, may be reached without a certificate check.</li>
+      <li><strong>Sign-in tokens in the keyring.</strong> Passwords and Google or Microsoft sign-in
+        tokens are kept in your desktop's keyring, which encrypts them and unlocks them when you
+        log in. They are never written to Postnova's files or its log.</li>
+      <li><strong>Private folders.</strong> The folders holding your cached mail and the log can be
+        opened only by your own user account on the computer.</li>
+      <li><strong>No copies elsewhere.</strong> Postnova has no servers, so your data is not kept
+        anywhere but your computer and your mail provider.</li>
+    </ul>
+    <p>Postnova does not encrypt its cache itself: to protect it if the computer is lost or
+      stolen, turn on your system's disk encryption.</p>
+
+    <h2>How long it is kept, and deleting it</h2>
+    <p>Postnova keeps an account's mail and contacts for as long as the account is in Postnova,
+      so that you can read them offline. Each folder's menu sets how much of it is downloaded: the
+      newest messages, those of the last 30 or 365 days, or everything. Mail you delete or move
+      away on the server is removed from the cache at the next sync. Calendar events are fetched
+      when they are shown; only the few coming ones that the panel applet lists are kept, and
+      replaced as they change.</p>
+    <ul>
+      <li><strong>Removing an account</strong> in Postnova's settings deletes its mail and contacts
+        from the cache, and its password or sign-in token from the keyring, at once.</li>
+      <li><strong>Withdrawing access</strong>: you can also withdraw Postnova's access in your
+        <a href="https://myaccount.google.com/connections">Google Account</a> or
+        <a href="https://account.live.com/consent/Manage">Microsoft account</a>; Postnova can then
+        no longer reach that account.</li>
+      <li><strong>Everything</strong>: uninstall Postnova and delete
+        <code>~/.local/share/postnova/</code>, <code>~/.local/state/postnova/</code> and its
+        settings in <code>~/.config/</code>.</li>
+    </ul>
 
     <h2>Who Postnova connects to</h2>
     <p>Postnova connects only where it needs to, to do what you ask:</p>
