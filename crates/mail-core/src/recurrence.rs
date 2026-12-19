@@ -3,8 +3,10 @@
 //! Recurring events (RFC 5545 RRULE), for calendars that send a meeting's
 //! rule instead of its occurrences. Enough for what calendars really
 //! produce: DAILY, WEEKLY, MONTHLY and YEARLY with INTERVAL, COUNT, UNTIL,
-//! BYDAY (with ordinals such as `-1FR`), BYMONTHDAY and BYMONTH. Rarer
-//! parts (BYSETPOS, BYWEEKNO, BYYEARDAY, hourly rules) are not worked out.
+//! BYDAY (with ordinals such as `-1FR`), BYMONTHDAY, BYMONTH and BYSETPOS
+//! (Outlook's "last weekday of the month"). Rules with rarer parts
+//! (BYWEEKNO, BYYEARDAY, hourly rules) are not read at all: their dates
+//! would come out wrong.
 //!
 //! Occurrences are dates in the event's own time zone; the time of day
 //! stays that of the first one, so a 9:00 meeting stays at 9:00 across
@@ -33,6 +35,9 @@ pub struct Rule {
     pub by_day: Vec<(Option<i32>, Weekday)>,
     pub by_month_day: Vec<i32>,
     pub by_month: Vec<u32>,
+    /// Which of each period's dates count, from the start or (negative)
+    /// the end: `BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1` is the last weekday.
+    pub by_set_pos: Vec<i32>,
 }
 
 /// More occurrences than this are not worked out (a daily meeting for
@@ -64,6 +69,7 @@ impl Rule {
             by_day: Vec::new(),
             by_month_day: Vec::new(),
             by_month: Vec::new(),
+            by_set_pos: Vec::new(),
         };
         let mut freq = None;
         for part in rrule.trim().split(';') {
@@ -110,6 +116,15 @@ impl Rule {
                         .filter(|m| (1..=12).contains(m))
                         .collect();
                 }
+                "BYSETPOS" => {
+                    rule.by_set_pos = value
+                        .split(',')
+                        .filter_map(|p| p.trim().trim_start_matches('+').parse().ok())
+                        .filter(|p: &i32| *p != 0 && p.abs() <= 366)
+                        .collect();
+                }
+                // Ignored, they would give wrong dates.
+                "BYWEEKNO" | "BYYEARDAY" => return None,
                 _ => {}
             }
         }
@@ -219,6 +234,20 @@ impl Rule {
         };
         dates.sort();
         dates.dedup();
+        if !self.by_set_pos.is_empty() {
+            let picked = |p: &i32| {
+                let i = if *p > 0 {
+                    usize::try_from(*p - 1).ok()
+                } else {
+                    dates.len().checked_sub(p.unsigned_abs() as usize)
+                };
+                i.and_then(|i| dates.get(i).copied())
+            };
+            let mut kept: Vec<NaiveDate> = self.by_set_pos.iter().filter_map(picked).collect();
+            kept.sort();
+            kept.dedup();
+            dates = kept;
+        }
         Some(dates)
     }
 
@@ -392,5 +421,30 @@ mod tests {
         assert!(Rule::parse("FREQ=HOURLY").is_none());
         assert!(Rule::parse("INTERVAL=2").is_none());
         assert!(Rule::parse("FREQ=WEEKLY;BYDAY=XX").is_none());
+        // Parts that would give wrong dates if ignored.
+        assert!(Rule::parse("FREQ=YEARLY;BYWEEKNO=20").is_none());
+        assert!(Rule::parse("FREQ=YEARLY;BYYEARDAY=100").is_none());
+    }
+
+    #[test]
+    fn set_position_picks_from_each_period() {
+        // Outlook's "last weekday of the month".
+        let last = "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3";
+        assert_eq!(
+            dates(last, d(2026, 1, 30), d(2026, 12, 31)),
+            [d(2026, 1, 30), d(2026, 2, 27), d(2026, 3, 31)]
+        );
+        // The first and second weekday.
+        let first = "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1,2";
+        assert_eq!(
+            dates(first, d(2026, 8, 3), d(2026, 9, 30)),
+            [d(2026, 8, 3), d(2026, 8, 4), d(2026, 9, 1), d(2026, 9, 2)]
+        );
+        // A position the period lacks gives nothing that period.
+        let fifth = "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=5";
+        assert_eq!(
+            dates(fifth, d(2026, 6, 29), d(2026, 9, 30)),
+            [d(2026, 6, 29), d(2026, 8, 31)]
+        );
     }
 }
