@@ -423,7 +423,11 @@ fn message_panel<'a>(
         .format("%a %b %-d %Y, %H:%M")
         .to_string();
     let can_unsubscribe = matches!(body, Some(BodyState::Loaded(b, ..)) if b.unsubscribe.is_some());
-    let top = sender_header(m, &date, html, can_unsubscribe);
+    let reply_to = match body {
+        Some(BodyState::Loaded(b, ..)) => b.reply_to.as_slice(),
+        _ => &[],
+    };
+    let top = sender_header(m, &date, html, can_unsubscribe, reply_to);
     let top: Element<'a, Message> = if latest {
         top
     } else {
@@ -595,12 +599,14 @@ fn collapsed_row<'a>(
 }
 
 /// Avatar, sender, address and a short "to me, Ada and 3 others" line that
-/// expands into the full To and Cc lists.
+/// expands into the full To and Cc lists, and where replies go when the
+/// sender asked for another address (`reply_to`).
 fn sender_header<'a>(
     m: &'a MessageSummary,
     date: &str,
     ctx: Html<'a>,
     can_unsubscribe: bool,
+    reply_to: &'a [Address],
 ) -> Element<'a, Message> {
     let spacing = cosmic::theme::spacing();
     let is_me = |a: &Address| ctx.me.iter().any(|me| me.eq_ignore_ascii_case(&a.email));
@@ -689,7 +695,11 @@ fn sender_header<'a>(
         if open {
             // Each address copies itself when clicked; the icon at the end
             // copies the whole line.
-            let list = |label: String, people: &'a [Address]| -> Option<Element<'a, Message>> {
+            // To and Cc line up; "Reply to" takes the room it needs.
+            let list = |label: String,
+                        label_width: Length,
+                        people: &'a [Address]|
+             -> Option<Element<'a, Message>> {
                 if people.is_empty() {
                     return None;
                 }
@@ -721,7 +731,7 @@ fn sender_header<'a>(
                     widget::row::with_capacity(3)
                         .spacing(spacing.space_xs)
                         .align_y(Alignment::Start)
-                        .push(widget::text::caption_heading(label).width(Length::Fixed(28.0)))
+                        .push(widget::text::caption_heading(label).width(label_width))
                         .push(
                             widget::flex_row(chips)
                                 .row_spacing(0)
@@ -737,10 +747,13 @@ fn sender_header<'a>(
                         .into(),
                 )
             };
-            if let Some(to) = list(fl!("to"), &m.to) {
+            if let Some(to) = list(fl!("reply-to"), Length::Shrink, reply_to) {
                 details = details.push(to);
             }
-            if let Some(cc) = list(fl!("cc"), &m.cc) {
+            if let Some(to) = list(fl!("to"), Length::Fixed(28.0), &m.to) {
+                details = details.push(to);
+            }
+            if let Some(cc) = list(fl!("cc"), Length::Fixed(28.0), &m.cc) {
                 details = details.push(cc);
             }
         }

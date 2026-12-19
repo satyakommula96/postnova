@@ -260,6 +260,11 @@ pub struct MessageBody {
     /// How to unsubscribe, from the List-Unsubscribe headers.
     #[serde(default)]
     pub unsubscribe: Option<Unsubscribe>,
+    /// Where the sender asks replies to go (Reply-To), when that is not
+    /// the sender itself: GitHub's address that posts a reply as a comment,
+    /// a mailing list, a help desk.
+    #[serde(default)]
+    pub reply_to: Vec<Address>,
     /// A meeting invitation (a `text/calendar` part), or a cancellation or
     /// answer to one.
     #[serde(default)]
