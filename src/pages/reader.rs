@@ -549,7 +549,7 @@ fn collapsed_row<'a>(
     let name = if me {
         fl!("me")
     } else {
-        m.from.display().to_owned()
+        m.from.display().into_owned()
     };
     let sender = if m.unread {
         widget::text::heading(name)
@@ -582,7 +582,7 @@ fn collapsed_row<'a>(
         .align_y(Alignment::Center)
         .push(super::message_list::sender_avatar(
             ctx.pictures,
-            m.from.display(),
+            &m.from.display(),
             &m.from.email,
         ))
         .push(text.width(Length::Fill));
@@ -608,7 +608,7 @@ fn sender_header<'a>(
         if is_me(a) {
             fl!("me")
         } else {
-            a.display().to_owned()
+            a.display().into_owned()
         }
     };
 
@@ -639,7 +639,7 @@ fn sender_header<'a>(
     if m.from.name.as_deref().is_some_and(|n| !n.is_empty()) {
         // Click to copy; the "Address copied" notice says what happened.
         details = details.push(
-            widget::button::custom(widget::text::caption(m.from.email.as_str()))
+            widget::button::custom(widget::text::caption(m.from.shown_email()))
                 .class(cosmic::theme::Button::Text)
                 .padding(0)
                 .on_press(Message::CopyAddress(m.from.email.clone())),
@@ -697,8 +697,8 @@ fn sender_header<'a>(
                     .iter()
                     .map(|a| {
                         let text = match a.name.as_deref().filter(|n| !n.is_empty()) {
-                            Some(n) => format!("{n} <{}>", a.email),
-                            None => a.email.clone(),
+                            Some(n) => format!("{n} <{}>", a.shown_email()),
+                            None => a.shown_email().into_owned(),
                         };
                         // No tooltip: it covered the addresses below. The
                         // "Address copied" notice says what a click did.
@@ -755,7 +755,7 @@ fn sender_header<'a>(
         .align_y(Alignment::Start)
         .push(super::message_list::sender_avatar(
             ctx.pictures,
-            m.from.display(),
+            &m.from.display(),
             &m.from.email,
         ))
         .push(details.width(Length::Fill))
@@ -1129,7 +1129,7 @@ fn chat_bubble<'a>(
         row = row
             .push(super::message_list::sender_avatar(
                 ctx.pictures,
-                m.from.display(),
+                &m.from.display(),
                 &m.from.email,
             ))
             .push(bubble)
@@ -1527,7 +1527,7 @@ fn invite_card<'a>(id: MessageId, invite: &'a Invite, ctx: Html<'a>) -> Element<
     if let Some(organizer) = &invite.organizer {
         details = details.push(widget::text::caption(fl!(
             "invite-organizer",
-            name = organizer.display().to_owned()
+            name = organizer.display().into_owned()
         )));
     }
     match invite.method {
@@ -1591,7 +1591,7 @@ fn invite_card<'a>(id: MessageId, invite: &'a Invite, ctx: Html<'a>) -> Element<
         }
         Method::Reply => {
             if let Some(a) = invite.attendees.first() {
-                let who = a.address.display().to_owned();
+                let who = a.address.display().into_owned();
                 details = details.push(widget::text::body(match a.status {
                     PartStat::Accepted => fl!("invite-they-accepted", name = who),
                     PartStat::Tentative => fl!("invite-they-maybe", name = who),

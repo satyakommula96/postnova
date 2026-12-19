@@ -119,7 +119,7 @@ impl App {
             let who =
                 m.to.iter()
                     .chain(&m.cc)
-                    .map(|a| a.display().to_owned())
+                    .map(|a| a.display().into_owned())
                     .collect::<Vec<_>>()
                     .join(", ");
             let status = match &item.last_error {

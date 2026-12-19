@@ -208,11 +208,18 @@ pub struct Address {
 }
 
 impl Address {
-    pub fn display(&self) -> &str {
-        self.name
-            .as_deref()
-            .filter(|n| !n.is_empty())
-            .unwrap_or(&self.email)
+    /// The name, else the address (a look-alike domain in its ASCII
+    /// form, see [`crate::lookalike`]).
+    pub fn display(&self) -> std::borrow::Cow<'_, str> {
+        match self.name.as_deref().filter(|n| !n.is_empty()) {
+            Some(name) => name.into(),
+            None => self.shown_email(),
+        }
+    }
+
+    /// The address to show, a look-alike domain in its ASCII form.
+    pub fn shown_email(&self) -> std::borrow::Cow<'_, str> {
+        crate::lookalike::shown_address(&self.email)
     }
 }
 

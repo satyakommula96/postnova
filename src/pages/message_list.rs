@@ -175,8 +175,8 @@ pub fn view<'a>(
             .collect();
         let face = match check {
             Some(checked) => picker(m.id, checked, if compact { 24.0 } else { AVATAR }),
-            None if compact => small_avatar(pictures, m.from.display(), &m.from.email),
-            None => sender_avatar(pictures, m.from.display(), &m.from.email),
+            None if compact => small_avatar(pictures, &m.from.display(), &m.from.email),
+            None => sender_avatar(pictures, &m.from.display(), &m.from.email),
         };
         // A conversation's row opens and closes its tree of replies.
         let face = if threads.is_some() && m.thread_count > 1 && check.is_none() {
@@ -243,9 +243,9 @@ fn tree_row<'a>(
     let spacing = cosmic::theme::spacing();
     let sender = m.from.display();
     let sender = if m.unread {
-        widget::text::heading(sender.to_owned())
+        widget::text::heading(sender.into_owned())
     } else {
-        widget::text::body(sender.to_owned())
+        widget::text::body(sender.into_owned())
     }
     .wrapping(Wrapping::None);
     let mut row = widget::row::with_capacity(6)
@@ -259,7 +259,7 @@ fn tree_row<'a>(
         row = row.push(icon::from_name("mail-replied-symbolic").size(14));
     }
     let row = row
-        .push(small_avatar(pictures, m.from.display(), &m.from.email))
+        .push(small_avatar(pictures, &m.from.display(), &m.from.email))
         .push(widget::container(sender).max_width(180.0).clip(true))
         .push(
             widget::container(widget::text::caption(m.preview.as_str()).wrapping(Wrapping::None))
@@ -542,7 +542,8 @@ fn compact_row<'a>(
         .align_y(Alignment::Center)
         .push(
             // Stops short of the unread dot.
-            widget::container(strong(m.from.display().to_owned())).max_width(fit.sender_px - 12.0),
+            widget::container(strong(m.from.display().into_owned()))
+                .max_width(fit.sender_px - 12.0),
         );
     if m.unread {
         sender = sender.push(dot(None, 7.0));

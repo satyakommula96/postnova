@@ -48,7 +48,7 @@ pub fn new_mail(account: &Account, messages: &[MessageSummary]) -> Vec<cosmic::a
                 account.id,
                 m.folder_id,
                 Some(m.id),
-                m.from.display().to_owned(),
+                m.from.display().into_owned(),
                 body,
             )
         })
