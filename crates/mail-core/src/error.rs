@@ -19,6 +19,10 @@ pub enum Error {
     Tls(String),
     #[error("password storage: {0}")]
     Secret(String),
+    /// The system keyring did not answer (it restarts after a crash, as
+    /// one did after a suspend). The details go to the log.
+    #[error("the system keyring did not answer; it may be restarting, so try again in a moment")]
+    KeyringUnavailable,
     #[error("{0} not found")]
     NotFound(&'static str),
     #[error("the server rejected the login: {0}")]
