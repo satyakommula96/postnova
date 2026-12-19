@@ -23,6 +23,13 @@ pub enum Error {
     /// one did after a suspend). The details go to the log.
     #[error("the system keyring did not answer; it may be restarting, so try again in a moment")]
     KeyringUnavailable,
+    /// No keyring service runs to keep passwords in (D-Bus knows no
+    /// `org.freedesktop.secrets`): a fresh system may lack one, or start
+    /// GNOME Keyring without its secrets part.
+    #[error(
+        "no keyring is available to keep the password in; install or start one (GNOME Keyring, KWallet or KeePassXC), then try again"
+    )]
+    NoKeyring,
     #[error("{0} not found")]
     NotFound(&'static str),
     #[error("the server rejected the login: {0}")]

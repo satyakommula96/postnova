@@ -315,6 +315,14 @@ mod tests {
         assert!(preset_for_email("me@example.org").is_none());
         assert_eq!(preset_for_mail_host("google.com").unwrap().label, "Gmail");
         assert!(preset_for_mail_host("outlook.com").unwrap().oauth_only);
+        // Its own addresses, and custom domains whose mail it receives.
+        let mailbox = preset_for_email("me@mailbox.org").unwrap();
+        assert_eq!(mailbox.imap, ("imap.mailbox.org", 993, Security::Tls));
+        assert_eq!(mailbox.smtp, ("smtp.mailbox.org", 465, Security::Tls));
+        assert_eq!(
+            preset_for_mail_host("mailbox.org").unwrap().label,
+            "Mailbox.org"
+        );
     }
 
     #[test]
