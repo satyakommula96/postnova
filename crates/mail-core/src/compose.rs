@@ -44,10 +44,12 @@ pub enum ReplyKind {
 
 /// A reply to `original`, quoting `text` (and `html`, when the original has
 /// it). `me` is the replying account's address, left out of Reply All
-/// recipients. A reply to my own message goes on writing to the people it
-/// was for.
+/// recipients. It goes to `reply_to` when the sender asked for that
+/// (Reply-To), otherwise to the sender. A reply to my own message goes on
+/// writing to the people it was for.
 pub fn reply(
     original: &MessageSummary,
+    reply_to: &[Address],
     text: &str,
     html: Option<&str>,
     me: &str,
@@ -70,6 +72,8 @@ pub fn reply(
     let mine = original.from.email.eq_ignore_ascii_case(me);
     let mut to = if mine {
         others(&original.to)
+    } else if !reply_to.is_empty() {
+        others(reply_to)
     } else {
         others(std::slice::from_ref(&original.from))
     };
@@ -611,6 +615,7 @@ mod tests {
     fn reply_sender_quotes_and_threads() {
         let d = reply(
             &original(),
+            &[],
             "Hello\n\nBye",
             None,
             "me@example.com",
@@ -627,8 +632,37 @@ mod tests {
     }
 
     #[test]
+    fn replies_go_where_the_sender_asks() {
+        // A GitHub notification: the reply is to be posted as a comment.
+        let comment = Address {
+            name: None,
+            email: "reply+ABC@reply.github.com".into(),
+        };
+        let d = reply(
+            &original(),
+            std::slice::from_ref(&comment),
+            "",
+            None,
+            "me@example.com",
+            ReplyKind::Sender,
+        );
+        assert_eq!(d.to, vec![comment.clone()]);
+        // Reply All: to it too, with the others on Cc as before.
+        let d = reply(
+            &original(),
+            std::slice::from_ref(&comment),
+            "",
+            None,
+            "me@example.com",
+            ReplyKind::All,
+        );
+        assert_eq!(d.to, vec![comment]);
+        assert!(d.cc.iter().any(|a| a.email == "bob@example.org"));
+    }
+
+    #[test]
     fn reply_all_skips_me_and_duplicates() {
-        let d = reply(&original(), "", None, "ME@example.com", ReplyKind::All);
+        let d = reply(&original(), &[], "", None, "ME@example.com", ReplyKind::All);
         let cc: Vec<_> = d.cc.iter().map(|a| a.email.as_str()).collect();
         assert_eq!(cc, ["bob@example.org"]);
     }
@@ -643,17 +677,17 @@ mod tests {
         sent.from = person("Me@example.com");
         sent.to = vec![person("ada@example.org"), person("me@example.com")];
         sent.cc = vec![person("bob@example.org"), person("ADA@example.org")];
-        let d = reply(&sent, "", None, "me@example.com", ReplyKind::Sender);
+        let d = reply(&sent, &[], "", None, "me@example.com", ReplyKind::Sender);
         assert_eq!(d.to, [person("ada@example.org")]);
         assert!(d.cc.is_empty());
-        let d = reply(&sent, "", None, "me@example.com", ReplyKind::All);
+        let d = reply(&sent, &[], "", None, "me@example.com", ReplyKind::All);
         assert_eq!(d.to, [person("ada@example.org")]);
         assert_eq!(d.cc, [person("bob@example.org")]);
 
         // A note to myself.
         sent.to = vec![person("me@example.com")];
         sent.cc.clear();
-        let d = reply(&sent, "", None, "me@example.com", ReplyKind::All);
+        let d = reply(&sent, &[], "", None, "me@example.com", ReplyKind::All);
         assert_eq!(d.to, [person("Me@example.com")]);
     }
 
@@ -663,6 +697,7 @@ mod tests {
                              <body class=\"b\"><p class=\"x\">Hi &amp; bye</p></body></html>";
         let d = reply(
             &original(),
+            &[],
             "Hi & bye",
             Some(original_html),
             "me@example.com",
@@ -688,6 +723,7 @@ mod tests {
     fn saved_drafts_split_back_into_text_and_quote() {
         let d = reply(
             &original(),
+            &[],
             "Hi",
             Some("<p>Hi</p>"),
             "me@example.com",
@@ -708,6 +744,7 @@ mod tests {
     fn plain_replies_stay_plain() {
         let d = reply(
             &original(),
+            &[],
             "Hello",
             None,
             "me@example.com",

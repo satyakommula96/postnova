@@ -107,6 +107,7 @@ oauth-client-id = Client ID
 oauth-scopes = Scopes
 error-oauth = Enter the sign-in URLs (https) and a client ID.
 conversation-count = { $count } messages
+reply-to = Reply to
 cc = Cc
 bcc = Bcc
 cc-bcc = Cc/Bcc

@@ -42,24 +42,27 @@ impl App {
     /// open conversation, that is of its newest message; `exact` is for the
     /// message named alone.
     pub(super) fn open_composer(&mut self, kind: ComposeKind, exact: bool) {
-        let original = |id: MessageId| -> Option<(MessageSummary, String, Option<String>)> {
+        type Original = (MessageSummary, Vec<Address>, String, Option<String>);
+        let original = |id: MessageId| -> Option<Original> {
             let m = self
                 .conversation
                 .iter()
                 .chain(&self.messages)
                 .find(|m| m.id == id)?
                 .clone();
-            let (text, html) = match self.bodies.get(&id) {
-                Some(BodyState::Loaded(body, ..)) => (body.text.clone(), body.html.clone()),
+            let (reply_to, text, html) = match self.bodies.get(&id) {
+                Some(BodyState::Loaded(body, ..)) => {
+                    (body.reply_to.clone(), body.text.clone(), body.html.clone())
+                }
                 _ => self
                     .service
                     .as_ref()
                     .ok()
                     .and_then(|s| s.cached_body(id).ok().flatten())
-                    .map(|b| (b.text, b.html))
-                    .unwrap_or_else(|| (m.preview.clone(), None)),
+                    .map(|b| (b.reply_to, b.text, b.html))
+                    .unwrap_or_else(|| (Vec::new(), m.preview.clone(), None)),
             };
-            Some((m, text, html))
+            Some((m, reply_to, text, html))
         };
         let latest = |id: MessageId| {
             if !exact && self.selected == Some(id) {
@@ -79,7 +82,7 @@ impl App {
                 mail_core::compose::Draft::default(),
             ),
             ComposeKind::Reply(id, how) => {
-                let Some((m, text, html)) = original(latest(id)) else {
+                let Some((m, reply_to, text, html)) = original(latest(id)) else {
                     return;
                 };
                 let me = self
@@ -96,11 +99,11 @@ impl App {
                 (
                     title,
                     Some(m.account_id),
-                    mail_core::compose::reply(&m, &text, html.as_deref(), &me, how),
+                    mail_core::compose::reply(&m, &reply_to, &text, html.as_deref(), &me, how),
                 )
             }
             ComposeKind::Forward(id) => {
-                let Some((m, text, html)) = original(latest(id)) else {
+                let Some((m, _, text, html)) = original(latest(id)) else {
                     return;
                 };
                 (

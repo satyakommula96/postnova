@@ -107,6 +107,7 @@ oauth-client-id = Client-ID
 oauth-scopes = Berechtigungen (Scopes)
 error-oauth = Gib die Anmelde-URLs (HTTPS) und eine Client-ID ein.
 conversation-count = { $count } Nachrichten
+reply-to = Antwort an
 cc = Cc
 bcc = Bcc
 cc-bcc = Cc/Bcc

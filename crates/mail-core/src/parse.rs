@@ -19,10 +19,6 @@ pub fn headers(
     flagged: bool,
 ) -> NewMessage {
     let parsed = MessageParser::default().parse_headers(raw);
-    let addresses = |a: Option<&mail_parser::Address<'_>>| -> Vec<Address> {
-        a.map(|a| a.iter().filter_map(to_address).collect())
-            .unwrap_or_default()
-    };
     // Every Message-ID this message points at: its References and the one
     // it replies to, normalized.
     let references: Vec<String> = parsed
@@ -111,6 +107,7 @@ pub fn body(id: MessageId, raw: &[u8]) -> MessageBody {
             attachments: vec![],
             inline_images: vec![],
             unsubscribe: None,
+            reply_to: vec![],
             invite: None,
             protection: None,
         };
@@ -157,6 +154,7 @@ pub fn body(id: MessageId, raw: &[u8]) -> MessageBody {
             .flatten(),
         attachments,
         inline_images,
+        reply_to: reply_to(&m),
         unsubscribe: m.header_raw("List-Unsubscribe").and_then(|list| {
             crate::models::Unsubscribe::from_headers(list, m.header_raw("List-Unsubscribe-Post"))
         }),
@@ -319,6 +317,22 @@ pub fn safe_file_name(name: &str) -> String {
     }
 }
 
+/// The Reply-To addresses, unless they only repeat the sender's.
+fn reply_to(m: &mail_parser::Message<'_>) -> Vec<Address> {
+    let from = addresses(m.from());
+    let to = addresses(m.reply_to());
+    let same = to
+        .iter()
+        .all(|a| from.iter().any(|f| f.email.eq_ignore_ascii_case(&a.email)));
+    if same { Vec::new() } else { to }
+}
+
+/// The addresses of an address header (groups flattened).
+fn addresses(a: Option<&mail_parser::Address<'_>>) -> Vec<Address> {
+    a.map(|a| a.iter().filter_map(to_address).collect())
+        .unwrap_or_default()
+}
+
 fn to_address(a: &mail_parser::Addr<'_>) -> Option<Address> {
     Some(Address {
         name: a.name().map(str::to_owned),
@@ -329,6 +343,18 @@ fn to_address(a: &mail_parser::Addr<'_>) -> Option<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_to_is_kept_only_when_it_is_not_the_sender() {
+        let github = b"From: Ada <notifications@github.com>\r\nReply-To: owner/repo <reply+ABC@reply.github.com>\r\nSubject: x\r\n\r\nHi";
+        let to = super::body(1, github).reply_to;
+        assert_eq!(to.len(), 1);
+        assert_eq!(to[0].email, "reply+ABC@reply.github.com");
+        let same = b"From: Ada <ada@example.org>\r\nReply-To: ada@EXAMPLE.org\r\n\r\nHi";
+        assert!(super::body(2, same).reply_to.is_empty());
+        let none = b"From: ada@example.org\r\n\r\nHi";
+        assert!(super::body(3, none).reply_to.is_empty());
+    }
 
     /// An Exchange-style invitation: the meeting inline as an unnamed
     /// text/calendar part, the same again attached as invite.ics, and a
