@@ -72,7 +72,7 @@ impl SecretStore for Keyring {
     fn set(&self, account: AccountId, secret: &str) -> Result<()> {
         self.entry(account)?
             .set_password(secret)
-            .map_err(|e| Error::Secret(e.to_string()))
+            .map_err(keyring_error)
     }
 
     fn get(&self, account: AccountId) -> Result<String> {
@@ -83,11 +83,11 @@ impl SecretStore for Keyring {
                 let secret = self
                     .entry_in(OLD_SERVICE, account)?
                     .get_password()
-                    .map_err(|e| Error::Secret(e.to_string()))?;
+                    .map_err(keyring_error)?;
                 let _ = self.set(account, &secret);
                 Ok(secret)
             }
-            result => result.map_err(|e| Error::Secret(e.to_string())),
+            result => result.map_err(keyring_error),
         }
     }
 
@@ -99,10 +99,23 @@ impl SecretStore for Keyring {
         for service in &services {
             match self.entry_in(service, account)?.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => {}
-                Err(e) => return Err(Error::Secret(e.to_string())),
+                Err(e) => return Err(keyring_error(e)),
             }
         }
         Ok(())
+    }
+}
+
+/// The keyring's failure as ours. One the keyring service itself had (no
+/// answer over D-Bus) is [`Error::KeyringUnavailable`], worth trying again;
+/// a locked keyring or a missing entry is not.
+fn keyring_error(e: keyring::Error) -> Error {
+    match e {
+        keyring::Error::PlatformFailure(_) => {
+            tracing::warn!("the keyring failed: {e}");
+            Error::KeyringUnavailable
+        }
+        e => Error::Secret(e.to_string()),
     }
 }
 

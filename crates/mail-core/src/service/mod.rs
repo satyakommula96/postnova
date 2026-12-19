@@ -66,6 +66,8 @@ const FOLDER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const IDLE_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Inbox polling interval for servers without IDLE.
 const POLL_INTERVAL: Duration = Duration::from_secs(2 * 60);
+/// Waits before asking the keyring again when it did not answer.
+const KEYRING_RETRIES: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
 /// Before asking again what the server could not do just now.
 const RETRY_AFTER: Duration = Duration::from_secs(1);
 /// Before logging in again when the server had too many connections: it
@@ -326,6 +328,60 @@ fn dav_denied(account: &Account, e: Error) -> Error {
 mod tests {
     use super::*;
     use crate::secrets::{MemoryStore, SecretStore};
+
+    /// A keyring that does not answer the first `silent` times it is asked.
+    struct Restarting {
+        silent: std::sync::atomic::AtomicUsize,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SecretStore for Restarting {
+        fn set(&self, _: AccountId, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn get(&self, _: AccountId) -> Result<String> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let asked = self.asked.fetch_add(1, SeqCst);
+            if asked < self.silent.load(SeqCst) {
+                Err(Error::KeyringUnavailable)
+            } else {
+                Ok("secret".into())
+            }
+        }
+        fn delete(&self, _: AccountId) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_keyring_that_does_not_answer_is_asked_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let account = |service: &MailService| {
+            let config = crate::config::guess_config("Me", "me@example.org");
+            locked(&service.db).insert_account(&config).unwrap()
+        };
+        // Restarting after a suspend: it answers the third time.
+        let keyring = Arc::new(Restarting {
+            silent: 2.into(),
+            asked: 0.into(),
+        });
+        let service = MailService::with_db(Db::in_memory().unwrap(), keyring.clone());
+        let a = account(&service);
+        let credential = service.credential(&a).await.expect("the password");
+        assert!(matches!(credential, Credential::Password(p) if p == "secret"));
+        assert_eq!(keyring.asked.load(SeqCst), 3);
+
+        // Gone for good: it says so after asking three times.
+        let keyring = Arc::new(Restarting {
+            silent: usize::MAX.into(),
+            asked: 0.into(),
+        });
+        let service = MailService::with_db(Db::in_memory().unwrap(), keyring.clone());
+        let a = account(&service);
+        let failed = service.credential(&a).await;
+        assert!(matches!(failed, Err(Error::KeyringUnavailable)));
+        assert_eq!(keyring.asked.load(SeqCst), 3);
+    }
 
     #[test]
     fn a_mail_server_without_calendars_is_not_an_error() {

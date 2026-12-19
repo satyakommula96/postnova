@@ -189,14 +189,33 @@ impl MailService {
             .counted(place))
     }
 
+    /// The account's password or tokens from the keyring, asked for again
+    /// after a moment while the keyring does not answer: after a suspend it
+    /// may be restarting.
+    async fn stored_secret(&self, id: AccountId) -> Result<String> {
+        let mut waits = KEYRING_RETRIES.iter();
+        loop {
+            match self.secrets.get(id) {
+                Err(Error::KeyringUnavailable) => {
+                    let Some(&wait) = waits.next() else {
+                        return Err(Error::KeyringUnavailable);
+                    };
+                    tracing::info!(account = id, "the keyring did not answer: asking again");
+                    tokio::time::sleep(wait).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// The password, or a fresh OAuth access token (refreshed and saved
     /// when close to expiry).
     pub(super) async fn credential(&self, account: &Account) -> Result<Credential> {
         if !account.config.auth.is_oauth() {
-            return Ok(Credential::Password(self.secrets.get(account.id)?));
+            return Ok(Credential::Password(self.stored_secret(account.id).await?));
         }
         let _refreshing = self.refresh_lock.lock().await;
-        let tokens = crate::oauth::Tokens::from_secret(&self.secrets.get(account.id)?)?;
+        let tokens = crate::oauth::Tokens::from_secret(&self.stored_secret(account.id).await?)?;
         if !tokens.needs_refresh() {
             return Ok(Credential::Token(tokens.access_token));
         }
