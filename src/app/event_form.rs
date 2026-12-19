@@ -757,7 +757,8 @@ impl App {
                             .spacing(spacing.space_xs)
                             .align_y(Alignment::Center)
                             .push(
-                                widget::text::body(guest.display().into_owned()).width(Length::Fill),
+                                widget::text::body(guest.display().into_owned())
+                                    .width(Length::Fill),
                             )
                             .push(
                                 widget::button::icon(icon::from_name("window-close-symbolic"))
