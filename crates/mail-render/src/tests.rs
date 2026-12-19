@@ -1517,3 +1517,77 @@ async fn the_quote_switch_can_be_clicked() {
         .unwrap();
     assert_eq!(renderer.link_at(2, 12.0, 20.0).await, None);
 }
+
+#[tokio::test]
+async fn background_colours_in_attributes_are_read_as_a_browser_reads_them() {
+    // A bank's newsletter: `bgcolor="#FFF"` came out near black.
+    let page = renderer_page(
+        r##"<body style="margin:0;background:#000"><table width="100%" cellspacing=0 cellpadding=0>
+           <tr><td bgcolor="#FFF" height=40>&nbsp;</td></tr>
+           <tr><td bgcolor="red" height=40>&nbsp;</td></tr>
+           <tr><td bgcolor="00ff00" height=40>&nbsp;</td></tr></table>"##
+            .into(),
+    )
+    .await;
+    assert_eq!(pixel(&page, 20, 20), [255, 255, 255, 255]);
+    assert_eq!(pixel(&page, 20, 60), [255, 0, 0, 255]);
+    assert_eq!(pixel(&page, 20, 100), [0, 255, 0, 255]);
+}
+
+#[tokio::test]
+async fn percentage_columns_get_their_share() {
+    // Two cards with an empty cell between them as the gap.
+    let doc = laid_out(
+        r#"<table style="width:400px" cellspacing=0 cellpadding=0><tr>
+           <td id=a style="width:49%">Exchange rate locked in</td><td></td>
+           <td id=b style="width:49%">Instant reload</td></tr></table>"#,
+        1000,
+    );
+    for id in ["a", "b"] {
+        assert!(
+            (width_of(&doc, id) - 196.0).abs() < 2.0,
+            "{}",
+            width_of(&doc, id)
+        );
+    }
+    // A label beside a value in three quarters of the table.
+    let doc = laid_out(
+        r#"<table style="width:400px" cellspacing=0 cellpadding=0><tr>
+           <td id=l>Project</td><td id=v style="width:75%">qa / sparkbench</td></tr></table>"#,
+        1000,
+    );
+    assert!(
+        (width_of(&doc, "v") - 300.0).abs() < 2.0,
+        "{}",
+        width_of(&doc, "v")
+    );
+    assert!(
+        (width_of(&doc, "l") - 100.0).abs() < 2.0,
+        "{}",
+        width_of(&doc, "l")
+    );
+}
+
+#[tokio::test]
+async fn fonts_few_systems_have_are_not_taken_for_serif() {
+    // Without Arial, `'Mulish', Arial` came out in the serif font.
+    // Long words in large type, so the fonts' widths tell them apart.
+    let doc = laid_out(
+        r#"<style>span { display: inline-block; font-size: 40px }</style>
+           <span id=a style="font-family:'Mulish', Arial">Hamburgefonts quickly jumping</span><br>
+           <span id=s style="font-family:serif">Hamburgefonts quickly jumping</span><br>
+           <span id=v style="font-family:Verdana">Hamburgefonts quickly jumping</span><br>
+           <span id=g style="font-family:Georgia">Hamburgefonts quickly jumping</span>"#,
+        1000,
+    );
+    let serif = width_of(&doc, "s");
+    assert!(
+        (width_of(&doc, "a") - serif).abs() > 1.0,
+        "Arial is not serif"
+    );
+    assert!(
+        (width_of(&doc, "v") - serif).abs() > 1.0,
+        "Verdana is not serif"
+    );
+    assert!((width_of(&doc, "g") - serif).abs() < 1.0, "Georgia is");
+}
