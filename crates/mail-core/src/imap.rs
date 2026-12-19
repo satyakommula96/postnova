@@ -419,7 +419,7 @@ pub async fn connect_with(
         };
         logged_in.map_err(|(e, _)| match e {
             async_imap::error::Error::No(msg) | async_imap::error::Error::Bad(msg) => {
-                Error::Auth(msg)
+                refused_login(&msg)
             }
             other => Error::Imap(other),
         })
@@ -448,6 +448,28 @@ async fn read_greeting(client: &mut async_imap::Client<Stream>) -> Result<()> {
         .await?
         .ok_or_else(|| Error::Io(std::io::ErrorKind::UnexpectedEof.into()))?;
     Ok(())
+}
+
+/// Why the server refused to log in. Too many connections is not a wrong
+/// password: it passes once some close. The server's words are kept
+/// without the library's wrapping (`code: Some(Alert), info: Some("…")`).
+fn refused_login(answer: &str) -> Error {
+    let lower = answer.to_ascii_lowercase();
+    if [
+        "simultaneous connections",
+        "too many connections",
+        "[limit]",
+    ]
+    .iter()
+    .any(|sign| lower.contains(sign))
+    {
+        return Error::TooManyConnections;
+    }
+    let text = answer
+        .split_once("info: Some(\"")
+        .and_then(|(_, rest)| rest.rsplit_once("\")"))
+        .map_or(answer, |(text, _)| text);
+    Error::Auth(text.to_owned())
 }
 
 /// Lists selectable folders as (path, display name, role).
@@ -1238,7 +1260,26 @@ pub fn decode_utf7(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Replies, decode_utf7, encode_utf7, moved_path, renamed};
+    use super::{Replies, decode_utf7, encode_utf7, moved_path, refused_login, renamed};
+
+    #[test]
+    fn a_login_refused_for_too_many_connections_is_not_a_wrong_password() {
+        use crate::error::Error;
+        let gmail =
+            r#"code: Some(Alert), info: Some("Too many simultaneous connections. (Failure)")"#;
+        assert!(matches!(refused_login(gmail), Error::TooManyConnections));
+        assert!(matches!(
+            refused_login("[LIMIT] Too many"),
+            Error::TooManyConnections
+        ));
+        let wrong =
+            r#"code: Some(AuthenticationFailed), info: Some("Invalid credentials (Failure)")"#;
+        match refused_login(wrong) {
+            Error::Auth(text) => assert_eq!(text, "Invalid credentials (Failure)"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(refused_login("LOGIN failed."), Error::Auth(t) if t == "LOGIN failed."));
+    }
 
     #[test]
     fn folder_names_are_encoded_as_they_are_read() {

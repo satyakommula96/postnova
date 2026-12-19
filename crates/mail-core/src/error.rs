@@ -23,6 +23,10 @@ pub enum Error {
     NotFound(&'static str),
     #[error("the server rejected the login: {0}")]
     Auth(String),
+    /// The server has as many connections to the account as it allows
+    /// (Gmail: 15, counting every mail app on every device).
+    #[error("too many connections to this account are open; trying again shortly")]
+    TooManyConnections,
     #[error("timed out")]
     Timeout,
     #[error("the DAV server answered {0}")]
@@ -67,6 +71,9 @@ impl Error {
     /// has given up on, or `[UNAVAILABLE]` (RFC 5530). Worth trying again on
     /// a new connection.
     pub fn is_temporary(&self) -> bool {
+        if matches!(self, Self::TooManyConnections) {
+            return true;
+        }
         let Self::Imap(async_imap::error::Error::No(answer)) = self else {
             return false;
         };
@@ -159,5 +166,6 @@ mod tests {
         assert!(!no("A1 NO [NONEXISTENT] Unknown Mailbox").is_temporary());
         assert!(!no("A1 NO [OVERQUOTA] Mailbox full").is_temporary());
         assert!(!Error::Timeout.is_temporary());
+        assert!(Error::TooManyConnections.is_temporary());
     }
 }

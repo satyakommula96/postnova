@@ -132,6 +132,7 @@ impl MailService {
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.unwatch(id);
         locked(&self.pool).remove(&id);
+        locked(&self.places).remove(&id);
         // A later account can get the same id: nothing of this one's may
         // carry over (its contacts would wait out this one's half hour).
         locked(&self.condstore).remove(&id);
@@ -171,8 +172,21 @@ impl MailService {
                 return Ok(session);
             }
         }
+        let places = locked(&self.places)
+            .entry(account.id)
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)))
+            .clone();
+        let place = match tokio::time::timeout(CONNECTION_WAIT, places.acquire_owned()).await {
+            Ok(place) => place.ok(),
+            Err(_) => {
+                tracing::info!(account = account.id, "no free connection: opening one more");
+                None
+            }
+        };
         let credential = self.credential(account).await?;
-        Connection::connect(&account.config, &credential).await
+        Ok(Connection::connect(&account.config, &credential)
+            .await?
+            .counted(place))
     }
 
     /// The password, or a fresh OAuth access token (refreshed and saved
@@ -306,8 +320,14 @@ impl MailService {
     /// Drops the account's spare sessions and waits a moment.
     pub(super) async fn before_retry(&self, id: AccountId, e: &Error) {
         tracing::info!(account = id, "trying again on a new connection: {e}");
+        // The spare ones too: the server may want fewer.
         locked(&self.pool).remove(&id);
-        tokio::time::sleep(RETRY_AFTER).await;
+        let wait = if matches!(e, Error::TooManyConnections) {
+            BUSY_RETRY_AFTER
+        } else {
+            RETRY_AFTER
+        };
+        tokio::time::sleep(wait).await;
     }
 
     /// Returns a session to the pool. Sessions that saw a network or protocol

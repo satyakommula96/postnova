@@ -48,14 +48,16 @@ pub enum Change {
     Quiet,
 }
 
-/// A logged-in connection to one account's server.
-pub struct Connection(Session);
+/// A logged-in connection to one account's server, with the place it
+/// takes among the account's connections, if it is counted.
+pub struct Connection(Session, Option<tokio::sync::OwnedSemaphorePermit>);
 
 impl Connection {
     /// Logs in.
     pub async fn connect(config: &AccountConfig, credential: &Credential) -> Result<Self> {
         Ok(Self(
             imap::connect(&config.imap, &config.username, credential).await?,
+            None,
         ))
     }
 
@@ -69,7 +71,14 @@ impl Connection {
     ) -> Result<Self> {
         Ok(Self(
             imap::connect_with(&config.imap, &config.username, credential, silence).await?,
+            None,
         ))
+    }
+
+    /// Counts the connection as taking `place`, until it is dropped.
+    pub(crate) fn counted(mut self, place: Option<tokio::sync::OwnedSemaphorePermit>) -> Self {
+        self.1 = place;
+        self
     }
 
     /// Checks the connection still answers.
@@ -256,6 +265,7 @@ impl Connection {
         command_timeout: Duration,
     ) -> Result<(Self, Change)> {
         use async_imap::extensions::idle::IdleResponse;
+        let place = self.1;
         let mut idle = self.0.idle();
         timed(command_timeout, idle.init()).await?;
         let response = {
@@ -272,7 +282,7 @@ impl Connection {
                 return Err(Error::Io(std::io::ErrorKind::ConnectionAborted.into()));
             }
         };
-        Ok((Self(session), change))
+        Ok((Self(session, place), change))
     }
 }
 
