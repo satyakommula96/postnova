@@ -473,6 +473,211 @@ pub(crate) fn share_column_widths(doc: &mut BaseDocument) -> usize {
     targets.len()
 }
 
+/// Columns given a percentage of their table's width get it, as in a
+/// browser; Blitz shares percentage columns out evenly with the rest. A
+/// row of two `width: 49%` cards with an empty cell between them as a
+/// gap came out as three equal columns, or as one wide card touching a
+/// narrow one. The columns without a percentage share what is left in
+/// proportion to their content. Only tables whose rows have the same
+/// cells, none spanning, whose percentages add up to at most 100, and
+/// where every column still gets its longest word. Returns how many
+/// cells changed.
+pub(crate) fn percent_columns(doc: &mut BaseDocument) -> usize {
+    use blitz_dom::CopyStyleGetters;
+    use blitz_traits::node_id::NodeId;
+    use style::values::specified::box_::Display;
+    // The percentage a cell asks for, also once a width in pixels was
+    // added after it (by an earlier go).
+    let percent = |doc: &BaseDocument, cell: NodeId| -> Option<f32> {
+        let el = doc.get_node(cell)?.element_data()?;
+        let of = |w: &str| {
+            let w = w.trim().trim_end_matches("!important").trim();
+            let n = w.strip_suffix('%')?.trim().parse::<f32>().ok()?;
+            (n > 0.0).then_some(n)
+        };
+        el.attr(blitz_dom::local_name!("style"))
+            .unwrap_or("")
+            .split(';')
+            .filter_map(|decl| {
+                let (prop, value) = decl.split_once(':')?;
+                prop.trim().eq_ignore_ascii_case("width").then_some(value)
+            })
+            .filter_map(of)
+            .next_back()
+            .or_else(|| el.attr(blitz_dom::local_name!("width")).and_then(of))
+    };
+    let tables: Vec<NodeId> = doc
+        .tree()
+        .iter()
+        .filter(|(_, node)| {
+            node.element_data()
+                .is_some_and(|el| AsRef::<str>::as_ref(&el.name.local) == "table")
+                && node.primary_styles().is_some_and(|s| {
+                    s.get_box().display == Display::Table
+                        && s.clone_table_layout() != style::computed_values::table_layout::T::Fixed
+                })
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let mut targets: Vec<(NodeId, String)> = Vec::new();
+    'tables: for table in tables {
+        let (cells, _) = table_cells(doc, table);
+        let mut rows: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        for (row, cell) in cells {
+            match rows.iter_mut().find(|(r, _)| *r == row) {
+                Some((_, list)) => list.push(cell),
+                None => rows.push((row, vec![cell])),
+            }
+        }
+        // Rows holding a lone cell (a spacer row between two of cards)
+        // do not count, as long as they span or are empty.
+        let columns = rows.iter().map(|(_, list)| list.len()).max().unwrap_or(0);
+        if columns < 2 {
+            continue;
+        }
+        rows.retain(|(_, list)| list.len() == columns);
+        let x = |id: NodeId| {
+            doc.get_node(id)
+                .map_or(0.0, |n| n.absolute_position(0.0, 0.0).x)
+        };
+        for (_, list) in &mut rows {
+            list.sort_by(|a, b| x(*a).total_cmp(&x(*b)));
+        }
+        let spans = |cell: NodeId| {
+            doc.get_node(cell)
+                .and_then(|n| n.element_data())
+                .is_some_and(|el| {
+                    el.attr(blitz_dom::local_name!("colspan"))
+                        .is_some_and(|v| v.trim() != "1")
+                })
+        };
+        if rows.iter().any(|(_, list)| list.iter().any(|&c| spans(c))) {
+            continue;
+        }
+        // Each column's percentage: the largest any of its cells asks for.
+        let mut asked: Vec<Option<f32>> = vec![None; columns];
+        for (_, list) in &rows {
+            for (i, &cell) in list.iter().enumerate() {
+                if let Some(p) = percent(doc, cell) {
+                    asked[i] = Some(asked[i].map_or(p, |q: f32| q.max(p)));
+                }
+            }
+        }
+        let total: f32 = asked.iter().flatten().sum();
+        if total < 1.0 || total > 100.5 {
+            continue;
+        }
+        // The room the columns share, as in [`share_column_widths`].
+        let width = |id: NodeId| {
+            doc.get_node(id)
+                .map_or(0.0, |n| n.final_layout().size.width)
+        };
+        let Some(node) = doc.get_node(table) else {
+            continue;
+        };
+        let t = node.final_layout();
+        let inner =
+            t.size.width - t.padding.left - t.padding.right - t.border.left - t.border.right;
+        let first = &rows[0].1;
+        let span = x(first[columns - 1]) + width(first[columns - 1]) - x(first[0]);
+        let gaps = span - first.iter().map(|&c| width(c)).sum::<f32>();
+        let room = inner - gaps.max(0.0);
+        if room < 1.0 {
+            continue;
+        }
+        let mut least = vec![0.0f32; columns];
+        let mut most = vec![0.0f32; columns];
+        for (_, list) in &rows {
+            for (i, &cell) in list.iter().enumerate() {
+                let Some((lo, hi)) = cell_content_widths(doc, cell) else {
+                    continue 'tables;
+                };
+                least[i] = least[i].max(lo);
+                most[i] = most[i].max(hi);
+            }
+        }
+        // A percentage column showing nothing but pictures not loaded
+        // (remote ones blocked) would be a hole beside the text: such
+        // tables keep Blitz's widths, where it takes no room, until the
+        // pictures come.
+        let pictures_only = |i: usize| {
+            most[i] < 1.0
+                && rows
+                    .iter()
+                    .any(|(_, list)| holds_picture_not_loaded(doc, list[i]))
+        };
+        if (0..columns).any(|i| asked[i].is_some() && pictures_only(i)) {
+            continue;
+        }
+        let mut wanted: Vec<f32> = asked
+            .iter()
+            .zip(&least)
+            .map(|(p, lo)| p.map_or(0.0, |p| (room * p / 100.0).max(*lo)))
+            .collect();
+        let left = room - wanted.iter().sum::<f32>();
+        let free: Vec<usize> = (0..columns).filter(|&i| asked[i].is_none()).collect();
+        let free_least: f32 = free.iter().map(|&i| least[i]).sum();
+        if left + 0.5 < free_least {
+            continue;
+        }
+        let free_most: f32 = free.iter().map(|&i| most[i]).sum();
+        for &i in &free {
+            wanted[i] = if free_most >= 1.0 {
+                left * most[i] / free_most
+            } else {
+                left / free.len() as f32
+            }
+            .max(least[i]);
+        }
+        if first
+            .iter()
+            .zip(&wanted)
+            .all(|(&c, w)| (width(c) - w).abs() < 2.0)
+        {
+            continue;
+        }
+        // Only the percentage columns are set, in pixels: the others take
+        // what is left, so the table can still grow with its box.
+        for (_, list) in &rows {
+            for (i, (&cell, w)) in list.iter().zip(&wanted).enumerate() {
+                if asked[i].is_none() {
+                    continue;
+                }
+                let style = own_style(doc, cell);
+                targets.push((
+                    cell,
+                    format!(
+                        "{style};width:{:.2}px !important;box-sizing:border-box !important",
+                        w.floor()
+                    ),
+                ));
+            }
+        }
+    }
+    set_styles(doc, &targets);
+    targets.len()
+}
+
+/// Whether an element holds an image not loaded (yet).
+fn holds_picture_not_loaded(doc: &BaseDocument, id: blitz_traits::node_id::NodeId) -> bool {
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        if node.element_data().is_some_and(|el| {
+            AsRef::<str>::as_ref(&el.name.local) == "img"
+                && el
+                    .image_data()
+                    .is_none_or(|d| matches!(d, blitz_dom::node::ImageData::None))
+        }) {
+            return true;
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    false
+}
+
 /// When a table is wider than the fixed widths its cells ask for, a
 /// browser widens every column in proportion; Blitz keeps the widths and
 /// leaves the rest of the table empty on the right. Emails that centre a

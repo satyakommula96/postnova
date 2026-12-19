@@ -103,9 +103,109 @@ pub(crate) fn shared_fonts() -> blitz_dom::FontContext {
             fonts
                 .collection
                 .register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
+            stand_in_fonts(&mut fonts.collection);
             fonts
         })
         .clone()
+}
+
+/// Fonts emails ask for that Linux rarely has, each with what a browser
+/// gets instead from fontconfig: a font with the same letter widths where
+/// there is one, so lines break where the sender saw them, otherwise the
+/// usual font of its kind. Blitz looks names up as they are and, finding
+/// none, used serif: `'Mulish', Arial` came out in Noto Serif.
+const STAND_INS: &[(&str, Option<&str>, parley::fontique::GenericFamily)] = {
+    use parley::fontique::GenericFamily::{Monospace, SansSerif, Serif};
+    &[
+        ("Arial", Some("Liberation Sans"), SansSerif),
+        ("Helvetica", Some("Liberation Sans"), SansSerif),
+        ("Helvetica Neue", Some("Liberation Sans"), SansSerif),
+        ("Calibri", Some("Carlito"), SansSerif),
+        ("Verdana", None, SansSerif),
+        ("Tahoma", None, SansSerif),
+        ("Segoe UI", None, SansSerif),
+        ("Trebuchet MS", None, SansSerif),
+        ("Lucida Grande", None, SansSerif),
+        ("Lucida Sans Unicode", None, SansSerif),
+        ("Geneva", None, SansSerif),
+        ("Century Gothic", None, SansSerif),
+        ("Roboto", None, SansSerif),
+        ("Open Sans", None, SansSerif),
+        ("Lato", None, SansSerif),
+        ("Times New Roman", Some("Liberation Serif"), Serif),
+        ("Times", Some("Liberation Serif"), Serif),
+        ("Cambria", Some("Caladea"), Serif),
+        ("Georgia", None, Serif),
+        ("Garamond", None, Serif),
+        ("Palatino", None, Serif),
+        ("Palatino Linotype", None, Serif),
+        ("Book Antiqua", None, Serif),
+        ("Courier New", Some("Liberation Mono"), Monospace),
+        ("Courier", Some("Liberation Mono"), Monospace),
+        ("Consolas", None, Monospace),
+        ("Monaco", None, Monospace),
+        ("Menlo", None, Monospace),
+        ("Lucida Console", None, Monospace),
+    ]
+};
+
+/// Registers the stand-ins of [`STAND_INS`] under the names asked for,
+/// where the system has no font of that name.
+fn stand_in_fonts(collection: &mut parley::fontique::Collection) {
+    use parley::fontique::{Blob, FamilyId, FontInfoOverride};
+    let mut files: std::collections::HashMap<FamilyId, Vec<Blob<u8>>> = Default::default();
+    for &(name, twin, kind) in STAND_INS {
+        if collection.family_id(name).is_some() {
+            continue;
+        }
+        let Some(family) = twin
+            .and_then(|twin| collection.family_id(twin))
+            .or_else(|| collection.generic_families(kind).next())
+        else {
+            continue;
+        };
+        let blobs = files
+            .entry(family)
+            .or_insert_with(|| font_files(collection, family));
+        for blob in blobs.iter() {
+            let rename = FontInfoOverride {
+                family_name: Some(name),
+                ..Default::default()
+            };
+            collection.register_fonts(blob.clone(), Some(rename));
+        }
+    }
+}
+
+/// The files of a family's regular and bold fonts, upright and italic, at
+/// normal width. Collections (`.ttc`) are skipped: they may hold other
+/// families, which would all take the new name.
+fn font_files(
+    collection: &mut parley::fontique::Collection,
+    family: parley::fontique::FamilyId,
+) -> Vec<parley::fontique::Blob<u8>> {
+    use parley::fontique::{Blob, FontWidth, SourceKind};
+    let Some(info) = collection.family(family) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for font in info.fonts() {
+        let weight = font.weight().value();
+        if font.width() != FontWidth::NORMAL || !(weight == 400.0 || weight == 700.0) {
+            continue;
+        }
+        if let SourceKind::Path(path) = &font.source().kind
+            && !paths.contains(path)
+        {
+            paths.push(path.clone());
+        }
+    }
+    paths
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .filter(|data| !data.starts_with(b"ttcf"))
+        .map(|data| Blob::new(Arc::new(data) as _))
+        .collect()
 }
 
 /// Parses `html` and lays it out; allowed remote images start downloading.
@@ -159,6 +259,8 @@ pub(crate) fn start(
     // that only read attributes are made before the first one.
     // Percentage cell widths include padding in browsers.
     percent_cells_border_box(&mut doc);
+    // `bgcolor="#FFF"` is white, not near black.
+    legacy_background_colours(&mut doc);
     // What collapsed `<details>` hold is shown.
     open_details(&mut doc);
     // Long paths and IDs in cells may break anywhere, so they fit.
@@ -220,6 +322,14 @@ fn fix_up(doc: &mut BaseDocument, expand: bool) {
         doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     }
 
+    // Percentage columns get their share of the table. Fixing them can
+    // widen the box around the table: another go, with its new width.
+    for _ in 0..3 {
+        if percent_columns(doc) == 0 {
+            break;
+        }
+        doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    }
     // A cell's height is the least it may have, not a limit. A
     // cell holding one that grows may overflow only then: another go.
     for _ in 0..4 {

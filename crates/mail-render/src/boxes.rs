@@ -33,6 +33,41 @@ pub(crate) fn open_details(doc: &mut BaseDocument) -> usize {
     closed.len()
 }
 
+/// `bgcolor` read as a browser reads it. Blitz takes `#FFF` for `#0F0F0F`,
+/// near black (each digit as a whole value), and knows neither colour names
+/// (`white`) nor hex without `#`. Each becomes `#rrggbb`, which it reads
+/// right; one a browser ignores (`transparent`, empty) is left alone.
+/// Returns how many changed.
+pub(crate) fn legacy_background_colours(doc: &mut BaseDocument) -> usize {
+    let targets: Vec<_> = doc
+        .tree()
+        .iter()
+        .filter_map(|(id, node)| {
+            let value = node
+                .element_data()?
+                .attr(blitz_dom::local_name!("bgcolor"))?;
+            let colour = style::servo::attr::parse_legacy_color(value).ok()?;
+            let [r, g, b, _] = colour
+                .into_srgb_legacy()
+                .raw_components()
+                .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+            let hex = format!("#{r:02x}{g:02x}{b:02x}");
+            (!value.trim().eq_ignore_ascii_case(&hex)).then_some((id, hex))
+        })
+        .collect();
+    let mut mutator = doc.mutate();
+    for (id, hex) in &targets {
+        let name = blitz_dom::QualName::new(
+            None,
+            blitz_dom::Namespace::from(""),
+            blitz_dom::local_name!("bgcolor"),
+        );
+        mutator.set_attribute(*id, name, hex);
+    }
+    drop(mutator);
+    targets.len()
+}
+
 /// Makes `overflow: auto/scroll` elements grow to their content. Returns how
 /// many were changed. `hidden` and `clip` are left alone: emails use them
 /// on purpose (e.g. to hide preheader text).
