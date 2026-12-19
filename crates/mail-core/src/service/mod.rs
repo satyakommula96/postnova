@@ -41,6 +41,13 @@ const PREFETCH_BODIES: usize = 30;
 const PARALLEL_SYNCS: usize = 3;
 /// Pooled sessions per account.
 const POOL_SIZE: usize = 4;
+/// Connections per account for syncing, reading and the rest, besides the
+/// inbox watcher and a few that open rarely (sending, folder changes).
+/// Servers limit them, Gmail to 15 for every app on every device together.
+const MAX_CONNECTIONS: usize = 6;
+/// How long a task waits for one of them before opening one anyway, so
+/// that a task holding one while asking for another cannot wait forever.
+const CONNECTION_WAIT: Duration = Duration::from_secs(20);
 /// A pooled session unused this long is checked with NOOP before reuse.
 const POOL_CHECK_AFTER: Duration = Duration::from_secs(60);
 /// Servers drop idle sessions after ~30 minutes; do not reuse older ones.
@@ -61,6 +68,9 @@ const IDLE_DEBOUNCE: Duration = Duration::from_millis(800);
 const POLL_INTERVAL: Duration = Duration::from_secs(2 * 60);
 /// Before asking again what the server could not do just now.
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// Before logging in again when the server had too many connections: it
+/// takes a while to notice ones that went away (after a suspend, say).
+const BUSY_RETRY_AFTER: Duration = Duration::from_secs(20);
 const RECONNECT_MIN: Duration = Duration::from_secs(5);
 const RECONNECT_MAX: Duration = Duration::from_secs(5 * 60);
 
@@ -121,6 +131,8 @@ pub struct MailService {
     db: Arc<Mutex<Db>>,
     /// Logged-in IMAP sessions kept for reuse; a login costs about a second.
     pool: Arc<Mutex<SessionPool>>,
+    /// Each account's places for connections (see [`MAX_CONNECTIONS`]).
+    places: Arc<Mutex<HashMap<AccountId, Arc<tokio::sync::Semaphore>>>>,
     /// Background inbox watchers (IDLE), one per account.
     watchers: Arc<Mutex<HashMap<AccountId, tokio::task::JoinHandle<()>>>>,
     /// Whether each account's server supports CONDSTORE.
@@ -167,6 +179,7 @@ impl MailService {
         Self {
             db: Arc::new(Mutex::new(db)),
             pool: Arc::default(),
+            places: Arc::default(),
             watchers: Arc::default(),
             condstore: Arc::default(),
             refresh_lock: Arc::default(),
