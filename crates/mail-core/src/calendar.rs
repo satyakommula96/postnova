@@ -285,11 +285,12 @@ impl Invite {
         if invite.end.is_none()
             && let (Some(start), Some(length)) = (invite.start, duration)
         {
-            invite.end = Some(match start {
-                When::At(t) => When::At(t + length),
-                When::Unzoned(t) => When::Unzoned(t + length),
-                When::Day(d) => When::Day(d + length),
-            });
+            // None past the last date there can be.
+            invite.end = match start {
+                When::At(t) => t.checked_add_signed(length).map(When::At),
+                When::Unzoned(t) => t.checked_add_signed(length).map(When::Unzoned),
+                When::Day(d) => d.checked_add_signed(length).map(When::Day),
+            };
         }
         // The time zone definitions the times refer to.
         for tz in used_zones {
@@ -559,7 +560,7 @@ pub fn instant(when: &When) -> DateTime<Utc> {
 }
 
 /// An iCalendar DURATION (`PT1H30M`, `P1D`, `P2W`); negative ones are
-/// not event lengths and are refused.
+/// not event lengths and are refused, and so are lengths too long to count.
 fn parse_duration(s: &str) -> Option<chrono::Duration> {
     let s = s.trim().strip_prefix('+').unwrap_or(s.trim());
     let rest = s.strip_prefix('P')?;
@@ -573,7 +574,7 @@ fn parse_duration(s: &str) -> Option<chrono::Duration> {
             unit => {
                 let n: i64 = number.parse().ok()?;
                 number.clear();
-                seconds += n * match (unit, in_time) {
+                let unit = match (unit, in_time) {
                     ('W', false) => 7 * 86_400,
                     ('D', false) => 86_400,
                     ('H', true) => 3_600,
@@ -581,12 +582,14 @@ fn parse_duration(s: &str) -> Option<chrono::Duration> {
                     ('S', true) => 1,
                     _ => return None,
                 };
+                seconds = seconds.checked_add(n.checked_mul(unit)?)?;
             }
         }
     }
-    number
-        .is_empty()
-        .then(|| chrono::Duration::seconds(seconds))
+    if !number.is_empty() {
+        return None;
+    }
+    chrono::Duration::try_seconds(seconds)
 }
 
 /// One content line: name, parameters and value.
@@ -923,6 +926,35 @@ END:VALARM\r
 END:VEVENT\r
 END:VCALENDAR\r
 ";
+
+    #[test]
+    fn a_length_too_long_to_count_is_ignored() {
+        let hours = |s| parse_duration(s).map(|d| d.num_hours());
+        assert_eq!(hours("PT1H30M"), Some(1));
+        assert_eq!(hours("P2W"), Some(336));
+        assert_eq!(hours("P1DT2H"), Some(26));
+        // Found by the fuzzer: these overflowed, or were out of range.
+        assert_eq!(hours("P555555555555555555D"), None);
+        assert_eq!(hours("PT9223372036854775807S"), None);
+        assert_eq!(hours("PT9223372036854776S"), None);
+        assert_eq!(hours("P9223372036854775807W"), None);
+        // A length that can be counted, but ends past any date there is.
+        let event = |start: &str, length: &str| {
+            let ics = format!(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:x\nDTSTART{start}\nDURATION:{length}\nBEGIN:VALARM\nTRIGGER:-{length}\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR\n"
+            );
+            Invite::parse(&ics).unwrap()
+        };
+        for start in [
+            ":20261202T100000Z",
+            ":20261202T100000",
+            ";VALUE=DATE:20261202",
+        ] {
+            let long = event(start, "P15000000000000D");
+            assert!(long.start.is_some() && long.end.is_none(), "{start}");
+            assert!(event(start, "P2D").end.is_some(), "{start}");
+        }
+    }
 
     #[test]
     fn reads_an_invitation() {
