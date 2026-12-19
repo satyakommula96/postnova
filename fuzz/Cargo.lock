@@ -2210,6 +2210,8 @@ dependencies = [
  "async-imap",
  "base64",
  "chrono",
+ "dbus",
+ "dbus-secret-service",
  "dirs",
  "ego-tree",
  "futures",

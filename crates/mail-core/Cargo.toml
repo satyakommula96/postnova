@@ -35,6 +35,9 @@ url = "2.5.9"
 tempfile = "3.27.0"
 socket2 = { version = "0.6", features = ["all"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+# The keyring's own errors, to tell a missing keyring from a busy one.
+dbus-secret-service = "4.2.0"
+dbus = "0.9.12"
 
 [dev-dependencies]
 rusqlite = "0.43.0"

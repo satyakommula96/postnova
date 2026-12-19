@@ -106,16 +106,37 @@ impl SecretStore for Keyring {
     }
 }
 
-/// The keyring's failure as ours. One the keyring service itself had (no
-/// answer over D-Bus) is [`Error::KeyringUnavailable`], worth trying again;
-/// a locked keyring or a missing entry is not.
+/// The keyring's failure as ours. With no keyring service at all it is
+/// [`Error::NoKeyring`]; one the service itself had (no answer over D-Bus)
+/// is [`Error::KeyringUnavailable`], worth trying again; a locked keyring
+/// or a missing entry is neither.
 fn keyring_error(e: keyring::Error) -> Error {
     match e {
-        keyring::Error::PlatformFailure(_) => {
+        keyring::Error::PlatformFailure(ref cause) => {
             tracing::warn!("the keyring failed: {e}");
-            Error::KeyringUnavailable
+            if no_keyring_service(cause.as_ref()) {
+                Error::NoKeyring
+            } else {
+                Error::KeyringUnavailable
+            }
         }
         e => Error::Secret(e.to_string()),
+    }
+}
+
+/// Whether D-Bus has no keyring service to hand the call to.
+fn no_keyring_service(cause: &(dyn std::error::Error + 'static)) -> bool {
+    use dbus_secret_service::Error as Ss;
+    match cause.downcast_ref::<Ss>() {
+        Some(Ss::Unavailable) => true,
+        Some(Ss::Dbus(e)) => matches!(
+            e.name(),
+            Some(
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            )
+        ),
+        _ => false,
     }
 }
 
@@ -145,6 +166,32 @@ impl SecretStore for MemoryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_keyring_is_told_from_a_busy_one() {
+        let failed = |name: &str, message: &str| {
+            let e = dbus_secret_service::Error::Dbus(dbus::Error::new_custom(name, message));
+            keyring_error(keyring::Error::PlatformFailure(Box::new(e)))
+        };
+        // Pop!_OS with GNOME Keyring started without its secrets part.
+        assert!(matches!(
+            failed(
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                "The name is not activatable"
+            ),
+            Error::NoKeyring
+        ));
+        // Restarting after a crash: worth asking again.
+        assert!(matches!(
+            failed(
+                "org.freedesktop.DBus.Error.NoReply",
+                "Did not receive a reply"
+            ),
+            Error::KeyringUnavailable
+        ));
+        let locked = keyring::Error::NoStorageAccess(Box::new(dbus_secret_service::Error::Locked));
+        assert!(matches!(keyring_error(locked), Error::Secret(_)));
+    }
 
     #[test]
     fn databases_with_names_never_share_an_entry() {
