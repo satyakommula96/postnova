@@ -99,6 +99,10 @@ pub struct Invite {
     /// Occurrences left out of a recurring event (EXDATE).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exdates: Vec<When>,
+    /// Occurrences added one by one (RDATE), besides the rule's or
+    /// instead of one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rdates: Vec<When>,
     /// Which occurrence of a recurring event this one replaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurrence_id: Option<When>,
@@ -173,6 +177,7 @@ impl Invite {
             cancelled: false,
             rrule: None,
             exdates: Vec::new(),
+            rdates: Vec::new(),
             recurrence_id: None,
             alarms: Vec::new(),
             conference: None,
@@ -241,14 +246,27 @@ impl Invite {
                 "DESCRIPTION" => invite.description = Some(unescape(&line.value)),
                 "STATUS" => invite.cancelled = line.value.trim().eq_ignore_ascii_case("CANCELLED"),
                 "RRULE" => invite.rrule = Some(line.value.trim().to_owned()),
-                "EXDATE" => {
-                    // Several, comma-separated, sharing the line's TZID.
+                "EXDATE" | "RDATE" => {
+                    // Several, comma-separated, sharing the line's TZID. A
+                    // period (`VALUE=PERIOD`, start/end) counts by its start.
+                    let period = line
+                        .param("VALUE")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("PERIOD"));
                     for value in line.value.split(',') {
-                        let one = Line {
+                        let value = value.split('/').next().unwrap_or_default();
+                        let mut one = Line {
                             value: value.trim().to_owned(),
                             ..line.clone()
                         };
-                        invite.exdates.extend(time(&one, &zones));
+                        if period {
+                            one.params.retain(|(k, _)| !k.eq_ignore_ascii_case("VALUE"));
+                        }
+                        let list = if line.name == "RDATE" {
+                            &mut invite.rdates
+                        } else {
+                            &mut invite.exdates
+                        };
+                        list.extend(time(&one, &zones));
                     }
                 }
                 "RECURRENCE-ID" => invite.recurrence_id = time(line, &zones),
@@ -444,36 +462,60 @@ fn with_params(raw: &str, changes: &[(&str, Option<&str>)]) -> String {
 
 impl Invite {
     /// The starts of a recurring event's occurrences from `from` to `to`
-    /// (its RRULE, less its EXDATEs), worked out here for servers that
-    /// send the rule rather than the occurrences. Occurrences replaced by
-    /// another event (RECURRENCE-ID) are for the caller to leave out.
-    /// `None` for an event that does not recur, or a rule not understood.
+    /// (its RRULE and RDATEs, less its EXDATEs), worked out here for
+    /// servers that send the rule rather than the occurrences. Occurrences
+    /// replaced by another event (RECURRENCE-ID) are for the caller to
+    /// leave out. `None` for an event that does not recur, or a rule not
+    /// understood.
     pub fn occurrences(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<Vec<When>> {
-        let rule = crate::recurrence::Rule::parse(self.rrule.as_deref()?)?;
+        if self.rrule.is_none() && self.rdates.is_empty() {
+            return None;
+        }
+        let rule = match self.rrule.as_deref() {
+            Some(rrule) => Some(crate::recurrence::Rule::parse(rrule)?),
+            None => None,
+        };
         let anchor = self.anchor.as_ref()?;
         let first = anchor.date();
         // A day either side: zones move occurrences across midnight.
         let last = (to + chrono::Duration::days(1)).date_naive();
-        let until = rule.until.as_deref().and_then(|u| {
-            let line = Line {
-                name: "UNTIL".into(),
-                params: Vec::new(),
-                value: u.to_owned(),
-                raw: String::new(),
-            };
-            time(&line, &[]).map(|w| instant(&w))
-        });
+        let until = rule
+            .as_ref()
+            .and_then(|r| r.until.as_deref())
+            .and_then(|u| {
+                let line = Line {
+                    name: "UNTIL".into(),
+                    params: Vec::new(),
+                    value: u.to_owned(),
+                    raw: String::new(),
+                };
+                time(&line, &[]).map(|w| instant(&w))
+            });
         let past_until = |date: NaiveDate| until.is_some_and(|u| instant(&anchor.on(date)) > u);
         let excluded: Vec<DateTime<Utc>> = self.exdates.iter().map(instant).collect();
         let earliest = from - chrono::Duration::days(1);
-        Some(
-            rule.dates(first, last, past_until)
-                .into_iter()
-                .filter(|d| *d >= earliest.date_naive())
-                .map(|d| anchor.on(d))
-                .filter(|w| !excluded.contains(&instant(w)))
-                .collect(),
-        )
+        // Without a rule, the first occurrence is the only one besides
+        // the RDATEs.
+        let dates = match &rule {
+            Some(rule) => rule.dates(first, last, past_until),
+            None => vec![first],
+        };
+        let mut starts: Vec<When> = dates
+            .into_iter()
+            .filter(|d| *d >= earliest.date_naive())
+            .map(|d| anchor.on(d))
+            .collect();
+        let latest = to + chrono::Duration::days(1);
+        starts.extend(
+            self.rdates
+                .iter()
+                .filter(|w| (earliest..=latest).contains(&instant(w)))
+                .copied(),
+        );
+        starts.retain(|w| !excluded.contains(&instant(w)));
+        starts.sort_by_key(instant);
+        starts.dedup_by_key(|w| instant(w));
+        Some(starts)
     }
 }
 
@@ -1031,6 +1073,41 @@ END:VCALENDAR\r
         assert_eq!(back.start, i.start);
         assert_eq!(back.attendees[0].status, PartStat::Tentative);
         assert_eq!(back.method, Method::Other);
+    }
+
+    #[test]
+    fn dates_added_one_by_one_are_occurrences_too() {
+        let at = |m, d, h| When::At(Utc.with_ymd_and_hms(2026, m, d, h, 0, 0).unwrap());
+        let range = |e: &Invite| {
+            e.occurrences(
+                Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+                Utc.with_ymd_and_hms(2026, 12, 31, 0, 0, 0).unwrap(),
+            )
+            .unwrap()
+        };
+        // Only RDATEs, one of them a period, one left out again.
+        let event = Invite::parse(
+            "BEGIN:VEVENT\nUID:r\nDTSTART:20260105T090000Z\nDURATION:PT1H\n\
+             RDATE:20260302T090000Z,20260601T090000Z\n\
+             RDATE;VALUE=PERIOD:20260907T100000Z/PT1H\n\
+             EXDATE:20260601T090000Z\nEND:VEVENT\n",
+        )
+        .unwrap();
+        assert_eq!(range(&event), [at(1, 5, 9), at(3, 2, 9), at(9, 7, 10)]);
+        // With a rule: the extra date joins the rule's, in order, once.
+        let event = Invite::parse(
+            "BEGIN:VEVENT\nUID:r\nDTSTART:20260105T090000Z\n\
+             RRULE:FREQ=MONTHLY;COUNT=3\nRDATE:20260110T090000Z,20260205T090000Z\n\
+             END:VEVENT\n",
+        )
+        .unwrap();
+        assert_eq!(
+            range(&event),
+            [at(1, 5, 9), at(1, 10, 9), at(2, 5, 9), at(3, 5, 9)]
+        );
+        // A one-off event is not a repeating one.
+        let once = Invite::parse("BEGIN:VEVENT\nUID:o\nDTSTART:20260105T090000Z\nEND:VEVENT\n");
+        assert!(once.unwrap().occurrences(Utc::now(), Utc::now()).is_none());
     }
 
     #[test]

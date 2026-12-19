@@ -390,7 +390,7 @@ fn agenda_items(
                 .find(|m| m.uid == e.uid && m.recurrence_id.is_none())
                 .and_then(|m| m.rrule.clone())
         });
-        let recurring = e.recurrence_id.is_some() || e.rrule.is_some();
+        let recurring = e.recurrence_id.is_some() || e.rrule.is_some() || !e.rdates.is_empty();
         let item = |start: When, end: Option<When>| AgendaItem {
             account,
             recurrence: recurring.then(|| moment(e.recurrence_id.as_ref().unwrap_or(&start))),

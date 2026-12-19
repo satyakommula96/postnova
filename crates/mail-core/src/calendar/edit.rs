@@ -611,7 +611,8 @@ pub fn edit(
     let all = blocks(&lines);
     let mine: Vec<&Block> = all.iter().filter(|b| b.uid == uid).collect();
     let master = mine.iter().find(|b| b.recurrence.is_none()).copied();
-    let recurring = master.is_some_and(|m| own(&lines, m, "RRULE").is_some());
+    let recurring = master
+        .is_some_and(|m| own(&lines, m, "RRULE").is_some() || own(&lines, m, "RDATE").is_some());
     let alarm_add = |add: &mut Vec<String>| {
         if let Some(Some(minutes)) = draft.alarm {
             add.extend(alarm_lines(minutes));
@@ -678,20 +679,28 @@ pub fn edit(
             add.extend(content_lines(draft, &start, &end, zone.as_deref()));
             let mut drop = CHANGED.to_vec();
             let moved_in_time = delta != Duration::zero();
+            // Dates added one by one (RDATE) keep it a series, unless it
+            // was made not to repeat.
+            let invite = super::Invite::parse_at(&lines, master.begin)?;
+            let series =
+                repeat.is_some() || (draft.repeat != Some(None) && !invite.rdates.is_empty());
             if rule_changed {
                 drop.push("RRULE");
                 if let Some(repeat) = repeat {
                     add.push(format!("RRULE:FREQ={}", repeat.freq()));
                 }
             }
-            if moved_in_time || repeat.is_none() {
-                // Left-out occurrences move with the rest.
+            if moved_in_time || !series {
+                // Left-out and added occurrences move with the rest.
                 drop.extend(["EXDATE", "RDATE"]);
-                if repeat.is_some() {
-                    let invite = super::Invite::parse_at(&lines, master.begin)?;
+                if series {
                     for exdate in &invite.exdates {
                         let gone = moved(exdate, delta, &start);
                         add.push(when_line("EXDATE", &gone, zone.as_deref()));
+                    }
+                    for rdate in &invite.rdates {
+                        let extra = moved(rdate, delta, &start);
+                        add.push(when_line("RDATE", &extra, zone.as_deref()));
                     }
                 }
             }
@@ -704,7 +713,7 @@ pub fn edit(
             };
             replace.push((master.begin, rewrite(&lines, master, &how)));
             // Changed occurrences no longer match a moved or ended series.
-            if moved_in_time || repeat.is_none() {
+            if moved_in_time || !series {
                 remove.extend(
                     mine.iter()
                         .filter(|b| b.recurrence.is_some())
@@ -1013,6 +1022,48 @@ mod tests {
             Duration::minutes(45)
         );
         assert_eq!(master.attendees.len(), 1);
+    }
+
+    #[test]
+    fn dates_added_one_by_one_move_with_the_event() {
+        let extra = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\n\
+            DTSTART:20261207T090000Z\r\nDTEND:20261207T093000Z\r\n\
+            RDATE:20261208T090000Z,20261210T090000Z\r\nSUMMARY:Review\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        // The 8th moved an hour later, for every date.
+        let mut d = draft(When::At(at(8, 10, 0)), When::At(at(8, 10, 30)));
+        d.repeat = None;
+        let shown = When::At(at(8, 9, 0));
+        let ics = edit(
+            extra,
+            "x",
+            Some(at(8, 9, 0)),
+            &shown,
+            Scope::All,
+            &d,
+            at(9, 0, 0),
+        )
+        .unwrap();
+        let days: Vec<(u32, u32)> = occurrences(&ics)
+            .iter()
+            .map(|(t, _)| (chrono::Datelike::day(t), chrono::Timelike::hour(t)))
+            .collect();
+        assert_eq!(days, [(7, 10), (8, 10), (10, 10)]);
+        // Made not to repeat: the added dates go.
+        d.repeat = Some(None);
+        let shown = When::At(at(8, 10, 0));
+        let ics = edit(
+            &ics,
+            "x",
+            Some(at(8, 10, 0)),
+            &shown,
+            Scope::All,
+            &d,
+            at(9, 0, 0),
+        )
+        .unwrap();
+        let once = Invite::parse(&ics).unwrap();
+        assert!(once.rdates.is_empty() && once.rrule.is_none());
     }
 
     #[test]
