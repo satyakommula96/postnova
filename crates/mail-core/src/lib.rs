@@ -22,6 +22,7 @@ pub mod google_calendar;
 pub mod http;
 pub mod imap;
 pub mod links;
+pub mod lookalike;
 pub mod models;
 pub mod notes;
 pub mod oauth;

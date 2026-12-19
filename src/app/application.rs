@@ -266,7 +266,7 @@ impl cosmic::Application for App {
                 .conversation
                 .iter()
                 .find(|m| m.id == id)
-                .map(|m| m.from.display().to_owned())
+                .map(|m| m.from.display().into_owned())
                 .unwrap_or_default();
             return Some(
                 widget::dialog()

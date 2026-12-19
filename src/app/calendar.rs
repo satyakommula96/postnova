@@ -1194,7 +1194,7 @@ impl App {
         if let Some(organizer) = &item.organizer {
             column = column.push(widget::text::body(fl!(
                 "invite-organizer",
-                name = organizer.display().to_owned()
+                name = organizer.display().into_owned()
             )));
         }
         if !item.attendees.is_empty() {
@@ -1220,7 +1220,7 @@ impl App {
                             widget::text::caption(answer),
                             widget::tooltip::Position::Left,
                         ))
-                        .push(widget::text::body(attendee.address.display().to_owned())),
+                        .push(widget::text::body(attendee.address.display().into_owned())),
                 );
             }
             column = column.push(people);
