@@ -13,6 +13,8 @@ pub(crate) struct Picture {
     size: (u32, u32),
     /// Its corners that show the page (see [`page_corners`]).
     corners: Vec<Corner>,
+    /// All of it is page decoration (see [`decoration`]).
+    page: bool,
 }
 
 /// A patch in an image's corner, in the image's pixels: a box and, row
@@ -40,6 +42,9 @@ enum Shown {
 impl Picture {
     /// What the painted pixel (x, y), inside the picture, shows.
     fn shows(&self, x: u32, y: u32) -> Shown {
+        if self.page {
+            return Shown::Edge;
+        }
         if self.corners.is_empty() {
             return Shown::Picture;
         }
@@ -157,6 +162,22 @@ fn page_corners(data: &[u8], width: u32, height: u32) -> Vec<Corner> {
     corners
 }
 
+/// Whether an image is a thin strip drawn mostly in white: the rounded
+/// end of a bar, a divider or a spacer, part of the white page it was
+/// made for. Dark mode darkens it with the page, so its lines stay and
+/// its white turns dark. `data` is RGBA.
+fn decoration(data: &[u8], width: u32, height: u32) -> bool {
+    if width.min(height) > 12 || data.len() < (width * height * 4) as usize {
+        return false;
+    }
+    let pixels = data.as_chunks::<4>().0.iter().take((width * height) as usize);
+    let light = pixels
+        .clone()
+        .filter(|p| p[3] < 16 || (p[0] >= 215 && p[1] >= 215 && p[2] >= 215))
+        .count();
+    light * 10 >= pixels.count() * 6
+}
+
 /// Images and other pictures, which dark mode leaves untouched but for
 /// the page showing in their corners.
 pub(crate) fn picture_rects(doc: &BaseDocument, scale: f32) -> Vec<Picture> {
@@ -189,12 +210,20 @@ pub(crate) fn picture_rects(doc: &BaseDocument, scale: f32) -> Vec<Picture> {
                 return None;
             }
             let px = |v: f32| (v.max(0.0) * scale).round() as u32;
-            let (corners, image) = match el.image_data() {
-                Some(blitz_dom::node::ImageData::Raster(r)) => (
-                    page_corners(r.data.as_ref(), r.width, r.height),
-                    (r.width, r.height),
-                ),
-                _ => (Vec::new(), (1, 1)),
+            let (corners, page, image) = match el.image_data() {
+                Some(blitz_dom::node::ImageData::Raster(r)) => {
+                    let data: &[u8] = r.data.as_ref();
+                    if decoration(data, r.width, r.height) {
+                        (Vec::new(), true, (r.width, r.height))
+                    } else {
+                        (
+                            page_corners(data, r.width, r.height),
+                            false,
+                            (r.width, r.height),
+                        )
+                    }
+                }
+                _ => (Vec::new(), false, (1, 1)),
             };
             Some(Picture {
                 rect: (
@@ -205,6 +234,7 @@ pub(crate) fn picture_rects(doc: &BaseDocument, scale: f32) -> Vec<Picture> {
                 ),
                 size: image,
                 corners,
+                page,
             })
         })
         .collect()
@@ -276,6 +306,7 @@ mod tests {
             rect: (0, 0, 60, 30),
             size: (60, 30),
             corners: corners.to_vec(),
+            page: false,
         };
         picture.shows(x, y)
     }
@@ -301,6 +332,18 @@ mod tests {
             shown(&corners, 12, 2) == Shown::Picture,
             "the banner by a corner"
         );
+    }
+
+    #[test]
+    fn thin_white_pictures_are_page_decoration() {
+        // The rounded white end of a bar, with an orange curve.
+        let cap = image(6, 48, |x, y| x > 0 && y > 0 && y < 47);
+        assert!(decoration(&cap, 6, 48));
+        // A white spacer.
+        assert!(decoration(&image(1, 1, |_, _| true), 1, 1));
+        // A thin orange rule, and a wide white picture, are pictures.
+        assert!(!decoration(&image(200, 2, |_, _| false), 200, 2));
+        assert!(!decoration(&image(60, 30, |_, _| true), 60, 30));
     }
 
     #[test]
