@@ -60,7 +60,7 @@ pub(crate) struct Painting {
     /// Top of the next strip to paint (physical pixels).
     pub(crate) next_y: u32,
     /// Pictures that dark mode leaves alone.
-    pub(crate) pictures: Vec<(u32, u32, u32, u32)>,
+    pub(crate) pictures: Vec<Picture>,
     /// Physical width of strips without wide content.
     pub(crate) pane_width: u32,
     /// Physical rows `[top, bottom)` with content wider than the pane, and
