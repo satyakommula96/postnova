@@ -126,7 +126,13 @@ impl Db {
                 )?;
                 continue;
             }
-            let thread_key = resolve_thread(&tx, account_id, m)?;
+            let threading = super::Threading {
+                message_id: m.message_id.as_deref(),
+                references: &m.references,
+                subject: &m.subject,
+                key: m.thread_key.clone(),
+            };
+            let thread_key = resolve_thread(&tx, account_id, &threading)?;
             tx.execute(
                 "INSERT INTO messages
                    (folder_id, uid, message_id, subject, from_addr, to_addr, cc_addr, date, unread, flagged, thread_key,

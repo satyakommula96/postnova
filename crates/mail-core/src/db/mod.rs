@@ -134,6 +134,7 @@ impl Db {
         db.backfill_contacts()?;
         db.backfill_text_index()?;
         db.remake_previews()?;
+        db.regroup_conversations()?;
         if fill_attachments {
             db.backfill_attachments()?;
         }
@@ -210,6 +211,63 @@ impl Db {
             let has = !crate::parse::body(id, &raw).attachments.is_empty();
             self.set_has_attachments(id, has)?;
         }
+        Ok(())
+    }
+
+    /// Files the mail already here into conversations again, once for each
+    /// change in how they are formed: oldest first, as it arrived.
+    fn regroup_conversations(&self) -> Result<()> {
+        const MADE: &str = "subjects";
+        let done: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'conversations' AND value = ?1)",
+            [MADE],
+            |r| r.get(0),
+        )?;
+        if done {
+            return Ok(());
+        }
+        type Row = (i64, AccountId, Option<String>, String);
+        let messages: Vec<Row> = self
+            .conn
+            .prepare(
+                "SELECT m.id, f.account_id, m.message_id, m.subject
+                   FROM messages m JOIN folders f ON f.id = m.folder_id
+                  ORDER BY m.date, m.id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("UPDATE messages SET thread_key = NULL", [])?;
+        {
+            let mut refs =
+                tx.prepare("SELECT ref FROM refs WHERE message_id = ?1 ORDER BY rowid")?;
+            let mut store = tx.prepare("UPDATE messages SET thread_key = ?2 WHERE id = ?1")?;
+            for (id, account, message_id, subject) in messages {
+                let references: Vec<String> = refs
+                    .query_map([id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                // As `parse::headers` gives it: the first reference, else
+                // the message itself.
+                let key = references.first().cloned().or_else(|| {
+                    message_id
+                        .as_deref()
+                        .map(crate::parse::normalize_id)
+                        .filter(|id| !id.is_empty())
+                });
+                let threading = Threading {
+                    message_id: message_id.as_deref(),
+                    references: &references,
+                    subject: &subject,
+                    key,
+                };
+                store.execute(params![id, resolve_thread(&tx, account, &threading)?])?;
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('conversations', ?1)",
+            [MADE],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -346,18 +404,16 @@ fn is_automated(email: &str) -> bool {
     .any(|p| local.contains(p))
 }
 
-/// Picks the conversation for a new message: any conversation it references,
-/// that references it, or that shares a reference with it. When it links
-/// several, they are merged into one.
-/// The thread keys of the account's messages that are one of `n` message
-/// ids, are in one of those threads, or refer to one of them. The indexed
+/// The thread keys and subjects of the account's messages that are one of
+/// `n` message ids, are in one of those threads, or refer to one of them.
+/// The indexed
 /// lookups come first: filtering by account first made SQLite go through
 /// every message of the account, about 10 ms a message on a mailbox of
 /// 20,000, for each new message while the window waited on the database.
 fn thread_lookup(n: usize) -> String {
     let list = vec!["?"; n].join(",");
     format!(
-        "SELECT DISTINCT m.thread_key FROM messages m
+        "SELECT DISTINCT m.thread_key, m.subject FROM messages m
          WHERE m.thread_key IS NOT NULL
            AND m.folder_id IN (SELECT id FROM folders WHERE account_id = ?)
            AND m.id IN (
@@ -367,33 +423,64 @@ fn thread_lookup(n: usize) -> String {
     )
 }
 
+/// What a message is filed into a conversation by.
+pub(crate) struct Threading<'a> {
+    pub message_id: Option<&'a str>,
+    /// Normalized Message-IDs from References and In-Reply-To.
+    pub references: &'a [String],
+    pub subject: &'a str,
+    /// Its key when no message linked to it is here yet.
+    pub key: Option<String>,
+}
+
+/// Picks the conversation for a new message: any conversation it references,
+/// that references it, or that shares a reference with it, as long as the
+/// subjects match (as Gmail does: a bot that answers its last report with
+/// a new one starts a conversation each time). When it links several, they
+/// are merged into one.
 fn resolve_thread(
     tx: &rusqlite::Transaction<'_>,
     account: AccountId,
-    m: &NewMessage,
+    m: &Threading<'_>,
 ) -> Result<Option<String>> {
     let own = m
         .message_id
-        .as_deref()
         .map(crate::parse::normalize_id)
         .filter(|id| !id.is_empty());
-    let mut ids: Vec<String> = m.references.clone();
+    let mut ids: Vec<String> = m.references.to_vec();
     ids.extend(own.clone());
     if ids.is_empty() {
-        return Ok(m.thread_key.clone());
+        return Ok(m.key.clone());
     }
     let sql = thread_lookup(ids.len());
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![&account];
     for _ in 0..3 {
         args.extend(ids.iter().map(|i| i as &dyn rusqlite::ToSql));
     }
-    let mut keys: Vec<String> = tx
+    let linked: Vec<(String, String)> = tx
         .prepare(&sql)?
-        .query_map(args.as_slice(), |r| r.get(0))?
+        .query_map(args.as_slice(), |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let mine = crate::parse::base_subject(m.subject);
+    let same = |subject: &str| {
+        let theirs = crate::parse::base_subject(subject);
+        mine.is_empty() || theirs.is_empty() || theirs == mine
+    };
+    let mut keys: Vec<String> = linked
+        .iter()
+        .filter(|(_, subject)| same(subject))
+        .map(|(key, _)| key.clone())
+        .collect();
     keys.sort();
+    keys.dedup();
     let Some(chosen) = keys.first().cloned() else {
-        return Ok(m.thread_key.clone());
+        if linked.is_empty() {
+            return Ok(m.key.clone());
+        }
+        // Linked only to other subjects: a conversation of its own, under
+        // a key none of theirs can be (a reply that arrived first takes
+        // this message's id as its key).
+        return Ok(own.map(|id| format!("{id}#")).or_else(|| m.key.clone()));
     };
     for other in &keys[1..] {
         tx.execute(

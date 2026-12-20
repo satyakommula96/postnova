@@ -514,6 +514,8 @@ fn threads_join_by_references_in_any_order() {
         // What parse::headers would guess: first reference, else self.
         thread_key: Some(refs.first().copied().unwrap_or(id).into()),
         references: refs.iter().map(|r| r.to_string()).collect(),
+        // One conversation's messages share their subject.
+        subject: "Plans".into(),
         ..msg(uid, 10 - uid as i64, false)
     };
     // A reply that only has In-Reply-To (parent "b"), arriving before
@@ -1083,6 +1085,8 @@ fn replies_find_the_message_they_answer() {
         message_id: Some(id.into()),
         thread_key: Some("a".into()),
         references: refs.iter().map(|r| r.to_string()).collect(),
+        // One conversation's messages share their subject.
+        subject: "Plans".into(),
         ..msg(uid, 10 - uid as i64, false)
     };
     // a ← b ← c, and d answers a directly (its References list only a).
@@ -1108,4 +1112,44 @@ fn replies_find_the_message_they_answer() {
         .collect();
     pairs.sort_unstable();
     assert_eq!(pairs, [(2, 1), (3, 2), (4, 1)]);
+}
+
+#[test]
+fn a_reply_with_another_subject_starts_its_own_conversation() {
+    let (mut db, _, inbox) = setup();
+    let m = |uid, id: &str, refs: &[&str], subject: &str| NewMessage {
+        message_id: Some(id.into()),
+        thread_key: Some(refs.first().copied().unwrap_or(id).into()),
+        references: refs.iter().map(|r| r.to_string()).collect(),
+        subject: subject.into(),
+        ..msg(uid, uid as i64, false)
+    };
+    // A build bot answering its last report with each new one; the
+    // newest arrives first.
+    db.insert_messages(inbox, &[m(3, "c", &["b"], "[ci] Build 3 failed")])
+        .unwrap();
+    db.insert_messages(inbox, &[m(2, "b", &["a"], "[ci] Build 2 failed")])
+        .unwrap();
+    db.insert_messages(inbox, &[m(1, "a", &[], "[ci] Build 1 failed")])
+        .unwrap();
+    assert_eq!(db.threads(inbox, 10).unwrap().len(), 3, "one each");
+    // A real reply joins its report.
+    db.insert_messages(inbox, &[m(4, "d", &["b"], "RE: [ci] build 2  failed")])
+        .unwrap();
+    let threads = db.threads(inbox, 10).unwrap();
+    assert_eq!(threads.len(), 3);
+    assert!(threads.iter().any(|t| t.thread_count == 2));
+
+    // Mail filed before this rule is filed again once.
+    db.conn
+        .execute("UPDATE messages SET thread_key = 'a'", [])
+        .unwrap();
+    db.conn
+        .execute("DELETE FROM meta WHERE key = 'conversations'", [])
+        .unwrap();
+    assert_eq!(db.threads(inbox, 10).unwrap().len(), 1);
+    db.regroup_conversations().unwrap();
+    let threads = db.threads(inbox, 10).unwrap();
+    assert_eq!(threads.len(), 3);
+    assert!(threads.iter().any(|t| t.thread_count == 2));
 }
