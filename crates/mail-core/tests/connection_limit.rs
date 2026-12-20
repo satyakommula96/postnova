@@ -36,7 +36,10 @@ fn config(port: u16) -> AccountConfig {
     }
 }
 
-/// Connections open now, and the most open at once.
+/// Logged-in connections open now, and the most open at once. Counted
+/// from the login, not the TCP accept: Postnova closes a connection and
+/// opens the next at once, and an accept counted before this server has
+/// read the old one's close would count one too many.
 #[derive(Default)]
 struct Seen {
     open: AtomicUsize,
@@ -52,19 +55,31 @@ async fn server(full: bool) -> (u16, Arc<Seen>) {
     let count = seen.clone();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let open = count.open.fetch_add(1, SeqCst) + 1;
-            count.most.fetch_max(open, SeqCst);
             let count = count.clone();
             tokio::spawn(async move {
-                let _ = serve(socket, full).await;
-                count.open.fetch_sub(1, SeqCst);
+                let logged_in = serve(socket, full, &count).await;
+                if logged_in {
+                    count.open.fetch_sub(1, SeqCst);
+                }
             });
         }
     });
     (port, seen)
 }
 
-async fn serve(socket: tokio::net::TcpStream, full: bool) -> std::io::Result<()> {
+/// Serves one connection until it closes; whether it logged in.
+async fn serve(socket: tokio::net::TcpStream, full: bool, seen: &Seen) -> bool {
+    let mut logged_in = false;
+    let _ = talk(socket, full, seen, &mut logged_in).await;
+    logged_in
+}
+
+async fn talk(
+    socket: tokio::net::TcpStream,
+    full: bool,
+    seen: &Seen,
+    logged_in: &mut bool,
+) -> std::io::Result<()> {
     let (read, mut write) = socket.into_split();
     let mut lines = BufReader::new(read).lines();
     write.write_all(b"* OK ready\r\n").await?;
@@ -73,6 +88,13 @@ async fn serve(socket: tokio::net::TcpStream, full: bool) -> std::io::Result<()>
         let command = command.to_ascii_uppercase();
         let reply = if full && command.starts_with("LOGIN") {
             format!("{tag} NO [ALERT] Too many simultaneous connections. (Failure)\r\n")
+        } else if command.starts_with("LOGIN") {
+            if !*logged_in {
+                *logged_in = true;
+                let open = seen.open.fetch_add(1, SeqCst) + 1;
+                seen.most.fetch_max(open, SeqCst);
+            }
+            format!("{tag} OK done\r\n")
         } else if command.starts_with("SELECT") || command.starts_with("EXAMINE") {
             format!("* 1 EXISTS\r\n* OK [UIDVALIDITY 1] valid\r\n{tag} OK done\r\n")
         } else if command.starts_with("UID FETCH") {
