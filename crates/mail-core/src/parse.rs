@@ -278,6 +278,41 @@ pub fn normalize_id(id: &str) -> String {
     id.trim().trim_matches(['<', '>']).to_ascii_lowercase()
 }
 
+/// A subject without what replies and lists put before it (`Re:`,
+/// `Fwd:`, `AW:`, `[list]`), lowercased with single spaces: the same for
+/// every message of one conversation.
+pub fn base_subject(subject: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "re", "fw", "fwd", "aw", "wg", "sv", "vs", "antw", "tr", "rif", "réf", "ref", "odp", "rv",
+        "enc", "res",
+    ];
+    let mut rest = subject.trim();
+    loop {
+        let before = rest;
+        if let Some(tag) = rest.strip_prefix('[')
+            && let Some(end) = tag.find(']')
+        {
+            rest = tag[end + 1..].trim_start();
+        }
+        if let Some((word, after)) = rest.split_once(':') {
+            // `Re:`, `RE[2]:`, `Re(3):`.
+            let word = word.trim().trim_end_matches(|c: char| {
+                c.is_ascii_digit() || matches!(c, '[' | ']' | '(' | ')')
+            });
+            if PREFIXES.iter().any(|p| word.eq_ignore_ascii_case(p)) {
+                rest = after.trim_start();
+            }
+        }
+        if rest == before {
+            break;
+        }
+    }
+    rest.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// The `index`-th attachment of a raw message: (file name, MIME type, bytes).
 pub fn attachment(raw: &[u8], index: usize) -> Option<(String, String, Vec<u8>)> {
     let m = MessageParser::default().parse(raw)?;
@@ -343,6 +378,21 @@ fn to_address(a: &mail_parser::Addr<'_>) -> Option<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subjects_compare_without_reply_and_list_prefixes() {
+        let base = super::base_subject;
+        assert_eq!(
+            base("Re: [dev] Fwd:  Plans for  Monday"),
+            "plans for monday"
+        );
+        assert_eq!(base("AW: RE[2]: Plans for Monday"), "plans for monday");
+        assert_eq!(base("[dev] Re: Plans for Monday"), "plans for monday");
+        assert_ne!(base("[ci] Build 2 failed"), base("[ci] Build 3 failed"));
+        // A colon that is part of the subject stays.
+        assert_eq!(base("Agenda: Monday"), "agenda: monday");
+        assert_eq!(base(""), "");
+    }
 
     #[test]
     fn reply_to_is_kept_only_when_it_is_not_the_sender() {
