@@ -146,6 +146,50 @@ async fn lines_under_cells_of_a_collapsed_table_are_drawn() {
 }
 
 #[tokio::test]
+async fn collapsed_lines_take_their_own_cells_colour() {
+    // A dark header's border was drawn on every line of the table.
+    let renderer = Renderer::new();
+    let head = r#"<th style="border:2px solid #0000ff;height:20px;padding:0"></th>"#;
+    let cell = r#"<td style="border:2px solid #ff0000;height:20px;padding:0"></td>"#;
+    let html = format!(
+        r#"<body style="margin:0"><table style="width:100%;border-collapse:collapse"><tr>{head}{head}</tr><tr>{cell}{cell}</tr><tr>{cell}{cell}</tr></table></body>"#
+    );
+    let page = renderer.render_all(21, html, opts(false)).await.unwrap();
+    let red = |y: u32| {
+        let p = pixel(&page, 100, y);
+        p[0] > 200 && p[1] < 80 && p[2] < 80
+    };
+    let blue = |y: u32| {
+        let p = pixel(&page, 100, y);
+        p[0] < 80 && p[1] < 80 && p[2] > 200
+    };
+    assert!((0..4).any(blue), "the header's own line is blue");
+    assert!(
+        (40..page.height).any(red),
+        "lines between body rows are red"
+    );
+    assert!(!(40..page.height).any(blue), "no blue line in the body");
+}
+
+#[tokio::test]
+async fn header_rows_follow_a_tables_rounded_corners() {
+    // A table clipping its content to rounded corners, with a dark header
+    // row: the row's background stays inside the corners, as in a browser.
+    let renderer = Renderer::new();
+    let html = r#"<body style="margin:0;background:#ffffff"><table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
+        <tr style="background-color:#000000"><th style="border:1px solid #334155;height:30px"></th></tr>
+        <tr><td style="border:1px solid #e2e8f0;height:30px"></td></tr></table></body>"#;
+    let page = renderer
+        .render_all(22, html.into(), opts(false))
+        .await
+        .unwrap();
+    let corner = pixel(&page, 1, 1);
+    assert!(corner[0] > 200, "the corner is page, got {corner:?}");
+    let middle = pixel(&page, 100, 15);
+    assert!(middle[0] < 60, "the header is dark, got {middle:?}");
+}
+
+#[tokio::test]
 async fn accent_bars_on_rounded_boxes_are_drawn() {
     let renderer = Renderer::new();
     let html = r#"<body style="margin:0"><div style="border-left:6px solid #0000ff;border-radius:8px;background:#eeeeee;height:40px"></div></body>"#;
