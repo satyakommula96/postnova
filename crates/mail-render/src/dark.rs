@@ -170,7 +170,11 @@ fn decoration(data: &[u8], width: u32, height: u32) -> bool {
     if width.min(height) > 12 || data.len() < (width * height * 4) as usize {
         return false;
     }
-    let pixels = data.as_chunks::<4>().0.iter().take((width * height) as usize);
+    let pixels = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take((width * height) as usize);
     let light = pixels
         .clone()
         .filter(|p| p[3] < 16 || (p[0] >= 215 && p[1] >= 215 && p[2] >= 215))
