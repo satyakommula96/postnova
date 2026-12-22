@@ -152,6 +152,9 @@ impl App {
                 return self.on_draft_saved(id, result, manual);
             }
             Message::EditDraft(summary, result) => return self.on_edit_draft(summary, result),
+            Message::Composer(composer::Msg::CopyAddress(address)) => {
+                return cosmic::Application::update(self, Message::CopyAddress(address));
+            }
             Message::Composer(composer::Msg::Send) => return self.on_send(),
             Message::Composer(composer::Msg::SendAnyway) => return self.on_send_anyway(),
             Message::SendNow(generation) => return self.send_outgoing(generation),
