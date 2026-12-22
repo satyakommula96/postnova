@@ -55,6 +55,14 @@ pub enum Msg {
     SubmitAddress,
     /// The × on a recipient chip: field and position.
     RemoveAddress(AddressField, usize),
+    /// A recipient chip was clicked: copy its address (handled by the app).
+    CopyAddress(String),
+    /// Something was dropped on an address field: its type and data, a
+    /// recipient chip ([`RECIPIENT_MIME`]) or addresses as text.
+    AddressDropped(AddressField, String, Vec<u8>),
+    /// Something that can be dropped is over this address field, or over
+    /// none of them.
+    DropHover(Option<AddressField>),
     /// An address input gained or lost focus.
     AddressFocus(AddressField, bool),
     /// Show or hide the "Send later" choices.
@@ -283,6 +291,8 @@ pub struct Composer {
     active_field: Option<AddressField>,
     /// The address input with keyboard focus.
     focused: Option<AddressField>,
+    /// The address field a recipient is being dragged over.
+    drop_hover: Option<AddressField>,
     /// When an address input last changed: a Backspace that just deleted
     /// the last letter must not also remove a recipient.
     last_typed: Option<std::time::Instant>,
@@ -322,6 +332,47 @@ struct Correcting {
     /// They are being looked for.
     asked: bool,
     found: Option<Vec<String>>,
+}
+
+/// The data type of a recipient chip dragged between address fields: its
+/// field (to, cc or bcc), a line break, then the address as in the field.
+pub const RECIPIENT_MIME: &str = "application/x-postnova-recipient";
+
+/// A recipient chip being dragged: to another field, where it moves, or
+/// out to another app as text.
+#[derive(Clone)]
+struct RecipientDrag {
+    field: AddressField,
+    /// The address as it is in the field.
+    raw: String,
+    /// The address as shown: name and email.
+    shown: String,
+}
+
+impl cosmic::iced::clipboard::mime::AsMimeTypes for RecipientDrag {
+    fn available(&self) -> std::borrow::Cow<'static, [String]> {
+        std::borrow::Cow::Owned(vec![
+            RECIPIENT_MIME.to_owned(),
+            "text/plain;charset=utf-8".to_owned(),
+            "text/plain".to_owned(),
+        ])
+    }
+
+    fn as_bytes(&self, mime_type: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+        let text = if mime_type == RECIPIENT_MIME {
+            let field = match self.field {
+                AddressField::To => "to",
+                AddressField::Cc => "cc",
+                AddressField::Bcc => "bcc",
+            };
+            format!("{field}\n{}", self.raw)
+        } else if mime_type.starts_with("text/plain") {
+            self.shown.clone()
+        } else {
+            return None;
+        };
+        Some(std::borrow::Cow::Owned(text.into_bytes()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,6 +523,7 @@ impl Composer {
             attachments: Vec::new(),
             active_field: None,
             focused: None,
+            drop_hover: None,
             last_typed: None,
             suggestions: Vec::new(),
             quote: draft.quote,
@@ -675,6 +727,67 @@ impl Composer {
         true
     }
 
+    /// Adds what was dropped on `field`. A chip dragged from another field
+    /// moves: it leaves that field. Text from other apps may hold several
+    /// addresses, separated by commas, semicolons or lines.
+    fn drop_address(&mut self, field: AddressField, mime: &str, data: &[u8]) {
+        let text = String::from_utf8_lossy(data);
+        let (from, addresses) = if mime == RECIPIENT_MIME {
+            let Some((from, raw)) = text.split_once('\n') else {
+                return;
+            };
+            let from = match from {
+                "to" => AddressField::To,
+                "cc" => AddressField::Cc,
+                "bcc" => AddressField::Bcc,
+                _ => return,
+            };
+            if from == field {
+                return;
+            }
+            (Some(from), vec![raw.trim().to_owned()])
+        } else {
+            let lines = text.replace(['\r', '\n'], ",");
+            let (mut done, typing) = split_addresses(&lines);
+            done.push(typing);
+            done.retain(|a| a.contains('@'));
+            (None, done)
+        };
+        if addresses.is_empty() {
+            return;
+        }
+        if let Some(from) = from {
+            let source = self.field_mut(from);
+            let (mut done, typing) = split_addresses(source);
+            let Some(i) = done.iter().position(|a| *a == addresses[0]) else {
+                return;
+            };
+            done.remove(i);
+            *source = join_addresses(&done, &typing);
+        }
+        let target = self.field_mut(field);
+        let (mut done, typing) = split_addresses(target);
+        let have = |list: &[String], a: &str| {
+            let email = |s: &str| {
+                compose::parse_addresses(s)
+                    .ok()
+                    .and_then(|l| l.into_iter().next())
+                    .map(|a| a.email.to_lowercase())
+            };
+            let new = email(a);
+            new.is_some() && list.iter().any(|b| email(b) == new)
+        };
+        for a in addresses {
+            if !have(&done, &a) {
+                done.push(a);
+            }
+        }
+        *target = join_addresses(&done, &typing);
+        if field == AddressField::Cc || field == AddressField::Bcc {
+            self.show_cc = true;
+        }
+    }
+
     /// Recipient chips and the input for the next address.
     fn address_field<'a>(
         &'a self,
@@ -703,8 +816,48 @@ impl Composer {
         .on_unfocus(Msg::AddressFocus(field, false))
         .style(cosmic::theme::TextInput::Inline)
         .width(Length::Fill);
+        // Chips from another field, or addresses from other apps, can be
+        // dropped here; the field lights up while one is over it.
+        let hover = self.drop_hover == Some(field);
+        let droppable = move |content: Element<'a, Msg>| -> Element<'a, Msg> {
+            let content = widget::container(content)
+                .padding([2, spacing.space_xxs])
+                .width(Length::Fill)
+                .class(cosmic::theme::Container::custom(
+                    move |theme: &cosmic::Theme| {
+                        let cosmic = theme.cosmic();
+                        let accent: cosmic::iced::Color = cosmic.accent.base.into();
+                        cosmic::iced::widget::container::Style {
+                            background: hover
+                                .then(|| cosmic::iced::Color { a: 0.12, ..accent }.into()),
+                            border: cosmic::iced::Border {
+                                color: if hover {
+                                    accent
+                                } else {
+                                    cosmic::iced::Color::TRANSPARENT
+                                },
+                                width: 1.0,
+                                radius: cosmic.corner_radii.radius_s.into(),
+                            },
+                            ..Default::default()
+                        }
+                    },
+                ));
+            widget::dnd_destination(
+                content,
+                vec![
+                    RECIPIENT_MIME.into(),
+                    "text/plain;charset=utf-8".into(),
+                    "text/plain".into(),
+                ],
+            )
+            .on_enter(move |_x, _y, _mimes| Msg::DropHover(Some(field)))
+            .on_leave(|| Msg::DropHover(None))
+            .on_finish(move |mime, data, _action, _x, _y| Msg::AddressDropped(field, mime, data))
+            .into()
+        };
         if done.is_empty() {
-            return input.into();
+            return droppable(input.into());
         }
         let chips: Vec<Element<'a, Msg>> = done
             .iter()
@@ -721,13 +874,19 @@ impl Composer {
                     Some((label, compose::format_address(&a)))
                 });
                 let (label, full) = parsed.unwrap_or_else(|| (raw.clone(), raw.clone()));
-                widget::container(
+                // Clicking the name copies the address; the chip can be
+                // dragged to another field, or out to another app.
+                let name = widget::button::custom(widget::text::body(label.clone()))
+                    .class(cosmic::theme::Button::Text)
+                    .padding(0)
+                    .on_press(Msg::CopyAddress(full.clone()));
+                let chip = widget::container(
                     widget::row::with_capacity(2)
                         .spacing(spacing.space_xxs)
                         .align_y(Alignment::Center)
                         .push(widget::tooltip(
-                            widget::text::body(label),
-                            widget::text::caption(full),
+                            name,
+                            widget::text::caption(full.clone()),
                             widget::tooltip::Position::Bottom,
                         ))
                         .push(
@@ -737,19 +896,39 @@ impl Composer {
                         ),
                 )
                 .padding([2, spacing.space_xxs, 2, spacing.space_xs])
-                .class(cosmic::theme::Container::Secondary)
-                .into()
+                .class(cosmic::theme::Container::Secondary);
+                let drag = RecipientDrag {
+                    field,
+                    raw: raw.clone(),
+                    shown: full,
+                };
+                widget::dnd_source::<Msg, RecipientDrag>(chip)
+                    .drag_content(move || drag.clone())
+                    .drag_icon(move |offset| {
+                        let icon: Element<'static, ()> =
+                            widget::container(widget::text::body(label.clone()))
+                                .padding([2, spacing.space_xs])
+                                .class(cosmic::theme::Container::Secondary)
+                                .into();
+                        // The picture's own state: a container shares its
+                        // text's, which the text needs to lay itself out.
+                        let state = icon.as_widget().state();
+                        (icon, state, offset)
+                    })
+                    .into()
             })
             .collect();
-        widget::column::with_capacity(2)
-            .spacing(spacing.space_xxs)
-            .push(
-                widget::flex_row(chips)
-                    .row_spacing(spacing.space_xxs)
-                    .column_spacing(spacing.space_xxs),
-            )
-            .push(input)
-            .into()
+        droppable(
+            widget::column::with_capacity(2)
+                .spacing(spacing.space_xxs)
+                .push(
+                    widget::flex_row(chips)
+                        .row_spacing(spacing.space_xxs)
+                        .column_spacing(spacing.space_xxs),
+                )
+                .push(input)
+                .into(),
+        )
     }
 
     /// The partly typed address in the active field, to look up.
@@ -936,6 +1115,10 @@ impl Composer {
                 }
                 return;
             }
+            Msg::DropHover(field) => {
+                self.drop_hover = field;
+                return;
+            }
             Msg::Corrections(word, found) => {
                 if let Some(correcting) = &mut self.correcting
                     && correcting.misspelled.word == word
@@ -954,7 +1137,7 @@ impl Composer {
             Msg::Correct(_) => true,
             Msg::Format(_) | Msg::Paragraph(_) | Msg::Emoji(_) => true,
             Msg::Account(_) | Msg::To(_) | Msg::Cc(_) | Msg::Bcc(_) | Msg::Subject(_) => true,
-            Msg::RemoveAddress(..) => true,
+            Msg::RemoveAddress(..) | Msg::AddressDropped(..) => true,
             _ => false,
         };
         if edits {
@@ -982,11 +1165,15 @@ impl Composer {
             Msg::Cc(v) => self.type_address(AddressField::Cc, &v),
             Msg::Bcc(v) => self.type_address(AddressField::Bcc, &v),
             // Handled above.
-            Msg::Backspace | Msg::AddressFocus(..) => {}
+            Msg::Backspace | Msg::AddressFocus(..) | Msg::DropHover(_) => {}
             Msg::ToggleSendLater => self.send_later = !self.send_later,
             Msg::SendLaterText(text) => self.send_later_text = text,
             // Handled by the app.
-            Msg::SendAt(_) | Msg::PopOut | Msg::FilesDropped(_) => {}
+            Msg::SendAt(_) | Msg::PopOut | Msg::FilesDropped(_) | Msg::CopyAddress(_) => {}
+            Msg::AddressDropped(field, mime, data) => {
+                self.drop_hover = None;
+                self.drop_address(field, &mime, &data);
+            }
             Msg::ToggleSecurity => self.show_security = !self.show_security,
             Msg::Sign(on) => self.sign = on,
             Msg::Encrypt(on) => self.encrypt = on,
@@ -1840,5 +2027,82 @@ mod tests {
             (vec![], "ada@x.org".to_owned())
         );
         assert_eq!(join_addresses(&[], ""), "");
+    }
+
+    #[test]
+    fn a_recipient_dragged_to_another_field_moves_there() {
+        let address = |name: &str, email: &str| mail_core::models::Address {
+            name: Some(name.into()),
+            email: email.into(),
+        };
+        let draft = compose::Draft {
+            to: vec![address("Ada", "ada@x.org")],
+            cc: vec![address("Bob", "bob@y.org"), address("Cy", "cy@z.org")],
+            ..Default::default()
+        };
+        let mut c = Composer::new(String::new(), &[], None, draft);
+        let bob = split_addresses(&c.cc).0[0].clone();
+        let drag = RecipientDrag {
+            field: AddressField::Cc,
+            raw: bob.clone(),
+            shown: bob.clone(),
+        };
+        let data = |mime: &str| {
+            use cosmic::iced::clipboard::mime::AsMimeTypes;
+            drag.as_bytes(mime).unwrap().into_owned()
+        };
+        c.update(Msg::AddressDropped(
+            AddressField::To,
+            RECIPIENT_MIME.into(),
+            data(RECIPIENT_MIME),
+        ));
+        assert_eq!(split_addresses(&c.to).0, ["Ada <ada@x.org>", bob.as_str()]);
+        assert_eq!(split_addresses(&c.cc).0.len(), 1, "it left Cc");
+        assert!(c.dirty);
+        // Dropped back on the field it is in: nothing changes.
+        let to = c.to.clone();
+        let drag = RecipientDrag {
+            field: AddressField::To,
+            raw: bob.clone(),
+            shown: bob,
+        };
+        use cosmic::iced::clipboard::mime::AsMimeTypes;
+        let same = drag.as_bytes(RECIPIENT_MIME).unwrap().into_owned();
+        c.update(Msg::AddressDropped(
+            AddressField::To,
+            RECIPIENT_MIME.into(),
+            same,
+        ));
+        assert_eq!(c.to, to);
+    }
+
+    #[test]
+    fn addresses_dropped_as_text_are_added_once() {
+        let mut c = Composer::new(String::new(), &[], None, compose::Draft::default());
+        c.update(Msg::Cc("ad".into()));
+        let text = b"Ada <ada@x.org>; bob@y.org\nnot an address".to_vec();
+        c.update(Msg::AddressDropped(
+            AddressField::Cc,
+            "text/plain".into(),
+            text.clone(),
+        ));
+        let (done, typing) = split_addresses(&c.cc);
+        assert_eq!(done, ["Ada <ada@x.org>", "bob@y.org"]);
+        assert_eq!(typing, "ad", "what was being typed stays");
+        assert!(c.show_cc);
+        // The field lit up while they were over it; dropping ends that.
+        c.update(Msg::DropHover(Some(AddressField::Cc)));
+        assert_eq!(c.drop_hover, Some(AddressField::Cc));
+        c.update(Msg::DropHover(None));
+        assert_eq!(c.drop_hover, None);
+        c.update(Msg::DropHover(Some(AddressField::Cc)));
+        // The same addresses again: not repeated.
+        c.update(Msg::AddressDropped(
+            AddressField::Cc,
+            "text/plain".into(),
+            text,
+        ));
+        assert_eq!(split_addresses(&c.cc).0.len(), 2);
+        assert_eq!(c.drop_hover, None);
     }
 }
