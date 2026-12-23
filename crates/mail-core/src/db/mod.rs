@@ -134,6 +134,7 @@ impl Db {
         db.backfill_contacts()?;
         db.backfill_text_index()?;
         db.remake_previews()?;
+        db.retext_markup_bodies()?;
         db.regroup_conversations()?;
         if fill_attachments {
             db.backfill_attachments()?;
@@ -302,6 +303,55 @@ impl Db {
         }
         tx.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('previews', ?1)",
+            [MADE],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes the text of mail already here again, once, where it was taken
+    /// from a plain part that is markup (see [`crate::parse::body`]): its
+    /// search text and preview showed the sender's style sheet.
+    fn retext_markup_bodies(&self) -> Result<()> {
+        const MADE: &str = "1";
+        let done: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'markup-text' AND value = ?1)",
+            [MADE],
+            |r| r.get(0),
+        )?;
+        if done {
+            return Ok(());
+        }
+        let ids: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT rowid FROM message_text WHERE ltrim(body, ' ' || char(9, 10, 13)) LIKE '<!--%'
+                 OR ltrim(body, ' ' || char(9, 10, 13)) LIKE '<style%'
+                 OR ltrim(body, ' ' || char(9, 10, 13)) LIKE '<html%'
+                 OR ltrim(body, ' ' || char(9, 10, 13)) LIKE '<head%'
+                 OR ltrim(body, ' ' || char(9, 10, 13)) LIKE '<!doctype%'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            // One at a time: the messages together may be large.
+            let mut raw = tx.prepare("SELECT raw FROM bodies WHERE message_id = ?1")?;
+            let mut text =
+                tx.prepare("INSERT OR REPLACE INTO message_text (rowid, body) VALUES (?1, ?2)")?;
+            let mut preview = tx.prepare("UPDATE messages SET preview = ?2 WHERE id = ?1")?;
+            for id in ids {
+                let Some(bytes) = raw.query_row([id], |r| r.get::<_, Vec<u8>>(0)).optional()?
+                else {
+                    continue;
+                };
+                let body = crate::parse::body(id, &bytes).text;
+                text.execute(params![id, body])?;
+                preview.execute(params![id, crate::preview::preview(&body)])?;
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('markup-text', ?1)",
             [MADE],
         )?;
         tx.commit()?;

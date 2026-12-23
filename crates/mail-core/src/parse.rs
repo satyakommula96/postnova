@@ -97,6 +97,27 @@ pub fn headers(
     }
 }
 
+/// The message's text: its plain part, unless that is markup. Some
+/// senders' plain part is their HTML half converted, which leaves the
+/// style sheet (`<!-- @font-face … -->`) first and `&nbsp;` in the text;
+/// lists, notifications and search would show the style sheet. Then the
+/// text is taken from the HTML part, or from the plain part's own markup.
+fn readable_text(plain: String, html: Option<&str>) -> String {
+    let start: String = plain
+        .trim_start()
+        .chars()
+        .take(9)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let markup = ["<!--", "<style", "<html", "<head", "<!doctype"]
+        .iter()
+        .any(|m| start.starts_with(m));
+    if !markup {
+        return plain;
+    }
+    mail_parser::decoders::html::html_to_text(html.unwrap_or(&plain))
+}
+
 /// Parses a full message into its readable parts.
 pub fn body(id: MessageId, raw: &[u8]) -> MessageBody {
     let Some(m) = MessageParser::default().parse(raw) else {
@@ -144,14 +165,19 @@ pub fn body(id: MessageId, raw: &[u8]) -> MessageBody {
                 .then_some((id, mime, data))
         })
         .collect();
+    let html = m
+        .html_part(0)
+        .is_some_and(|p| p.is_text_html())
+        .then(|| m.body_html(0).map(|h| h.into_owned()))
+        .flatten();
+    let text = readable_text(
+        m.body_text(0).map(|t| t.into_owned()).unwrap_or_default(),
+        html.as_deref(),
+    );
     MessageBody {
         id,
-        text: m.body_text(0).map(|t| t.into_owned()).unwrap_or_default(),
-        html: m
-            .html_part(0)
-            .is_some_and(|p| p.is_text_html())
-            .then(|| m.body_html(0).map(|h| h.into_owned()))
-            .flatten(),
+        text,
+        html,
         attachments,
         inline_images,
         reply_to: reply_to(&m),
@@ -511,6 +537,30 @@ see you soon.\r\n";
                 .as_deref(),
             Some("a@x")
         );
+    }
+
+    #[test]
+    fn a_plain_part_that_is_markup_gives_way_to_the_html() {
+        let raw = b"Subject: hi\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=a\r\n\r\n\
+--a\r\nContent-Type: text/plain\r\n\r\n\
+<!--\r\n/* Font Definitions */\r\n@font-face\r\n\t{font-family:Wingdings;}\r\n-->\r\n\
+&nbsp;Dear Ada,Greetings!\r\n\
+--a\r\nContent-Type: text/html\r\n\r\n\
+<html><head><style><!--\r\n@font-face {font-family:Wingdings;}\r\n--></style></head>\
+<body><p>Dear Ada,</p><p>Greetings from us!</p></body></html>\r\n\
+--a--\r\n";
+        let b = body(1, raw);
+        assert!(!b.text.contains("font"), "no style sheet: {:?}", b.text);
+        assert_eq!(preview(&b.text), "Dear Ada, Greetings from us!");
+        // Without an HTML part, the plain part's own markup goes.
+        assert_eq!(
+            readable_text("<!-- p {margin:0} -->&nbsp;Dear Ada".into(), None).trim(),
+            "Dear Ada"
+        );
+        // Plain text that only mentions markup later stays as it is.
+        let plain = "Use <!-- to start a comment".to_owned();
+        assert_eq!(readable_text(plain.clone(), Some("<p>x</p>")), plain);
     }
 
     #[test]
