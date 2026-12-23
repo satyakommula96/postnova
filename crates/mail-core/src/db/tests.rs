@@ -285,6 +285,64 @@ fn stored_previews_are_made_again_once() {
 }
 
 #[test]
+fn text_taken_from_a_style_sheet_is_taken_again_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.sqlite3");
+    let db = Db::open(&path).unwrap();
+    let raw = "Subject: hi\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=a\r\n\r\n\
+--a\r\nContent-Type: text/plain\r\n\r\n<!-- @font-face {font-family:Wingdings;} -->Dear Ada\r\n\
+--a\r\nContent-Type: text/html\r\n\r\n<style>p {margin:0}</style><p>Dear Ada, welcome.</p>\r\n\
+--a--\r\n";
+    db.conn
+        .execute_batch(
+            "INSERT INTO accounts (id, config, color) VALUES (1, '{}', 0);
+             INSERT INTO folders (id, account_id, path, name) VALUES (1, 1, 'INBOX', 'INBOX');
+             INSERT INTO messages (id, folder_id, uid, subject, from_addr, to_addr, cc_addr,
+                                   date, unread, flagged, preview)
+             VALUES (1, 1, 1, '', '{}', '[]', '[]', 0, 0, 0, '<!-- @font-face'),
+                    (2, 1, 2, '', '{}', '[]', '[]', 0, 0, 0, 'Plain');
+             INSERT INTO message_text (rowid, body)
+             VALUES (1, char(13, 10) || '<!-- @font-face {font-family:Wingdings;} -->Dear Ada'),
+                    (2, 'Plain');
+             DELETE FROM meta WHERE key = 'markup-text';",
+        )
+        .unwrap();
+    db.conn
+        .execute(
+            "INSERT INTO bodies (message_id, raw) VALUES (1, ?1)",
+            [raw.as_bytes()],
+        )
+        .unwrap();
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    let preview = |db: &Db, id: i64| -> String {
+        db.conn
+            .query_row("SELECT preview FROM messages WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(preview(&db, 1), "Dear Ada, welcome.");
+    assert_eq!(preview(&db, 2), "Plain");
+    let found: i64 = db
+        .conn
+        .query_row(
+            "SELECT count(*) FROM message_text WHERE message_text MATCH 'welcome'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(found, 1, "search finds the letter's text");
+    // Not at every start.
+    db.conn
+        .execute("UPDATE messages SET preview = 'kept' WHERE id = 1", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(preview(&Db::open(&path).unwrap(), 1), "kept");
+}
+
+#[test]
 fn folder_offline_choice_is_kept() {
     let (db, _, inbox) = setup();
     assert_eq!(db.folder(inbox).unwrap().offline, Offline::default());
