@@ -84,6 +84,49 @@
     <color type="primary" scheme_preference="dark">#3B2E8C</color>
   </branding>
   <releases>
+    <release version="0.6.0" date="2026-12-23">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Double click a word in an email to select it, triple click for the paragraph; codes and addresses are selected whole</li>
+          <li>Favourite folders and labels at the top of the sidebar, of all accounts; drag them into order</li>
+          <li>Folders and labels can be renamed, and their menu opens from a “⋮” on the row</li>
+          <li>Each message in a conversation has a menu: reply to it, forward it, print it, mark unread from there, or show its source</li>
+          <li>Spell check in the composer, with corrections and your own words, in any language whose Hunspell dictionary is installed</li>
+          <li>Recipients can be dragged between To, Cc and Bcc, or out to other apps, and a click on one copies the address</li>
+          <li>A question before sending when a message mentions an attachment and has none</li>
+          <li>Conversations as trees of replies in the message list (Settings → Appearance)</li>
+          <li>A clearer month view with week numbers, and as many events a day as there is room for</li>
+          <li>Outlook.com and Microsoft 365 accounts sign in with the browser, with no setup; so do Google accounts in the Debian package and the AppImage</li>
+          <li>Complete German translation</li>
+          <li>The AppImage carries the panel applet, and update tools can keep it up to date; release files are signed by GitHub</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>A reply to a message you sent goes to the people it was for, not to yourself</li>
+          <li>Replies go to the address the sender asks for (Reply-To)</li>
+          <li>Only messages with the same subject are joined into a conversation, so a bot's reports are no longer one long thread</li>
+          <li>Look-alike addresses (such as Cyrillic letters in a domain) are shown in their plain ASCII form</li>
+          <li>Opening mail or an event from the panel applet or a notification brings Postnova to the front</li>
+          <li>Gmail's “System Error” is tried again on a new connection, also after the computer was asleep</li>
+          <li>At most six connections per account, and a server's “too many connections” is no longer reported as a wrong password</li>
+          <li>A keyring that does not answer is asked again, and a missing one is said plainly instead of waited for</li>
+          <li>The offline bar and errors go away once the cause is gone</li>
+          <li>Emails are sharp on scaled displays (125 %, 150 %, 200 %)</li>
+          <li>Quoted text opens from a small “•••” right under the reply</li>
+          <li>Previews show what a message says, not its logo and links, nor the style sheet some mail programs put first</li>
+          <li>Event notes no longer show raw tags, and the applet lists meetings before days off</li>
+          <li>Repeating events on the last weekday of the month, or on dates added one by one, are shown on the right days</li>
+          <li>The panel applet is no longer cut off, and its icon takes the accent colour with unread mail</li>
+          <li>Long account and folder names end in “…” and no longer run into other text</li>
+          <li>A mail server without calendars is no longer shown as an error</li>
+          <li>Newsletters and digests that ran off their card or lost lines are laid out as in a browser, with their colours, fonts and column widths</li>
+          <li>Tables keep each cell's own border colour and their rounded corners</li>
+          <li>In dark mode, white corners and edges drawn into pictures darken with the page</li>
+          <li>Attachment buttons wrap onto another line instead of being cut off</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-13">
       <description>
         <p>New:</p>
