@@ -1312,35 +1312,41 @@ fn attachment_card<'a>(
             human_size(a.size),
             file_kind(&a.mime_type, &a.name)
         )))
-        .push(
-            widget::row::with_capacity(3)
-                .spacing(spacing.space_xxs)
-                .push(
-                    widget::button::standard(fl!("open"))
-                        .on_press(Message::OpenAttachment(id, index)),
-                )
-                .push(
-                    widget::button::text(fl!("save-as"))
-                        .on_press(Message::SaveAttachment(id, index)),
-                )
-                .push_maybe(
-                    (previews_on
-                        && preview.is_none()
-                        && previews::is_pdf(&a.mime_type, &a.name)
-                        && a.size <= previews::MAX_PDF_BYTES
-                        && previews::pdf_available())
-                    .then(|| {
-                        widget::button::text(fl!("preview"))
-                            .on_press(Message::PreviewPdf(id, index))
-                    }),
-                )
-                .push_maybe(
-                    mail_core::crypto::is_key_attachment(&a.name, &a.mime_type).then(|| {
-                        widget::button::text(fl!("import-key-attachment"))
-                            .on_press(Message::ImportKeyAttachment(id, index))
-                    }),
-                ),
-        );
+        .push({
+            // The buttons go on as many lines as the card's width needs:
+            // in one row, the last was cut off ("Prev…"), more so in
+            // languages with longer words.
+            let mut buttons: Vec<Element<'a, Message>> = vec![
+                widget::button::standard(fl!("open"))
+                    .on_press(Message::OpenAttachment(id, index))
+                    .into(),
+                widget::button::text(fl!("save-as"))
+                    .on_press(Message::SaveAttachment(id, index))
+                    .into(),
+            ];
+            if previews_on
+                && preview.is_none()
+                && previews::is_pdf(&a.mime_type, &a.name)
+                && a.size <= previews::MAX_PDF_BYTES
+                && previews::pdf_available()
+            {
+                buttons.push(
+                    widget::button::text(fl!("preview"))
+                        .on_press(Message::PreviewPdf(id, index))
+                        .into(),
+                );
+            }
+            if mail_core::crypto::is_key_attachment(&a.name, &a.mime_type) {
+                buttons.push(
+                    widget::button::text(fl!("import-key-attachment"))
+                        .on_press(Message::ImportKeyAttachment(id, index))
+                        .into(),
+                );
+            }
+            widget::flex_row(buttons)
+                .row_spacing(spacing.space_xxs)
+                .column_spacing(spacing.space_xxs)
+        });
     let card = widget::container(column)
         .padding(spacing.space_xs)
         .class(cosmic::theme::Container::Card);
