@@ -181,6 +181,7 @@ hide-sidebar = Hide folders
 code-copied = Code copied
 appearance = Appearance
 compact-list = Compact full-width list
+rail-labels = Names in the navigation bar
 rendering = Rendering…
 render-failed = This message could not be rendered ({ $error }). Showing the simple view.
 remote-blocked = { $count ->

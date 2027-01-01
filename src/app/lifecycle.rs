@@ -206,7 +206,7 @@ impl App {
     }
 
     pub(super) fn on_pointer_moved(&mut self, x: f32) -> Task<Message> {
-        let x = x - super::layout::RAIL;
+        let x = x - self.rail_width();
         let sidebar = self.folders_width();
         match self.resizing {
             Some(Splitter::Sidebar) => {

@@ -7,8 +7,15 @@ use super::*;
 /// A divider that can be dragged to resize the columns on either side.
 /// Space around the floating panes (top: the header bar is above).
 pub(super) const PANES_PADDING: [u16; 4] = [0, 8, 8, 8];
-/// Width of the bar of spaces down the left.
-pub(super) const RAIL: f32 = 52.0;
+/// Width of the bar of spaces down the left, with names below its icons.
+const RAIL: f32 = 52.0;
+/// Its width without them. With the window's margin (7) and the panes'
+/// padding (8) beside it, that is the header bar's height (47): the corner
+/// is a square, and ☰, first in the header bar, is above the icons.
+const RAIL_ICONS: f32 = 32.0;
+
+/// Around a 20 px icon, to fill [`RAIL_ICONS`].
+const ICON_PADDING: u16 = 6;
 
 /// An icon shipped in the binary, drawn in the text colour: COSMIC's theme
 /// has no clear icons for some actions (its mail-status icons are circles).
@@ -292,7 +299,7 @@ impl App {
     /// The window: the bar of spaces (mail, calendar, contacts) down the
     /// left, and the space on show.
     pub(super) fn main_view(&self) -> Element<'_, Message> {
-        if self.service.is_err() || self.accounts.is_empty() {
+        if !self.shows_rail() {
             return self.space_view();
         }
         widget::row::with_capacity(2)
@@ -301,9 +308,43 @@ impl App {
             .into()
     }
 
+    /// Whether the bar of spaces is shown: not before the first account.
+    pub(super) fn shows_rail(&self) -> bool {
+        self.service.is_ok() && !self.accounts.is_empty()
+    }
+
+    /// Width of the bar of spaces.
+    pub(super) fn rail_width(&self) -> f32 {
+        if self.settings.rail_labels {
+            RAIL
+        } else {
+            RAIL_ICONS
+        }
+    }
+
+    /// The folders' ☰: Mail's own, so it can be pressed only there.
+    pub(super) fn folders_button(&self) -> Element<'_, Message> {
+        let mail = self.section == Section::Mail && self.drawer != Some(Drawer::Contacts);
+        widget::button::icon(icon::from_name("open-menu-symbolic"))
+            .icon_size(20)
+            .padding(if self.settings.rail_labels {
+                cosmic::theme::spacing().space_xs
+            } else {
+                ICON_PADDING
+            })
+            .tooltip(if self.show_sidebar {
+                fl!("hide-sidebar")
+            } else {
+                fl!("show-sidebar")
+            })
+            .on_press_maybe(mail.then_some(Message::ToggleSidebar))
+            .into()
+    }
+
     /// The bar of spaces, as in Gmail: ☰ for the folders at the top, then
     /// Mail, Calendar and Contacts, each an icon with its name below, and
-    /// the settings at the bottom.
+    /// the settings at the bottom. Without names (a setting), they are
+    /// tooltips, and ☰ is in the header bar.
     fn rail(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         // Only where some account has them: not for a mail server found
@@ -314,7 +355,28 @@ impl App {
                 .is_ok_and(|s| self.accounts.iter().any(|a| s.offers_dav(a, service)))
         };
         let contacts_open = self.drawer == Some(Drawer::Contacts);
-        let space = |icon_name: &'static str, label: String, on: bool, message: Message| {
+        let labels = self.settings.rail_labels;
+        let space = |icon_name: &'static str,
+                     label: String,
+                     on: bool,
+                     message: Message|
+         -> Element<'_, Message> {
+            if !labels {
+                let button = widget::button::custom(
+                    widget::container(icon::from_name(icon_name).size(18))
+                        .center(Length::Fixed(RAIL_ICONS))
+                        .class(space_pill(on)),
+                )
+                .class(rail_button())
+                .padding(0)
+                .on_press(message);
+                return widget::tooltip(
+                    button,
+                    widget::text::body(label),
+                    widget::tooltip::Position::Right,
+                )
+                .into();
+            }
             widget::button::custom(
                 widget::column::with_capacity(2)
                     .spacing(2)
@@ -341,22 +403,13 @@ impl App {
             .padding([spacing.space_xxs, 0])
             .width(Length::Fill)
             .on_press(message)
+            .into()
         };
         let mail = self.section == Section::Mail && !contacts_open;
-        // The folders' ☰: Mail's own, so only there.
-        let folders = widget::button::icon(icon::from_name("open-menu-symbolic"))
-            .icon_size(20)
-            .padding(spacing.space_xs)
-            .tooltip(if self.show_sidebar {
-                fl!("hide-sidebar")
-            } else {
-                fl!("show-sidebar")
-            })
-            .on_press_maybe(mail.then_some(Message::ToggleSidebar));
         let mut top = widget::column::with_capacity(4)
             .spacing(spacing.space_xs)
             .align_x(Alignment::Center)
-            .push(folders)
+            .push_maybe(labels.then(|| self.folders_button()))
             .push(space(
                 "mail-folder-inbox-symbolic",
                 fl!("section-mail"),
@@ -382,7 +435,11 @@ impl App {
         // Settings, with Quit: a small menu (as the header's menu was).
         let gear = widget::button::icon(icon::from_name("preferences-system-symbolic"))
             .icon_size(20)
-            .padding(spacing.space_xs)
+            .padding(if labels {
+                spacing.space_xs
+            } else {
+                ICON_PADDING
+            })
             .class(if self.settings_open {
                 cosmic::theme::Button::Suggested
             } else {
@@ -410,7 +467,7 @@ impl App {
             .push(widget::space::vertical())
             .push(settings)
             .padding([spacing.space_xs, 0, spacing.space_s, 0])
-            .width(Length::Fixed(RAIL))
+            .width(Length::Fixed(self.rail_width()))
             .height(Length::Fill)
             .align_x(Alignment::Center)
             .into()

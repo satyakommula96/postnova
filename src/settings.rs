@@ -27,6 +27,9 @@ pub struct Settings {
     /// One line per message, using the full width; the reader replaces
     /// the list while a message is open.
     pub compact_list: bool,
+    /// Names below the icons in the bar of spaces; without them the bar
+    /// is as wide as the header bar is high.
+    pub rail_labels: bool,
     /// The folders hidden with the ☰ button.
     pub folders_collapsed: bool,
     /// Column widths in logical pixels, set by dragging the dividers.
@@ -108,6 +111,7 @@ impl Default for Settings {
             mail_sound: "rise".into(),
             reminder_sound: "gather".into(),
             compact_list: false,
+            rail_labels: true,
             folders_collapsed: false,
             chat_view: false,
             conversation_tree: false,

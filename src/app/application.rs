@@ -19,7 +19,10 @@ impl cosmic::Application for App {
         &mut self.core
     }
 
-    fn init(core: Core, flags: Flags) -> (Self, Task<Message>) {
+    fn init(mut core: Core, flags: Flags) -> (Self, Task<Message>) {
+        // libcosmic's own navigation bar is not used; left on, it keeps
+        // room for itself beside the bar of spaces.
+        core.nav_bar_set_toggled(false);
         let service = MailService::open_default().map_err(|e| e.to_string());
         if let Err(e) = &service {
             tracing::error!("could not open mail database: {e}");
@@ -243,6 +246,14 @@ impl cosmic::Application for App {
             Task::none()
         };
         (app, Task::batch([title, sync, watch, mailto, tour]))
+    }
+
+    /// ☰, in the corner above the bar of spaces when that has no names.
+    fn header_start(&self) -> Vec<Element<'_, Message>> {
+        if self.settings.rail_labels || !self.shows_rail() {
+            return Vec::new();
+        }
+        vec![self.folders_button()]
     }
 
     /// Search, in the middle of the header bar.
