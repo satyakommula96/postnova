@@ -6,9 +6,15 @@
 <title>Postnova: private, fast email for the COSMIC™ desktop</title>
 <meta name="description" content="Postnova is a native email client for the COSMIC desktop, written in Rust: push mail, no JavaScript in your inbox, conversations, calendar and contacts, PGP and S/MIME.">
 <meta name="theme-color" content="#0b1612">
+<link rel="canonical" href="https://postnova.satyakommula.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Postnova">
 <meta property="og:title" content="Postnova">
 <meta property="og:description" content="Private, fast email for the COSMIC™ desktop.">
-<meta property="og:image" content="https://postnova.satyakommula.com/assets/1-conversation.png">
+<meta property="og:image" content="https://postnova.satyakommula.com/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Postnova: private, fast email for the COSMIC™ desktop">
 <meta property="og:url" content="https://postnova.satyakommula.com/">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
@@ -64,8 +70,8 @@
       <article>
         <div class="pill-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></div>
         <h2>Private by design</h2>
-        <p>No JavaScript runs in your inbox. Remote images and tracking pixels wait until you
-          allow them, and remote fonts and style sheets never load. Passwords live in your
+        <p>No JavaScript runs in your inbox. Remote images wait until you allow them. Known
+          tracking pixels, remote fonts and style sheets never load. Passwords live in your
           desktop keyring.</p>
       </article>
       <article>
@@ -98,7 +104,7 @@
         <article><h3>PGP and S/MIME</h3><p>Sign and encrypt through GnuPG, and see at a glance which messages were signed or sealed.</p></article>
         <article><h3>One-click sign-in</h3><p>Continue with Google or Microsoft in the browser, or add any IMAP account with a password. Settings are found for you.</p></article>
         <article><h3>Beautiful newsletters</h3><p>A renderer tuned for real email: tables, dark mode that keeps brand colours legible, and text that fits the pane.</p></article>
-        <article><h3>Yours to change</h3><p>Compact or roomy lists, filters on the server, folders and labels, keyboard shortcuts throughout.</p></article>
+        <article><h3>Yours to change</h3><p>Compact or roomy lists, favourite folders, a colour for each folder, and keyboard shortcuts throughout.</p></article>
       </div>
     </div>
   </section>
@@ -165,6 +171,25 @@
       <p class="note">Passwords are kept in the desktop keyring (Secret Service), so a keyring such as
         gnome-keyring needs to be running. Prefer to build it yourself? See
         <a href="https://github.com/satyakommula96/postnova#building">Building</a>.</p>
+    </div>
+  </section>
+
+  <section id="google" class="google">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">Google accounts</p>
+        <h2>Why Postnova asks for access to your Gmail.</h2>
+        <p class="section-lede">Google's permission page sounds alarming for any mail app. This is
+          what each part is for.</p>
+      </header>
+      <div class="grid-3 feature-grid">
+        <article><h3>Mail</h3><p>To show, send and sort your email, Google has one permission for apps that use IMAP and SMTP, and it covers your whole mailbox.</p></article>
+        <article><h3>Calendar and contacts</h3><p>To show your events and complete addresses. They need <em>Sign in with Google</em>: an account added with an app password has mail only.</p></article>
+        <article><h3>Where it goes</h3><p>Between Google and your computer. It is never sent to Postnova's developers, never sold, and never used for advertising or to train AI.</p></article>
+      </div>
+      <p class="note">You can withdraw access at any time in your
+        <a href="https://myaccount.google.com/connections">Google Account</a>. The
+        <a href="/privacy">privacy policy</a> has the details.</p>
     </div>
   </section>
 

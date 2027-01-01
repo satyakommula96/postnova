@@ -1,5 +1,6 @@
 // Postnova's site works without this; it only adds:
 // - the screenshot tabs of the tour;
+// - a Copy button on each install command;
 // - the latest version and direct download links, from GitHub's API.
 
 const tabs = document.querySelectorAll(".tabs button");
@@ -17,6 +18,27 @@ tabs.forEach((tab) => {
     });
   });
 });
+
+if (navigator.clipboard) {
+  document.querySelectorAll(".card pre").forEach((pre) => {
+    const command = pre.textContent.trim();
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "copy";
+    button.textContent = "Copy";
+    button.setAttribute("aria-label", `Copy: ${command}`);
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(command);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Failed";
+      }
+      setTimeout(() => (button.textContent = "Copy"), 2000);
+    });
+    pre.append(button);
+  });
+}
 
 fetch("https://api.github.com/repos/satyakommula96/postnova/releases/latest")
   .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
