@@ -130,6 +130,14 @@ section { padding: 96px 0; }
 .pillars h2 { font-size: 1.3rem; margin-bottom: 10px; }
 .pillars p { color: var(--muted); margin: 0; }
 
+/* Measured numbers */
+.numbers { padding-top: 0; }
+.number-grid { display: grid; gap: 20px; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; }
+@media (max-width: 900px) { .number-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.number-grid div { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: 6px; padding-top: 18px; border-top: 1px solid var(--line); }
+.number-grid dt { color: var(--muted); font-size: .92rem; }
+.number-grid dd { margin: 0; color: var(--accent); font-size: clamp(1.4rem, 3vw, 2rem); font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+
 /* Feature grid */
 .features { background: var(--bg-2); border-block: 1px solid var(--line); }
 .feature-grid article {
