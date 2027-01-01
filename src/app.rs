@@ -228,8 +228,8 @@ struct Ahead {
     id: MessageId,
     /// Conversation length (replies render without their quoted part).
     messages: usize,
-    /// Its sender's remote images load without asking.
-    trusted: bool,
+    /// Its remote images load without asking.
+    images: bool,
 }
 
 /// Where the source and issues live.
@@ -592,6 +592,7 @@ pub enum Message {
     SettleWidth(u64),
     SetCompactList(bool),
     SetEmailTheme(usize),
+    SetRemoteImages(usize),
     SetChatView(bool),
     SetConversationTree(bool),
     SetSenderLogos(bool),
@@ -753,6 +754,7 @@ pub struct App {
     signature_account: usize,
     account_labels: Vec<String>,
     email_theme_labels: Vec<String>,
+    remote_images_labels: Vec<String>,
     /// The choices of new-mail and reminder sound, in the pickers' order:
     /// see `mail_sound_choices` and `reminder_sound_choices`.
     mail_sound_labels: Vec<String>,

@@ -518,6 +518,12 @@ impl App {
                         .insert(domain, widget::image::Handle::from_rgba(size, size, pixels));
                 }
             }
+            Message::SetRemoteImages(i) => {
+                self.settings.remote_images = crate::settings::RemoteImages::ALL[i.min(2)];
+                self.settings.save();
+                // The next message was made ready under the old choice.
+                self.ahead = None;
+            }
             Message::SetEmailTheme(i) => {
                 self.settings.email_theme = crate::settings::EmailTheme::ALL[i.min(2)];
                 self.settings.save();

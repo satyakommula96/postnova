@@ -216,6 +216,10 @@ filter-all = All
 filter-unread = Unread
 always-from = Always from { $who }
 remote-images = Remote images
+remote-images-hint = Loading them can tell the sender that you read the email. Known tracking pixels are always blocked, and in Junk only trusted senders' images load.
+remote-images-never = Never load
+remote-images-trusted = From trusted senders
+remote-images-always = Always load
 trusted-senders = { $count ->
     [0] No senders are trusted to load images
     [one] 1 sender or domain loads images automatically

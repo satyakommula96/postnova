@@ -237,6 +237,8 @@ pub struct Shown {
     pub fit_width: bool,
     /// The pointer is on one of its links.
     pub on_link: bool,
+    /// Trusting the sender with images is offered: it would load them.
+    pub offer_trust: bool,
 }
 
 pub fn view<'a>(
@@ -248,7 +250,11 @@ pub fn view<'a>(
     shown: Shown,
     extra_tools: Vec<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let Shown { fit_width, on_link } = shown;
+    let Shown {
+        fit_width,
+        on_link,
+        offer_trust,
+    } = shown;
     let spacing = cosmic::theme::spacing();
     match state {
         PageState::Rendering(_) => widget::text::body(fl!("rendering")).into(),
@@ -277,13 +283,13 @@ pub fn view<'a>(
                         .on_press(Message::LoadImages(id))
                         .into(),
                 ];
-                if !sender.is_empty() {
+                if offer_trust && !sender.is_empty() {
                     choices.push(choice(
                         fl!("always-from", who = sender.clone()),
                         Message::TrustImages(sender.clone(), false),
                     ));
                 }
-                if !domain.is_empty() {
+                if offer_trust && !domain.is_empty() {
                     choices.push(choice(
                         fl!("always-from", who = format!("@{domain}")),
                         Message::TrustImages(domain, true),

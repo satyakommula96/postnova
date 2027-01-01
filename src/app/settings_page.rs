@@ -279,6 +279,17 @@ impl App {
                                 Message::SetAttachmentPreviews,
                             ),
                     )
+                    .add(
+                        widget::settings::item::builder(fl!("remote-images"))
+                            .description(fl!("remote-images-hint"))
+                            .control(widget::dropdown(
+                                &self.remote_images_labels,
+                                crate::settings::RemoteImages::ALL
+                                    .iter()
+                                    .position(|r| *r == self.settings.remote_images),
+                                Message::SetRemoteImages,
+                            )),
+                    )
                     .add(widget::settings::flex_item(
                         fl!("trusted-senders", count = trusted),
                         widget::button::standard(fl!("forget-all"))

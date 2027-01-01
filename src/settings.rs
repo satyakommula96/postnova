@@ -35,6 +35,8 @@ pub struct Settings {
     /// Show conversations as a tree of replies: pick one message to read
     /// and answer.
     pub conversation_tree: bool,
+    /// Whose remote images load without asking.
+    pub remote_images: RemoteImages,
     /// Senders and domains whose remote images load automatically.
     pub trusted_image_senders: Vec<String>,
     pub trusted_image_domains: Vec<String>,
@@ -100,6 +102,22 @@ impl EmailTheme {
     }
 }
 
+/// Whose remote images load without asking. Tracking pixels never do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteImages {
+    /// Nobody's: only when asked for, message by message.
+    Never,
+    /// The senders and domains the user trusts.
+    #[default]
+    Trusted,
+    /// Everyone's, except in Junk.
+    Always,
+}
+
+impl RemoteImages {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Trusted, Self::Always];
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -111,6 +129,7 @@ impl Default for Settings {
             folders_collapsed: false,
             chat_view: false,
             conversation_tree: false,
+            remote_images: RemoteImages::default(),
             trusted_image_senders: Vec::new(),
             trusted_image_domains: Vec::new(),
             sidebar_width: 270.0,
@@ -134,8 +153,19 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Whether remote images from this address load without asking.
-    pub fn trusts_images_from(&self, email: &str) -> bool {
+    /// Whether remote images in a message from this address load without
+    /// asking. In Junk only a trusted sender's do: loading them tells a
+    /// spammer that the address is read.
+    pub fn loads_images_from(&self, email: &str, in_junk: bool) -> bool {
+        match self.remote_images {
+            RemoteImages::Never => false,
+            RemoteImages::Always if !in_junk => true,
+            RemoteImages::Trusted | RemoteImages::Always => self.trusts_images_from(email),
+        }
+    }
+
+    /// Whether the user trusts this address, or its domain, with images.
+    fn trusts_images_from(&self, email: &str) -> bool {
         let email = email.trim().to_lowercase();
         let domain = email
             .rsplit_once('@')
@@ -272,7 +302,7 @@ fn writer() -> &'static std::sync::mpsc::Sender<Write> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EmailTheme, Settings};
+    use super::{EmailTheme, RemoteImages, Settings};
 
     #[test]
     fn email_theme_follows_the_app_when_asked() {
@@ -291,5 +321,26 @@ mod tests {
         assert!(s.trusts_images_from("offers@shop.example"));
         assert!(!s.trusts_images_from("bob@x.org"));
         assert!(!s.trusts_images_from("x@evilshop.example"));
+    }
+
+    #[test]
+    fn remote_images_follow_the_setting() {
+        let mut s = Settings::default();
+        s.trusted_image_senders.push("ada@x.org".into());
+        let loads = |s: &Settings| {
+            [
+                s.loads_images_from("ada@x.org", false),
+                s.loads_images_from("bob@y.org", false),
+                s.loads_images_from("ada@x.org", true),
+                s.loads_images_from("bob@y.org", true),
+            ]
+        };
+        assert_eq!(s.remote_images, RemoteImages::Trusted);
+        assert_eq!(loads(&s), [true, false, true, false]);
+        s.remote_images = RemoteImages::Never;
+        assert_eq!(loads(&s), [false; 4]);
+        // Everyone's, but a stranger's not in Junk.
+        s.remote_images = RemoteImages::Always;
+        assert_eq!(loads(&s), [true, true, true, false]);
     }
 }
