@@ -23,6 +23,8 @@ use crate::pages::html_view::{self, PageState};
 pub struct Html<'a> {
     pub pages: &'a HashMap<MessageId, PageState>,
     pub remote_allowed: &'a HashSet<MessageId>,
+    /// Trusting a sender with images is offered.
+    pub offer_trust: bool,
     pub simple: &'a HashSet<MessageId>,
     /// Messages whose full recipient list is shown.
     pub recipients_open: &'a HashSet<MessageId>,
@@ -937,6 +939,7 @@ fn body_view<'a>(
                         html_view::Shown {
                             fit_width: html.fit_width.contains(&id),
                             on_link: html.on_link == Some(id),
+                            offer_trust: html.offer_trust,
                         },
                         tools,
                     ))

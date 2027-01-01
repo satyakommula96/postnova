@@ -216,6 +216,10 @@ filter-all = Alle
 filter-unread = Ungelesen
 always-from = Bilder von { $who } immer laden
 remote-images = Externe Bilder
+remote-images-hint = Beim Laden kann der Absender erfahren, dass du die E-Mail liest. Bekannte Zählpixel werden immer blockiert, und im Spam-Ordner werden nur Bilder freigegebener Absender geladen.
+remote-images-never = Nie laden
+remote-images-trusted = Von freigegebenen Absendern
+remote-images-always = Immer laden
 trusted-senders = { $count ->
     [0] Keine Freigaben zum automatischen Laden von Bildern
     [one] Bilder von 1 Absender oder einer Domain werden automatisch geladen

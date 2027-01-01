@@ -119,6 +119,11 @@ impl cosmic::Application for App {
                 fl!("email-theme-dark"),
                 fl!("email-theme-match"),
             ],
+            remote_images_labels: vec![
+                fl!("remote-images-never"),
+                fl!("remote-images-trusted"),
+                fl!("remote-images-always"),
+            ],
             spelling: Default::default(),
             mail_sound_labels: super::settings_page::mail_sound_choices()
                 .into_iter()

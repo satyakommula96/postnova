@@ -616,6 +616,8 @@ impl App {
                     reader::Html {
                         pages: &self.pages,
                         remote_allowed: &self.remote_allowed,
+                        offer_trust: self.settings.remote_images
+                            != crate::settings::RemoteImages::Never,
                         simple: &self.simple_view,
                         recipients_open: &self.recipients_open,
                         me: &self.my_addresses,

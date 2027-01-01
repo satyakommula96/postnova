@@ -224,15 +224,22 @@ impl App {
         })
     }
 
-    /// Whether the message's remote images may load: asked for, or its
-    /// sender is trusted.
+    /// Whether the message's remote images may load: asked for, or the
+    /// settings load its sender's.
     pub(super) fn images_allowed(&self, id: MessageId) -> bool {
         self.remote_allowed.contains(&id)
             || self
                 .conversation
                 .iter()
                 .find(|m| m.id == id)
-                .is_some_and(|m| self.settings.trusts_images_from(&m.from.email))
+                .is_some_and(|m| self.loads_images(m))
+    }
+
+    /// Whether the settings load the message's remote images unasked.
+    fn loads_images(&self, message: &MessageSummary) -> bool {
+        let in_junk = self.roles.get(&message.folder_id) == Some(&FolderRole::Junk);
+        self.settings
+            .loads_images_from(&message.from.email, in_junk)
     }
 
     pub(super) fn render_missing(&mut self) -> Task<Message> {
@@ -333,7 +340,7 @@ impl App {
             && !self.pages.contains_key(&ahead.id)
         {
             let options = mail_render::Options {
-                allow_remote: ahead.trusted,
+                allow_remote: ahead.images,
                 ..base
             };
             tasks.push(self.render_ahead(ahead, options));
@@ -366,7 +373,7 @@ impl App {
             Some(Ahead {
                 id: newest.id,
                 messages: conversation.len().max(1),
-                trusted: self.settings.trusts_images_from(&newest.from.email),
+                images: self.loads_images(newest),
             })
         };
         self.ahead = Some((key, ahead));
