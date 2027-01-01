@@ -315,6 +315,10 @@ fn row_menu(m: &MessageSummary, snoozed_view: bool) -> Vec<widget::menu::Tree<Me
                 fl!("block-sender"),
                 Message::BlockSender(m.from.email.clone()),
             ),
+            item(
+                fl!("rule-from-message"),
+                Message::Rule(crate::app::RuleMsg::FromMessage(m.id)),
+            ),
         ]);
     }
     items.extend([

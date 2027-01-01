@@ -116,6 +116,7 @@ impl App {
                 }
             }
             Message::FiltersSynced => {}
+            Message::Rule(msg) => return self.on_rule(msg),
             Message::SenderBlocked(pattern, result) => {
                 if let Ok(service) = &self.service {
                     self.blocked = service.blocked_senders().unwrap_or_default();

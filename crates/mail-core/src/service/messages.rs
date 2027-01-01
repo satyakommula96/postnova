@@ -224,6 +224,11 @@ impl MailService {
         locked(&self.db).rename_folder(account.id, &folder.path, &path, separator.as_deref())?;
         self.emit(Event::MailboxChanged(account.id));
         session.logout().await;
+        // The server's filter knows the folder by its name.
+        if self.rules()?.iter().any(|r| r.account_id == account.id) {
+            let service = self.clone();
+            tokio::spawn(async move { service.sync_filters().await });
+        }
         Ok(())
     }
 
@@ -231,6 +236,7 @@ impl MailService {
     /// Offline, the messages leave their folder at once and the move is
     /// made on the server at the next sync.
     pub async fn move_messages(&self, ids: &[MessageId], dest: Destination) -> Result<()> {
+        self.keep_in_inbox(ids, dest)?;
         for ((account, folder), uids) in self.group(ids)? {
             let (account, folder) = self.account_folder(account, folder)?;
             let (account, folder, uids) = (&account, &folder, &uids);

@@ -463,6 +463,89 @@ mod base64_bytes {
     }
 }
 
+pub type RuleId = i64;
+
+/// The part of a message a rule looks at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RuleField {
+    /// The sender's name and address.
+    #[default]
+    From,
+    /// Who it was sent to, Cc included.
+    To,
+    Subject,
+}
+
+impl RuleField {
+    pub const ALL: [Self; 3] = [Self::From, Self::To, Self::Subject];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::From => "from",
+            Self::To => "to",
+            Self::Subject => "subject",
+        }
+    }
+
+    pub(crate) fn from_db(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|f| f.as_str() == s)
+            .unwrap_or_default()
+    }
+}
+
+/// What to do with new mail: when `field` contains `text`, move it, mark
+/// it read, star it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rule {
+    /// 0 for one not saved yet.
+    pub id: RuleId,
+    pub account_id: AccountId,
+    pub field: RuleField,
+    pub text: String,
+    pub moves: bool,
+    /// Where to; `None` with `moves` when that folder is gone.
+    pub folder: Option<FolderId>,
+    pub mark_read: bool,
+    pub star: bool,
+}
+
+impl Rule {
+    /// Whether it says what to look for and what to do. One whose folder
+    /// is gone does nothing at all.
+    pub fn works(&self) -> bool {
+        !self.text.trim().is_empty()
+            && if self.moves {
+                self.folder.is_some()
+            } else {
+                self.mark_read || self.star
+            }
+    }
+
+    /// Whether the message is one it is for, in any case.
+    pub fn matches(&self, m: &MessageSummary) -> bool {
+        let text = self.text.trim().to_lowercase();
+        if text.is_empty() {
+            return false;
+        }
+        let has = |s: &str| s.to_lowercase().contains(&text);
+        let person = |a: &Address| has(&a.email) || a.name.as_deref().is_some_and(has);
+        match self.field {
+            RuleField::From => person(&m.from),
+            RuleField::To => m.to.iter().chain(&m.cc).any(person),
+            RuleField::Subject => has(&m.subject),
+        }
+    }
+
+    /// Whether there is anything left for it to do to the message.
+    pub fn changes(&self, m: &MessageSummary) -> bool {
+        self.folder.is_some_and(|f| f != m.folder_id)
+            || self.mark_read && m.unread
+            || self.star && !m.flagged
+    }
+}
+
 /// Whether mail from `email` is blocked by `patterns` (addresses and
 /// `@domain`s, lowercase, as `Db::blocked_senders` gives them).
 pub fn is_blocked(patterns: &[String], email: &str) -> bool {

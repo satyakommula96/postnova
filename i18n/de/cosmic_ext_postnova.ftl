@@ -244,6 +244,33 @@ snooze-tomorrow = Bis morgen zurückstellen
 snooze-next-week = Bis nächste Woche zurückstellen
 snoozed-until = Bis { $when } zurückgestellt. Dann erscheint die Nachricht wieder oben in der Liste.
 snooze-failed = Zurückstellen fehlgeschlagen: { $error }
+rules = Regeln
+rules-none = Noch keine Regeln. Eine Regel kann neue E-Mails beim Eintreffen verschieben, als gelesen markieren oder mit einem Stern versehen.
+rules-hint = Es gilt die erste passende Regel. Regeln sortieren E-Mails, die ab jetzt eintreffen, und jede nur einmal: Was du in den Posteingang zurückschiebst, bleibt dort. Mailserver, die Filter annehmen, sortieren auch, wenn Postnova geschlossen ist; bei anderen wie Gmail übernimmt das Postnova, solange es läuft.
+rule-new = Neue Regel
+rule-edit = Regel bearbeiten
+rule-from-message = Regel erstellen…
+rule-account = Konto
+rule-to = An oder Cc
+rule-contains = enthält
+rule-text = Name, Adresse oder Wörter
+rule-folder = Verschieben nach
+rule-stay = Im Posteingang lassen
+rule-mark-read = Als gelesen markieren
+rule-star = Mit Stern versehen
+rule-when-from = Von enthält „{ $text }“
+rule-when-to = An oder Cc enthält „{ $text }“
+rule-when-subject = Betreff enthält „{ $text }“
+rule-moves = Nach { $folder } verschieben
+rule-folder-gone = Der Ordner fehlt: Bearbeite die Regel und wähle einen anderen
+rule-run = Auf Posteingang anwenden
+rule-run-now = Jetzt anwenden
+rule-run-count = { $count ->
+    [0] Im Posteingang würde sich nichts ändern
+    [one] 1 Nachricht im Posteingang wird geändert
+   *[other] { $count } Nachrichten im Posteingang werden geändert
+}
+rule-failed = Die Regel konnte nicht gespeichert werden: { $error }
 blocked-senders = Blockierte Absender
 blocked-senders-none = Niemand ist blockiert. Über das Nachrichtenmenü kannst du Absender blockieren. Ihre E-Mails landen dann im Spamordner.
 unblock = Blockierung aufheben
