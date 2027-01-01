@@ -92,6 +92,18 @@ sudo apt install ./target/debian/cosmic-ext-postnova_*.deb
 sudo apt remove cosmic-ext-postnova                     # uninstall; mail cache and settings stay in ~/.local/share and ~/.config
 ```
 
+### RPM package
+
+```sh
+sudo apt install rpm                            # rpmbuild, on Debian/Ubuntu; "rpm-build" on Fedora
+just rpm                                        # target/rpm/cosmic-ext-postnova-<version>-1.<arch>.rpm
+sudo dnf install ./target/rpm/cosmic-ext-postnova-*.rpm
+```
+
+From the first release after 0.6.0, releases have the packages and the
+AppImage for 64-bit Arm (`arm64`, `aarch64`) as well as x86-64.
+[packaging/README.md](packaging/README.md) has more on how they are made.
+
 ### Flatpak
 
 Each release also has a Flatpak, `postnova-<version>-x86_64.flatpak`. Its
