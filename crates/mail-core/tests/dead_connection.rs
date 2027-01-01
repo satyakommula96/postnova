@@ -19,6 +19,7 @@ fn config() -> AccountConfig {
     AccountConfig {
         carddav: None,
         caldav: None,
+        aliases: Vec::new(),
         sieve: None,
         auth: Default::default(),
         signature: String::new(),

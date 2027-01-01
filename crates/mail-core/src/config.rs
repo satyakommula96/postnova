@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::{Address, MessageSummary};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Security {
     /// TLS from the first byte (IMAPS 993, SMTPS 465).
@@ -69,6 +71,10 @@ pub struct AccountConfig {
     /// display name is used when empty.
     #[serde(default)]
     pub label: String,
+    /// Other addresses the account sends from ("Send mail as"), each with
+    /// a name of its own or, without one, the account's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<Address>,
     /// Where to look for address books (CardDAV); by default
     /// `/.well-known/carddav` on the account's server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +87,67 @@ pub struct AccountConfig {
     /// incoming server's host on port 4190.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sieve: Option<ServerConfig>,
+}
+
+impl AccountConfig {
+    /// Every address of the account: its own, then its aliases.
+    pub fn addresses(&self) -> Vec<String> {
+        std::iter::once(&self.email)
+            .chain(self.aliases.iter().map(|a| &a.email))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `email` is one of the account's addresses.
+    pub fn owns(&self, email: &str) -> bool {
+        self.email.eq_ignore_ascii_case(email)
+            || self
+                .aliases
+                .iter()
+                .any(|a| a.email.eq_ignore_ascii_case(email))
+    }
+
+    /// The name and address a message goes out from: the account's own, or
+    /// its alias `from`. `None` when `from` is not (or no longer) one of
+    /// its addresses: never another one in its place.
+    pub fn sender(&self, from: Option<&str>) -> Option<Address> {
+        let own = |email: &str, name: Option<&String>| Address {
+            name: Some(name.unwrap_or(&self.name).clone()),
+            email: email.to_owned(),
+        };
+        match from {
+            None => Some(own(&self.email, None)),
+            Some(from) if self.email.eq_ignore_ascii_case(from) => Some(own(&self.email, None)),
+            Some(from) => self
+                .aliases
+                .iter()
+                .find(|a| a.email.eq_ignore_ascii_case(from))
+                .map(|a| own(&a.email, a.name.as_ref().filter(|n| !n.is_empty()))),
+        }
+    }
+
+    /// The alias an answer to `message` goes out from: the one it was sent
+    /// to, or, for one of my own, sent from. `None`: the account's own
+    /// address, also when the message names both.
+    pub fn alias_for(&self, message: &MessageSummary) -> Option<String> {
+        let addressed: Vec<&Address> = if self.owns(&message.from.email) {
+            vec![&message.from]
+        } else {
+            message.to.iter().chain(&message.cc).collect()
+        };
+        let has = |email: &str| {
+            addressed
+                .iter()
+                .any(|a| a.email.eq_ignore_ascii_case(email))
+        };
+        if has(&self.email) {
+            return None;
+        }
+        self.aliases
+            .iter()
+            .find(|a| has(&a.email))
+            .map(|a| a.email.clone())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +319,7 @@ impl Preset {
         AccountConfig {
             carddav: None,
             caldav: None,
+            aliases: Vec::new(),
             sieve: None,
             auth: Default::default(),
             signature: String::new(),
@@ -271,6 +339,7 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
     AccountConfig {
         carddav: None,
         caldav: None,
+        aliases: Vec::new(),
         sieve: None,
         auth: Default::default(),
         signature: String::new(),
@@ -294,6 +363,49 @@ pub fn guess_config(name: &str, email: &str) -> AccountConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_go_out_from_the_address_written_to() {
+        let person = |email: &str| Address {
+            name: None,
+            email: email.into(),
+        };
+        let mut config = guess_config("Ada", "ada@example.org");
+        config.aliases = vec![person("shop@alias.example"), person("help@alias.example")];
+        let message = |from: &str, to: &[&str], cc: &[&str]| MessageSummary {
+            from: person(from),
+            to: to.iter().map(|e| person(e)).collect(),
+            cc: cc.iter().map(|e| person(e)).collect(),
+            ..crate::compose::tests::original()
+        };
+        let alias = |m: MessageSummary| config.alias_for(&m);
+        assert_eq!(
+            alias(message("bob@x.org", &["Shop@Alias.example"], &[])).as_deref(),
+            Some("shop@alias.example")
+        );
+        assert_eq!(
+            alias(message(
+                "bob@x.org",
+                &["eve@x.org"],
+                &["help@alias.example"]
+            ))
+            .as_deref(),
+            Some("help@alias.example")
+        );
+        // To the account itself, also beside an alias; or to neither (a list).
+        let both = ["shop@alias.example", "ada@example.org"];
+        assert_eq!(alias(message("bob@x.org", &both, &[])), None);
+        assert_eq!(alias(message("bob@x.org", &["list@x.org"], &[])), None);
+        // Going on from my own message: as it was sent.
+        assert_eq!(
+            alias(message("help@alias.example", &["bob@x.org"], &[])).as_deref(),
+            Some("help@alias.example")
+        );
+        assert_eq!(
+            alias(message("ada@example.org", &["shop@alias.example"], &[])),
+            None
+        );
+    }
 
     #[test]
     fn accounts_saved_with_a_protocol_still_load() {

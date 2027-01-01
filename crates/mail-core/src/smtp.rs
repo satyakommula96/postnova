@@ -24,12 +24,20 @@ pub fn build_with(
     out: &Outgoing,
     gpg: &crate::crypto::Gpg,
 ) -> Result<Message> {
-    let body = protect(content(out), out, &account.email, gpg)?;
-    let mut builder = headers(account, out)?.message_id(Some(new_message_id(&account.email)));
+    // Signed, announced and identified as the address it goes out from, so
+    // a message from an alias does not give the account's own away.
+    let me = account.sender(out.from.as_deref()).ok_or_else(|| {
+        Error::Message(format!(
+            "{} is no longer one of this account's addresses",
+            out.from.as_deref().unwrap_or_default()
+        ))
+    })?;
+    let body = protect(content(out), out, &me.email, gpg)?;
+    let mut builder = headers(&me, out)?.message_id(Some(new_message_id(&me.email)));
     // With a key of their own, the sender announces it (Autocrypt), so
     // replies can be encrypted without trading keys first.
-    if let Some(key) = gpg.own_public_key(&account.email) {
-        let value = crate::autocrypt::header_value(&account.email, &key);
+    if let Some(key) = gpg.own_public_key(&me.email) {
+        let value = crate::autocrypt::header_value(&me.email, &key);
         builder = builder.raw_header(
             lettre::message::header::HeaderValue::dangerous_new_pre_encoded(
                 lettre::message::header::HeaderName::new_from_ascii_str("Autocrypt"),
@@ -289,7 +297,15 @@ pub fn build_draft(account: &AccountConfig, out: &Outgoing, draft_id: &str) -> R
         .map_err(|e| Error::Message(format!("{}: {e}", account.email)))?;
     let envelope = lettre::address::Envelope::new(Some(me.clone()), vec![me])
         .map_err(|e| Error::Message(e.to_string()))?;
-    let builder = headers(account, out)?
+    // A draft keeps the address it was written from, even one removed since:
+    // it is asked about when the draft is opened again.
+    let sender = account
+        .sender(out.from.as_deref())
+        .unwrap_or_else(|| Address {
+            name: Some(account.name.clone()),
+            email: out.from.clone().unwrap_or_default(),
+        });
+    let builder = headers(&sender, out)?
         .message_id(Some(format!(
             "<{}>",
             draft_id.trim().trim_matches(['<', '>'])
@@ -299,12 +315,9 @@ pub fn build_draft(account: &AccountConfig, out: &Outgoing, draft_id: &str) -> R
     attach(builder, content(out))
 }
 
-fn headers(account: &AccountConfig, out: &Outgoing) -> Result<lettre::message::MessageBuilder> {
+fn headers(sender: &Address, out: &Outgoing) -> Result<lettre::message::MessageBuilder> {
     let mut builder = Message::builder()
-        .from(mailbox(&Address {
-            name: Some(account.name.clone()),
-            email: account.email.clone(),
-        })?)
+        .from(mailbox(sender)?)
         .subject(&out.subject);
     for a in &out.to {
         builder = builder.to(mailbox(a)?);
@@ -506,6 +519,50 @@ mod tests {
         let err = send(&account, &credential, &message).await.unwrap_err();
         assert!(err.is_retryable(), "{err}");
         assert!(!err.may_have_been_sent(), "{err}");
+    }
+
+    #[test]
+    fn a_message_from_an_alias_names_only_the_alias() {
+        let mut account = guess_config("Ada", "ada@example.org");
+        account.aliases = vec![
+            Address {
+                name: None,
+                email: "shop@alias.example".into(),
+            },
+            Address {
+                name: Some("Support".into()),
+                email: "help@alias.example".into(),
+            },
+        ];
+        let mut out = Outgoing {
+            from: Some("Shop@alias.example".into()),
+            to: vec![Address {
+                name: None,
+                email: "you@example.com".into(),
+            }],
+            ..Default::default()
+        };
+        let sent = |out: &Outgoing| {
+            let message = build(&account, out).unwrap();
+            let sender = message.envelope().from().unwrap().to_string();
+            (sender, String::from_utf8(message.formatted()).unwrap())
+        };
+        let (sender, raw) = sent(&out);
+        assert_eq!(sender, "shop@alias.example");
+        assert!(raw.contains("From: Ada <shop@alias.example>"), "{raw}");
+        assert!(!raw.contains("example.org"), "{raw}");
+        out.from = Some("help@alias.example".into());
+        assert!(sent(&out).1.contains("From: Support <help@alias.example>"));
+        out.from = None;
+        assert!(sent(&out).1.contains("From: Ada <ada@example.org>"));
+
+        // Removed since: refused, not sent from another address. Its draft
+        // still says where it was to come from.
+        out.from = Some("old@alias.example".into());
+        assert!(build(&account, &out).is_err());
+        let draft = build_draft(&account, &out, "1.draft@example.org").unwrap();
+        let raw = String::from_utf8(draft.formatted()).unwrap();
+        assert!(raw.contains("From: Ada <old@alias.example>"), "{raw}");
     }
 
     #[test]

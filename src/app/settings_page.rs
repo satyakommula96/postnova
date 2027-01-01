@@ -374,9 +374,44 @@ impl App {
                     .on_press(Message::SaveSignature)
                     .into(),
             ]));
-        widget::column::with_capacity(2)
+        // The accounts' other addresses, saved with Enter or the button.
+        let aliases = self.accounts.iter().fold(
+            widget::settings::section().title(fl!("aliases")),
+            |section, account| {
+                let id = account.id;
+                let edited = self.alias_edits.get(&id);
+                let text = edited.cloned().unwrap_or_else(|| {
+                    mail_core::compose::format_addresses(&account.config.aliases)
+                });
+                section.add(
+                    widget::column::with_capacity(2)
+                        .spacing(spacing.space_xxs)
+                        .push(widget::text::body(account.config.email.clone()))
+                        .push(
+                            widget::row::with_capacity(2)
+                                .spacing(spacing.space_xs)
+                                .align_y(Alignment::Center)
+                                .push(
+                                    widget::text_input(fl!("aliases-placeholder"), text)
+                                        .on_input(move |t| Message::AliasesEdit(id, t))
+                                        .on_submit(move |_| Message::SaveAliases(id))
+                                        .width(Length::Fill),
+                                )
+                                .push(widget::button::standard(fl!("save")).on_press_maybe(
+                                    edited.is_some().then_some(Message::SaveAliases(id)),
+                                )),
+                        ),
+                )
+            },
+        );
+        let aliases = widget::column::with_capacity(2)
+            .spacing(spacing.space_xxs)
+            .push(aliases)
+            .push(widget::text::caption(fl!("aliases-hint")));
+        widget::column::with_capacity(3)
             .spacing(spacing.space_m)
             .push(accounts)
+            .push(aliases)
             .push(signature)
             .into()
     }

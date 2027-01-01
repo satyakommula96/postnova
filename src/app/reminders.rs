@@ -173,10 +173,9 @@ impl App {
         let Some(account) = self.accounts.iter().find(|a| a.id == item.account) else {
             return false;
         };
-        item.attendees.iter().any(|a| {
-            a.address.email.eq_ignore_ascii_case(&account.config.email)
-                && a.status == PartStat::Declined
-        })
+        item.attendees
+            .iter()
+            .any(|a| account.config.owns(&a.address.email) && a.status == PartStat::Declined)
     }
 }
 

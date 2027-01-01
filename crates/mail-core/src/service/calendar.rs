@@ -31,13 +31,14 @@ impl MailService {
             .ok_or(Error::NotFound("meeting organizer"))?;
         let (account, _, _) = self.locate(id)?;
         let me = invite
-            .attendee(std::slice::from_ref(&account.config.email))
+            .attendee(&account.config.addresses())
             .map(|a| a.address.clone())
             .unwrap_or_else(|| Address {
                 name: Some(account.config.name.clone()).filter(|n| !n.is_empty()),
                 email: account.config.email.clone(),
             });
         let out = Outgoing {
+            from: account.config.owns(&me.email).then(|| me.email.clone()),
             to: vec![organizer],
             subject,
             text,

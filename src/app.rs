@@ -620,6 +620,8 @@ pub enum Message {
     /// A contact photo, as square RGBA pixels, for an address.
     PhotoLoaded(String, Option<Vec<u8>>),
     SignatureAccount(usize),
+    AliasesEdit(AccountId, String),
+    SaveAliases(AccountId),
     SignatureEdit(cosmic::iced::widget::text_editor::Action),
     SaveSignature,
     /// A draft was saved: its id, the result, and whether asked for.
@@ -754,6 +756,8 @@ pub struct App {
     signature_editor: cosmic::iced::widget::text_editor::Content,
     signature_account: usize,
     account_labels: Vec<String>,
+    /// The accounts' other addresses being edited in the settings.
+    alias_edits: HashMap<AccountId, String>,
     email_theme_labels: Vec<String>,
     remote_images_labels: Vec<String>,
     /// The choices of new-mail and reminder sound, in the pickers' order:

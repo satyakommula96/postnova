@@ -334,6 +334,8 @@ impl Unsubscribe {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Outgoing {
+    /// The account's alias it goes out from; its own address when `None`.
+    pub from: Option<String>,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,

@@ -253,13 +253,27 @@ fn editor_style(theme: &cosmic::Theme, _status: text_editor::Status) -> text_edi
     }
 }
 
+/// An address to send from, as listed under "From".
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sender {
+    /// Index of its account.
+    account: usize,
+    /// An alias of the account; its own address when `None`.
+    alias: Option<String>,
+    /// Not (or no longer) one of the account's addresses: a saved message
+    /// was written from it. Another must be picked before sending.
+    gone: bool,
+}
+
 pub struct Composer {
     title: String,
     /// Each account's signature, by account index.
     signatures: Vec<String>,
     account_ids: Vec<AccountId>,
-    account_labels: Vec<String>,
-    account: usize,
+    /// The addresses it can go out from, and the one chosen.
+    senders: Vec<Sender>,
+    sender_labels: Vec<String>,
+    sender: usize,
     to: String,
     cc: String,
     bcc: String,
@@ -487,15 +501,33 @@ impl Composer {
         if sign && let Some(signature) = signatures.get(account) {
             draft.body = compose::place_signature(&draft.body, "", signature);
         }
+        // Each account's own address, then its aliases.
+        let mut senders = Vec::new();
+        let mut sender_labels = Vec::new();
+        for (i, a) in accounts.iter().enumerate() {
+            let aliases = a.config.aliases.iter().map(|a| Some(a.email.clone()));
+            for alias in std::iter::once(None).chain(aliases) {
+                if let Some(shown) = a.config.sender(alias.as_deref()) {
+                    sender_labels.push(compose::format_address(&shown));
+                    senders.push(Sender {
+                        account: i,
+                        alias,
+                        gone: false,
+                    });
+                }
+            }
+        }
+        let sender = senders
+            .iter()
+            .position(|s| s.account == account)
+            .unwrap_or(0);
         Self {
             signatures,
             title,
             account_ids: accounts.iter().map(|a| a.id).collect(),
-            account_labels: accounts
-                .iter()
-                .map(|a| format!("{} <{}>", a.config.name, a.config.email))
-                .collect(),
-            account,
+            senders,
+            sender_labels,
+            sender,
             show_cc: !draft.cc.is_empty() || !draft.bcc.is_empty(),
             // Ending with a comma: every given address shows as a chip.
             to: chips(&draft.to),
@@ -553,12 +585,53 @@ impl Composer {
         from: AccountId,
         draft: Draft,
         draft_id: String,
+        sender: &str,
     ) -> Self {
         // A saved draft already has its signature.
         let mut composer = Self::build(fl!("edit-draft"), accounts, Some(from), draft, false);
         composer.draft_id = draft_id;
         composer.saved_at = Some(chrono::Local::now());
+        let own = accounts
+            .iter()
+            .any(|a| a.id == from && a.config.email.eq_ignore_ascii_case(sender));
+        composer.send_from((!own && !sender.is_empty()).then_some(sender));
         composer
+    }
+
+    /// Picks the account's alias to send from; `None` leaves its own
+    /// address. One the account does not have is shown as such, and is
+    /// not replaced by another without the user.
+    pub fn send_from(&mut self, alias: Option<&str>) {
+        let Some(alias) = alias else { return };
+        let Some(account) = self.senders.get(self.sender).map(|s| s.account) else {
+            return;
+        };
+        let known = self.senders.iter().position(|s| {
+            s.account == account
+                && s.alias
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(alias))
+        });
+        self.sender = known.unwrap_or_else(|| {
+            self.senders.push(Sender {
+                account,
+                alias: Some(alias.to_owned()),
+                gone: true,
+            });
+            self.sender_labels
+                .push(fl!("sender-removed", address = alias));
+            self.senders.len() - 1
+        });
+    }
+
+    /// The alias it goes out from, when not the account's own address.
+    pub fn alias(&self) -> Option<&str> {
+        self.senders.get(self.sender)?.alias.as_deref()
+    }
+
+    /// Index of the sending account.
+    fn account(&self) -> usize {
+        self.senders.get(self.sender).map_or(0, |s| s.account)
     }
 
     /// Reopens a message taken back from the outbox, as it was written
@@ -580,6 +653,7 @@ impl Composer {
             composer.draft_id = id;
             composer.saved_at = Some(chrono::Local::now());
         }
+        composer.send_from(out.from.as_deref());
         composer.attachments = out.attachments;
         composer.sign = out.sign;
         composer.encrypt = out.encrypt;
@@ -595,11 +669,12 @@ impl Composer {
         };
         let account = *self
             .account_ids
-            .get(self.account)
+            .get(self.account())
             .ok_or_else(|| fl!("error-no-account"))?;
         Ok((
             account,
             Outgoing {
+                from: self.alias().map(str::to_owned),
                 to: field(fl!("to"), &self.to)?,
                 cc: field(fl!("cc"), &self.cc)?,
                 bcc: field(fl!("bcc"), &self.bcc)?,
@@ -1022,7 +1097,7 @@ impl Composer {
 
     /// The account the message goes out from.
     pub fn account_id(&self) -> Option<AccountId> {
-        self.account_ids.get(self.account).copied()
+        self.account_ids.get(self.account()).copied()
     }
 
     /// Checks spelling with this from now on.
@@ -1149,15 +1224,19 @@ impl Composer {
                 // Swap the signature for the new account's.
                 let previous = self
                     .signatures
-                    .get(self.account)
+                    .get(self.account())
                     .cloned()
                     .unwrap_or_default();
-                let next = self.signatures.get(i).cloned().unwrap_or_default();
+                self.sender = i;
+                let next = self
+                    .signatures
+                    .get(self.account())
+                    .cloned()
+                    .unwrap_or_default();
                 if previous != next {
                     let body = compose::place_signature(&self.body.text(), &previous, &next);
                     self.body.set_text(&body);
                 }
-                self.account = i;
             }
             // The input holds only the address being typed; the chips
             // before it are kept.
@@ -1323,13 +1402,20 @@ impl Composer {
         if to.is_empty() && cc.is_empty() && bcc.is_empty() {
             return Err(fl!("error-no-recipients"));
         }
+        if let Some(gone) = self.senders.get(self.sender).filter(|s| s.gone) {
+            return Err(fl!(
+                "error-sender-removed",
+                address = gone.alias.clone().unwrap_or_default()
+            ));
+        }
         let account = *self
             .account_ids
-            .get(self.account)
+            .get(self.account())
             .ok_or_else(|| fl!("error-no-account"))?;
         Ok((
             account,
             Outgoing {
+                from: self.alias().map(str::to_owned),
                 to,
                 cc,
                 bcc,
@@ -1688,11 +1774,11 @@ impl Composer {
         let mut card = widget::column::with_capacity(12)
             .push(header)
             .push(divider());
-        if self.account_labels.len() > 1 {
+        if self.sender_labels.len() > 1 {
             card = card
                 .push(field_row(
                     fl!("from"),
-                    widget::dropdown(&self.account_labels, Some(self.account), Msg::Account).into(),
+                    widget::dropdown(&self.sender_labels, Some(self.sender), Msg::Account).into(),
                 ))
                 .push(divider());
         }
@@ -1989,6 +2075,43 @@ mod tests {
         c.begin_with("Sounds good!  ");
         assert_eq!(c.body.text(), "Sounds good!\n\n-- \nAda");
         assert!(c.dirty);
+    }
+
+    #[test]
+    fn a_draft_from_a_removed_alias_waits_for_another_address() {
+        let mut config = mail_core::config::guess_config("Ada", "ada@example.org");
+        config.signature = "Ada".into();
+        config.aliases = compose::parse_addresses("Shop <shop@alias.example>").unwrap();
+        let accounts = [Account {
+            id: 7,
+            config,
+            color: [0; 3],
+        }];
+        let saved = |sender: &str| {
+            let draft = compose::Draft {
+                to: compose::parse_addresses("bob@x.org").unwrap(),
+                ..Default::default()
+            };
+            Composer::from_saved(&accounts, 7, draft, "1".into(), sender)
+        };
+        let from = |c: &Composer| c.outgoing().map(|(_, out)| out.from);
+        assert_eq!(from(&saved("Ada@example.org")), Ok(None));
+        assert_eq!(
+            from(&saved("shop@alias.example")),
+            Ok(Some("shop@alias.example".into()))
+        );
+
+        let mut c = saved("old@alias.example");
+        assert!(c.outgoing().is_err());
+        // Saving it again keeps the address, so it is asked about again.
+        assert_eq!(
+            c.draft().unwrap().1.from.as_deref(),
+            Some("old@alias.example")
+        );
+        c.update(Msg::Account(1));
+        assert_eq!(from(&c), Ok(Some("shop@alias.example".into())));
+        c.update(Msg::Account(0));
+        assert_eq!(from(&c), Ok(None));
     }
 
     #[test]

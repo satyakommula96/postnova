@@ -24,6 +24,7 @@ fn config(port: u16) -> AccountConfig {
     AccountConfig {
         carddav: None,
         caldav: None,
+        aliases: Vec::new(),
         sieve: None,
         auth: Default::default(),
         signature: String::new(),

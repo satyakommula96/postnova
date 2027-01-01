@@ -75,6 +75,12 @@ impl App {
             Mailbox::Folder(f) => self.account_of_folder(f),
             _ => None,
         };
+        // Answered from the address it was sent to.
+        let alias_for = |m: &MessageSummary| {
+            let account = self.accounts.iter().find(|a| a.id == m.account_id)?;
+            account.config.alias_for(m)
+        };
+        let mut sender = None;
         let (title, from, draft) = match kind {
             ComposeKind::New => (
                 fl!("new-message"),
@@ -89,8 +95,9 @@ impl App {
                     .accounts
                     .iter()
                     .find(|a| a.id == m.account_id)
-                    .map(|a| a.config.email.clone())
+                    .map(|a| a.config.addresses())
                     .unwrap_or_default();
+                sender = alias_for(&m);
                 let title = if how == ReplyKind::All {
                     fl!("reply-all")
                 } else {
@@ -106,6 +113,7 @@ impl App {
                 let Some((m, _, text, html)) = original(latest(id)) else {
                     return;
                 };
+                sender = alias_for(&m);
                 (
                     fl!("forwarding"),
                     Some(m.account_id),
@@ -114,6 +122,7 @@ impl App {
             }
         };
         let mut composer = Composer::new(title, &self.accounts, from, draft);
+        composer.send_from(sender.as_deref());
         // Answering an encrypted message: the answer is encrypted too.
         if let ComposeKind::Reply(id, _) | ComposeKind::Forward(id) = kind {
             let id = latest(id);
