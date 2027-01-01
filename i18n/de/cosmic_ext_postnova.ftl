@@ -181,6 +181,7 @@ hide-sidebar = Ordner ausblenden
 code-copied = Code kopiert
 appearance = Erscheinungsbild
 compact-list = Kompakte Liste über die gesamte Breite
+rail-labels = Namen in der Navigationsleiste
 rendering = Ansicht wird erstellt…
 render-failed = Diese Nachricht konnte nicht dargestellt werden ({ $error }). Sie wird in der einfachen Ansicht angezeigt.
 remote-blocked = { $count ->

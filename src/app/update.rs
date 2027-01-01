@@ -489,6 +489,12 @@ impl App {
                 self.reload_messages();
             }
             Message::SetChatView(on) => return self.on_set_chat_view(on),
+            Message::SetRailLabels(on) => {
+                self.settings.rail_labels = on;
+                self.settings.save();
+                // The reader has more or less room.
+                return self.settle_width_later();
+            }
             Message::SetCompactList(on) => {
                 self.settings.compact_list = on;
                 self.settings.save();

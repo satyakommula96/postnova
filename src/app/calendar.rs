@@ -256,7 +256,7 @@ impl App {
                 } else {
                     self.settings.sidebar_width + super::SPLITTER
                 };
-                let used = super::layout::RAIL
+                let used = self.rail_width()
                     + sidebar
                     + 16.0
                     + 2.0 * f32::from(spacing.space_s)
@@ -488,7 +488,7 @@ impl App {
         let can_add = !self.writable_calendars().is_empty();
         // The calendar's own width: the window less the spaces bar, the
         // calendars beside it and the padding.
-        let mut room = self.window_width - super::layout::RAIL - 16.0;
+        let mut room = self.window_width - self.rail_width() - 16.0;
         if !self.core.is_condensed() && self.drawer.is_none() {
             room -= self.settings.sidebar_width + super::SPLITTER;
         }

@@ -591,6 +591,7 @@ pub enum Message {
     /// The reader width stopped changing (debounce generation).
     SettleWidth(u64),
     SetCompactList(bool),
+    SetRailLabels(bool),
     SetEmailTheme(usize),
     SetRemoteImages(usize),
     SetChatView(bool),

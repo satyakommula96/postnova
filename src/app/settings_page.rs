@@ -82,6 +82,10 @@ impl App {
         widget::settings::section()
             .title(fl!("appearance"))
             .add(widget::settings::item(
+                fl!("rail-labels"),
+                widget::toggler(self.settings.rail_labels).on_toggle(Message::SetRailLabels),
+            ))
+            .add(widget::settings::item(
                 fl!("compact-list"),
                 widget::toggler(self.settings.compact_list).on_toggle(Message::SetCompactList),
             ))
