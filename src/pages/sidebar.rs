@@ -52,6 +52,8 @@ pub struct SidebarData<'a> {
     pub folder_menu: Option<(Section, FolderId)>,
     /// The folder under the pointer.
     pub hovered: Option<(Section, FolderId)>,
+    /// The folder a conversation is being dragged over.
+    pub drop_over: Option<(Section, FolderId)>,
     /// Messages waiting in the outbox.
     pub queued: usize,
     /// Address-book and directory photos, by address: an account whose
@@ -293,7 +295,17 @@ fn with_menu<'a>(
     } else {
         widget::space::horizontal().into()
     };
+    // Lit up while a conversation is dragged over it.
+    let row = if d.drop_over == Some((section, id)) {
+        row.class(lifted_class(d.active == Mailbox::Folder(id)))
+    } else {
+        row
+    };
     let row = cosmic::iced::widget::stack(vec![row.into(), top]);
+    let row = widget::dnd_destination(row, vec![super::message_list::MESSAGE_MIME.into()])
+        .on_enter(move |_x, _y, _mimes| Message::DragOverFolder(section, id, true))
+        .on_leave(move || Message::DragOverFolder(section, id, false))
+        .on_finish(move |_mime, data, _action, _x, _y| Message::DroppedOnFolder(id, data));
     cosmic::iced::widget::mouse_area(row)
         .on_right_press(Message::ToggleFolderMenu(section, id))
         .on_enter(Message::HoverFolder(section, id, true))

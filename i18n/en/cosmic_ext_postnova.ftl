@@ -299,6 +299,8 @@ undo-junk = { $count ->
     [one] Moved to Junk
    *[other] { $count } conversations moved to Junk
 }
+dragged-conversations = { $count } conversations
+move-other-account = Mail can only be moved to a folder of its own account.
 undo-moved = { $count ->
     [one] Conversation moved
    *[other] { $count } conversations moved

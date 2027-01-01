@@ -734,6 +734,7 @@ impl App {
             filter: &self.folder_filter,
             folder_menu: self.folder_menu,
             hovered: self.hovered_folder,
+            drop_over: self.drop_over,
             queued: self.queued.len(),
             photos: &self.photos,
         };
