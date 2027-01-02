@@ -8,6 +8,7 @@ use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
 use mail_core::models::{Account, MessageId, MessageSummary};
 
+use super::lazy_rows::{Key, LazyRows};
 use super::sidebar::ONE_LINE;
 use crate::app::Message;
 use crate::fl;
@@ -130,7 +131,7 @@ const MAX_LABELS: usize = 2;
 pub fn view<'a>(
     messages: &'a [MessageSummary],
     selected: Option<MessageId>,
-    picked: &std::collections::HashSet<MessageId>,
+    picked: &'a std::collections::HashSet<MessageId>,
     accounts: &'a [Account],
     show_account: bool,
     searching: bool,
@@ -165,7 +166,23 @@ pub fn view<'a>(
         .into();
     }
 
-    let cards = messages.iter().flat_map(|m| {
+    // The replies of an open conversation are rows of their own.
+    let rows: Vec<(&'a MessageSummary, Option<usize>)> = messages
+        .iter()
+        .flat_map(|m| {
+            let replies = threads.and_then(|t| t.get(&m.id)).into_iter().flatten();
+            std::iter::once((m, None)).chain(replies.map(|(depth, reply)| (reply, Some(*depth))))
+        })
+        .collect();
+    let keys = rows
+        .iter()
+        .map(|(m, depth)| row_key(m.id, depth.is_some(), compact))
+        .collect();
+    let make = move |i: usize| -> Element<'a, Message> {
+        let (m, depth) = rows[i];
+        if let Some(depth) = depth {
+            return tree_row(m, depth, selected == Some(m.id), pictures);
+        }
         let account = show_account
             .then(|| accounts.iter().find(|a| a.id == m.account_id))
             .flatten()
@@ -242,32 +259,29 @@ pub fn view<'a>(
                 // Beside the pointer, wherever the row was taken hold of.
                 (icon, state, cosmic::iced::Vector::new(-12.0, -12.0))
             });
-        let mut rows: Vec<Element<'a, Message>> = vec![
-            widget::context_menu(item, menus.has(m.id).then(|| row_menu(m, snoozed_view)))
-                .on_open(Message::RowMenuOpen(Some(m.id)))
-                .on_close(Message::RowMenuOpen(None))
-                .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
-                .on_surface_action(Message::Surface)
-                .into(),
-        ];
-        for (depth, reply) in replies.into_iter().flatten() {
-            rows.push(tree_row(
-                reply,
-                *depth,
-                selected == Some(reply.id),
-                pictures,
-            ));
-        }
-        rows
-    });
+        widget::context_menu(item, menus.has(m.id).then(|| row_menu(m, snoozed_view)))
+            .on_open(Message::RowMenuOpen(Some(m.id)))
+            .on_close(Message::RowMenuOpen(None))
+            .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
+            .on_surface_action(Message::Surface)
+            .into()
+    };
 
     widget::scrollable(
-        widget::column::with_children(cards)
+        LazyRows::new(keys, make)
+            .keep(menus.open.map(|id| row_key(id, false, compact)))
             .spacing(spacing.space_xxs)
             .padding([spacing.space_xs, spacing.space_s]),
     )
     .height(Length::Fill)
     .into()
+}
+
+/// A row of the list. Cards, lines of the compact list and replies each
+/// have a height of their own.
+fn row_key(id: MessageId, reply: bool, compact: bool) -> Key<MessageId> {
+    let kind = if reply { 2 } else { u8::from(compact) };
+    Key { id, kind }
 }
 
 /// A conversation dragged out of the list, to drop on a folder. Only

@@ -73,6 +73,11 @@ features = [
     "xdg-portal",
 ]
 
+# Part of libcosmic, for widgets of our own to tell screen readers their
+# contents.
+[dependencies.iced_accessibility]
+git = "https://github.com/pop-os/libcosmic"
+
 [profile.release]
 lto = "thin"
 
