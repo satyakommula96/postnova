@@ -249,6 +249,28 @@ impl MailService {
         Ok(())
     }
 
+    /// Moves messages and looks into the folder they went to, so they are
+    /// listed there at once and not only after the next regular sync.
+    pub async fn move_and_show(&self, ids: &[MessageId], dest: Destination) -> Result<()> {
+        // Before the move: it forgets the messages.
+        let accounts: HashSet<AccountId> = self
+            .group(ids)?
+            .into_iter()
+            .map(|((account, _), _)| account)
+            .collect();
+        self.move_messages(ids, dest).await?;
+        for account in accounts {
+            let target = self.target_folder(account, dest)?;
+            // The move is done; a failed look is made up for by the next sync.
+            if let Some(target) = target
+                && let Err(e) = self.sync_only(account, &target).await
+            {
+                tracing::info!(account, "could not look into the folder moved to: {e}");
+            }
+        }
+        Ok(())
+    }
+
     /// Moves messages to Trash, or deletes them for good if they are
     /// already there or the account has no Trash.
     pub async fn delete_messages(&self, ids: &[MessageId]) -> Result<()> {
@@ -289,6 +311,18 @@ impl MailService {
         Ok((db.account(account)?, db.folder(folder)?))
     }
 
+    /// The folder of this account that `dest` means, if it has one.
+    fn target_folder(&self, account: AccountId, dest: Destination) -> Result<Option<Folder>> {
+        let role = match dest {
+            Destination::Folder(id) => return Ok(Some(locked(&self.db).folder(id)?)),
+            Destination::Inbox => FolderRole::Inbox,
+            Destination::Archive => FolderRole::Archive,
+            Destination::Junk => FolderRole::Junk,
+            Destination::Trash => FolderRole::Trash,
+        };
+        locked(&self.db).folder_by_role(account, role)
+    }
+
     pub(super) async fn move_group(
         &self,
         session: &mut Connection,
@@ -297,19 +331,7 @@ impl MailService {
         uids: &[u32],
         dest: Destination,
     ) -> Result<()> {
-        let role = match dest {
-            Destination::Inbox => Some(FolderRole::Inbox),
-            Destination::Archive => Some(FolderRole::Archive),
-            Destination::Junk => Some(FolderRole::Junk),
-            Destination::Trash => Some(FolderRole::Trash),
-            Destination::Folder(_) => None,
-        };
-        let target = match (dest, role) {
-            (Destination::Folder(id), _) => Some(locked(&self.db).folder(id)?),
-            (_, Some(role)) => locked(&self.db).folder_by_role(account.id, role)?,
-            _ => None,
-        };
-        let target = match target {
+        let target = match self.target_folder(account.id, dest)? {
             Some(t) if t.account_id != account.id => {
                 return Err(Error::NotFound("folder in this account"));
             }

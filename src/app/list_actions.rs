@@ -178,7 +178,7 @@ impl App {
         };
         cosmic::task::future(async move {
             let result = match pending.kind {
-                PendingKind::Move(dest) => service.move_messages(&pending.ids, dest).await,
+                PendingKind::Move(dest) => service.move_and_show(&pending.ids, dest).await,
                 PendingKind::Delete => service.delete_messages(&pending.ids).await,
                 PendingKind::MarkRead => service.set_unread_many(&pending.ids, false).await,
             };

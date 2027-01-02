@@ -198,7 +198,7 @@ async fn add_send_sync_read_flag() {
 
     // Archive creates the folder when missing and moves the message there.
     service
-        .move_messages(&[msg.id], Destination::Archive)
+        .move_and_show(&[msg.id], Destination::Archive)
         .await
         .unwrap();
     assert!(
@@ -208,7 +208,7 @@ async fn add_send_sync_read_flag() {
             .iter()
             .all(|m| m.subject != subject)
     );
-    service.sync_account(account.id).await.unwrap();
+    // Listed there at once, without another sync.
     let find = |role: FolderRole| {
         let folder = service
             .folders(account.id)
