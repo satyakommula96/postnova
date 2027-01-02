@@ -133,6 +133,50 @@ async fn dark_mode_inverts_lightness_but_keeps_images() {
 }
 
 #[tokio::test]
+async fn dark_mode_darkens_the_page_around_round_pictures() {
+    let renderer = Renderer::new();
+    let red = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let circle = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Ccircle cx='20' cy='20' r='20' fill='red'/%3E%3C/svg%3E";
+    let html = format!(
+        r#"<body style="margin:0"><img src="{red}" style="display:block;width:40px;height:40px;border-radius:50%"><img src="{circle}" style="display:block"></body>"#
+    );
+    let options = Options {
+        dark: true,
+        ..opts(false)
+    };
+    let page = renderer.render_all(11, html, options).await.unwrap();
+    for top in [0, 40] {
+        for (x, y) in [(0, 0), (39, 0), (0, 39), (39, 39), (3, 3)] {
+            let corner = pixel(&page, x, top + y);
+            assert!(corner[0] < 60, "corner {x},{y} at {top}: {corner:?}");
+        }
+        let middle = pixel(&page, 20, top + 20);
+        assert!(middle[0] > 200 && middle[1] < 60, "at {top}: {middle:?}");
+        // No light ring where the picture meets the page.
+        for x in 0..40 {
+            let edge = pixel(&page, x, top + 8);
+            assert!(edge[1] < 70, "ring at {x}, {top}: {edge:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn pictures_aligned_to_the_middle_sit_beside_their_text() {
+    let renderer = Renderer::new();
+    let red = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let mut heights = Vec::new();
+    for (key, align) in [(12, ""), (13, r#"align="middle""#)] {
+        let html = format!(
+            r#"<body style="margin:0"><div style="font-size:40px;line-height:40px">x<img src="{red}" {align} width="100" height="100"></div></body>"#
+        );
+        let page = renderer.render_all(key, html, opts(false)).await.unwrap();
+        heights.push(page.height);
+    }
+    // On the baseline, the picture makes the line taller than beside it.
+    assert!(heights[1] < heights[0], "{heights:?}");
+}
+
+#[tokio::test]
 async fn lines_under_cells_of_a_collapsed_table_are_drawn() {
     let renderer = Renderer::new();
     let cell = r#"<td style="border-bottom:2px solid #ff0000;height:20px;padding:0"></td>"#;

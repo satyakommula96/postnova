@@ -15,6 +15,9 @@ pub(crate) struct Picture {
     corners: Vec<Corner>,
     /// All of it is page decoration (see [`decoration`]).
     page: bool,
+    /// Its `border-radius` from the top left, clockwise, across and down,
+    /// in painted pixels: the page shows outside it.
+    radii: [(f32, f32); 4],
 }
 
 /// A patch in an image's corner, in the image's pixels: a box and, row
@@ -37,6 +40,9 @@ enum Shown {
     /// Where the page shows through, or blends into the picture along a
     /// patch's edge: darkened as the page is.
     Edge,
+    /// The picture with this much (of 255) of the white page through it:
+    /// its see-through edge.
+    Blend(u8),
 }
 
 impl Picture {
@@ -44,6 +50,11 @@ impl Picture {
     fn shows(&self, x: u32, y: u32) -> Shown {
         if self.page {
             return Shown::Edge;
+        }
+        match self.outside_radius(x, y) {
+            0 => {}
+            255 => return Shown::Edge,
+            page => return Shown::Blend(page),
         }
         if self.corners.is_empty() {
             return Shown::Picture;
@@ -62,6 +73,86 @@ impl Picture {
             })
             .unwrap_or(Shown::Picture)
     }
+
+    /// How much (of 255) of the painted pixel (x, y) is outside the
+    /// picture's rounded corners.
+    fn outside_radius(&self, x: u32, y: u32) -> u8 {
+        let (x0, y0, x1, y1) = self.rect;
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        // From each corner inwards.
+        let (left, top) = (x - x0 as f32, y - y0 as f32);
+        let (right, bottom) = (x1 as f32 - x, y1 as f32 - y);
+        [(left, top), (right, top), (right, bottom), (left, bottom)]
+            .into_iter()
+            .zip(self.radii)
+            .filter(|&((dx, dy), (rx, ry))| dx < rx && dy < ry)
+            .map(|((dx, dy), (rx, ry))| {
+                let out = ((rx - dx) / rx).hypot((ry - dy) / ry) - 1.0;
+                ((out * rx.min(ry) + 0.5).clamp(0.0, 1.0) * 255.0) as u8
+            })
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// An element's `border-radius` in painted pixels, as [`Picture::radii`],
+/// for its content box of `size`, inside borders and padding of `inset`.
+fn corner_radii(
+    node: &blitz_dom::Node,
+    inset: (f32, f32),
+    size: (f32, f32),
+    scale: f32,
+) -> [(f32, f32); 4] {
+    use style::values::computed::CSSPixelLength;
+    let Some(styles) = node.primary_styles() else {
+        return [(0.0, 0.0); 4];
+    };
+    let border = styles.get_border();
+    let whole = node.final_layout().size;
+    let radii = [
+        &border.border_top_left_radius,
+        &border.border_top_right_radius,
+        &border.border_bottom_right_radius,
+        &border.border_bottom_left_radius,
+    ]
+    .map(|r| {
+        (
+            r.0.width.0.resolve(CSSPixelLength::new(whole.width)).px() - inset.0,
+            r.0.height.0.resolve(CSSPixelLength::new(whole.height)).px() - inset.1,
+        )
+    })
+    .map(|(x, y)| (x.max(0.0), y.max(0.0)));
+    // Radii that do not fit next to each other all shrink alike.
+    let [a, b, c, d] = radii;
+    let fit = [
+        size.0 / (a.0 + b.0),
+        size.0 / (c.0 + d.0),
+        size.1 / (a.1 + d.1),
+        size.1 / (b.1 + c.1),
+    ]
+    .into_iter()
+    .filter(|f| f.is_finite())
+    .fold(1.0, f32::min);
+    radii.map(|(x, y)| (x * fit * scale, y * fit * scale))
+}
+
+/// The corners of an SVG picture that show the page, painted `width` x
+/// `height` to find them.
+fn svg_corners(svg: &blitz_dom::node::SvgImageData, width: u32, height: u32) -> Vec<Corner> {
+    let size = svg.tree.size();
+    if !(3..=1024).contains(&width) || !(3..=1024).contains(&height) {
+        return Vec::new();
+    }
+    let fit = kurbo::Affine::scale_non_uniform(
+        f64::from(width) / f64::from(size.width()),
+        f64::from(height) / f64::from(size.height()),
+    );
+    let pixels = anyrender::render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| anyrender_svg::render_svg_tree(scene, &svg.tree, fit),
+        width,
+        height,
+    );
+    page_corners(&pixels, width, height)
 }
 
 /// Patches of near-white or transparent pixels closed off in an image's
@@ -87,7 +178,7 @@ fn page_corners(data: &[u8], width: u32, height: u32) -> Vec<Corner> {
     };
     let light = |x: u32, y: u32| {
         let p = pixel(x, y);
-        p[3] < 128 || p[0].min(p[1]).min(p[2]) >= 150
+        p[0].min(p[1]).min(p[2]) >= 150
     };
     let mut corners = Vec::new();
     for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -147,7 +238,13 @@ fn page_corners(data: &[u8], width: u32, height: u32) -> Vec<Corner> {
             .collect();
         for (x, y) in page {
             for (nx, ny) in near(x, y) {
-                if bits[at(nx, ny)] == Shown::Picture && light(x0 + nx, y0 + ny) {
+                if bits[at(nx, ny)] != Shown::Picture {
+                    continue;
+                }
+                let alpha = pixel(x0 + nx, y0 + ny)[3];
+                if alpha < 240 {
+                    bits[at(nx, ny)] = Shown::Blend(255 - alpha);
+                } else if light(x0 + nx, y0 + ny) {
                     bits[at(nx, ny)] = Shown::Edge;
                 }
             }
@@ -227,6 +324,10 @@ pub(crate) fn picture_rects(doc: &BaseDocument, scale: f32) -> Vec<Picture> {
                         )
                     }
                 }
+                Some(blitz_dom::node::ImageData::Svg(svg)) => {
+                    let (w, h) = (px(size.width).max(1), px(size.height).max(1));
+                    (svg_corners(svg, w, h), false, (w, h))
+                }
                 _ => (Vec::new(), false, (1, 1)),
             };
             Some(Picture {
@@ -239,9 +340,15 @@ pub(crate) fn picture_rects(doc: &BaseDocument, scale: f32) -> Vec<Picture> {
                 size: image,
                 corners,
                 page,
+                radii: corner_radii(node, (left, top), (size.width, size.height), scale),
             })
         })
         .collect()
+}
+
+/// How bright a colour looks, of 255: green counts most, blue least.
+fn brightness([r, g, b]: [i32; 3]) -> i32 {
+    (54 * r + 183 * g + 19 * b) / 256
 }
 
 /// Inverts lightness while keeping hue and saturation, then maps it into a
@@ -253,6 +360,8 @@ pub(crate) fn darken(pixels: &mut [u8], width: u32, top: u32, height: u32, skip:
     // Then compress into [FLOOR, FLOOR + RANGE] so the page is not pure black.
     const FLOOR: i32 = 30;
     const RANGE_NUM: i32 = 200;
+    // How bright a colour that looked dark on white is made at least.
+    const READABLE: i32 = 130;
     let row_skips: Vec<&Picture> = skip
         .iter()
         .filter(|p| p.rect.3 > top && p.rect.1 < top + height)
@@ -275,13 +384,34 @@ pub(crate) fn darken(pixels: &mut [u8], width: u32, top: u32, height: u32, skip:
                 Some(Shown::Picture) => continue,
                 // The page drawn into a picture was white paper.
                 Some(Shown::Page) => px[..3].copy_from_slice(&[255, 255, 255]),
+                // White was blended in: dark paper takes its place.
+                Some(Shown::Blend(page)) => {
+                    let less = (255 - FLOOR) * i32::from(page) / 255;
+                    for c in &mut px[..3] {
+                        *c = (i32::from(*c) - less).max(0) as u8;
+                    }
+                    continue;
+                }
                 Some(Shown::Edge) | None => {}
             }
             let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
             let shift = 255 - r.max(g).max(b) - r.min(g).min(b);
-            for (c, v) in px[..3].iter_mut().zip([r, g, b]) {
-                let inverted = v + shift;
-                *c = (FLOOR + inverted * RANGE_NUM / 255).clamp(0, 255) as u8;
+            let mut inverted = [r + shift, g + shift, b + shift];
+            // The same lightness looks much darker in blue than in yellow:
+            // blue links would stay dark. What looked dark is lifted until
+            // it reads on the dark page.
+            // (Greys, most of a page, invert exactly.)
+            let short = if r == g && g == b {
+                0
+            } else {
+                (255 - brightness([r, g, b])).min(READABLE) - brightness(inverted)
+            };
+            if short > 0 {
+                let room = 255 - brightness(inverted);
+                inverted = inverted.map(|v| v + (255 - v) * short / room);
+            }
+            for (c, v) in px[..3].iter_mut().zip(inverted) {
+                *c = (FLOOR + v * RANGE_NUM / 255).clamp(0, 255) as u8;
             }
         }
     }
@@ -311,8 +441,28 @@ mod tests {
             size: (60, 30),
             corners: corners.to_vec(),
             page: false,
+            radii: [(0.0, 0.0); 4],
         };
         picture.shows(x, y)
+    }
+
+    #[test]
+    fn dark_colours_become_readable_on_the_dark_page() {
+        let dark = |[r, g, b]: [u8; 3]| {
+            let mut pixel = [r, g, b, 255];
+            darken(&mut pixel, 1, 0, 1, &[]);
+            [pixel[0], pixel[1], pixel[2]].map(i32::from)
+        };
+        // A browser's link blue, and others that are easily too dark.
+        for colour in [[0, 0, 238], [0, 0, 128], [17, 85, 204], [204, 0, 0]] {
+            let [r, g, b] = dark(colour);
+            assert!(brightness([r, g, b]) >= 125, "{colour:?}: {r} {g} {b}");
+        }
+        let [r, g, b] = dark([0, 0, 238]);
+        assert!(b > r + 60 && b > g + 60, "still blue: {r} {g} {b}");
+        // White paper and black text are as they were.
+        assert_eq!(dark([255, 255, 255]), [30, 30, 30]);
+        assert_eq!(dark([0, 0, 0]), [230, 230, 230]);
     }
 
     #[test]

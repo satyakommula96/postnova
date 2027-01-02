@@ -4424,6 +4424,7 @@ name = "mail-render"
 version = "0.6.0"
 dependencies = [
  "anyrender",
+ "anyrender_svg",
  "anyrender_vello_cpu",
  "base64 0.23.1",
  "blitz-dom",
@@ -4431,6 +4432,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "data-url",
+ "kurbo 0.13.1",
  "mail-core",
  "parley",
  "reqwest",
