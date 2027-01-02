@@ -13,6 +13,10 @@ impl MailService {
         locked(&self.db).folders(account)
     }
 
+    pub fn message(&self, id: MessageId) -> Result<MessageSummary> {
+        locked(&self.db).message(id)
+    }
+
     pub fn messages(&self, folder: FolderId, limit: usize) -> Result<Vec<MessageSummary>> {
         locked(&self.db).messages(folder, limit)
     }
@@ -340,38 +344,17 @@ impl MailService {
         Ok(ids.len())
     }
 
-    /// Writes the blocked senders into each account's server-side filter
-    /// (a Sieve script), so the server files their mail in Junk even while
-    /// Postnova is closed. The app's own rule stays for accounts whose
+    /// Writes the blocked senders and the rules into each account's
+    /// server-side filter (a Sieve script), so the server sorts new mail
+    /// even while Postnova is closed. The app does it for accounts whose
     /// server has no filters, or runs a script of the user's. Returns what
     /// became of it, account by account.
     pub async fn sync_filters(&self) -> Vec<(AccountId, Result<crate::sieve::Installed>)> {
-        let (accounts, blocked) = {
-            let db = locked(&self.db);
-            (
-                db.accounts().unwrap_or_default(),
-                db.blocked_senders().unwrap_or_default(),
-            )
-        };
+        let accounts = locked(&self.db).accounts().unwrap_or_default();
         let mut results = Vec::new();
         for account in accounts {
-            let result = self.install_filter(&account, &blocked).await;
             locked(&self.filters_checked).insert(account.id);
-            {
-                let mut active = locked(&self.server_filters);
-                if matches!(result, Ok(crate::sieve::Installed::Active)) {
-                    active.insert(account.id);
-                } else {
-                    active.remove(&account.id);
-                }
-            }
-            match &result {
-                Ok(installed) => {
-                    tracing::info!(account = account.id, ?installed, "server filter saved");
-                }
-                Err(e) => tracing::info!(account = account.id, "no server filter: {e}"),
-            }
-            results.push((account.id, result));
+            results.push((account.id, self.sync_filter(&account).await));
         }
         results
     }
@@ -382,36 +365,61 @@ impl MailService {
         if !locked(&self.filters_checked).insert(account.id) {
             return;
         }
-        let blocked = locked(&self.db).blocked_senders().unwrap_or_default();
-        if blocked.is_empty() {
-            return;
+        {
+            let db = locked(&self.db);
+            let rules = db.rules().unwrap_or_default();
+            if db.blocked_senders().unwrap_or_default().is_empty()
+                && !rules.iter().any(|r| r.account_id == account.id)
+            {
+                return;
+            }
         }
         let service = self.clone();
         let account = account.clone();
-        tokio::spawn(async move {
-            let result = service.install_filter(&account, &blocked).await;
-            let mut active = locked(&service.server_filters);
-            match result {
-                Ok(crate::sieve::Installed::Active) => {
-                    active.insert(account.id);
-                }
-                Ok(installed) => {
-                    tracing::info!(account = account.id, ?installed, "server filter saved");
-                    active.remove(&account.id);
-                }
-                Err(e) => {
-                    tracing::debug!(account = account.id, "no server filter: {e}");
-                    active.remove(&account.id);
-                }
-            }
-        });
+        tokio::spawn(async move { service.sync_filter(&account).await });
     }
 
-    async fn install_filter(
-        &self,
-        account: &Account,
-        blocked: &[String],
-    ) -> Result<crate::sieve::Installed> {
+    /// Writes one account's filter, and notes whether its server now sorts
+    /// the mail.
+    async fn sync_filter(&self, account: &Account) -> Result<crate::sieve::Installed> {
+        let result = self.install_filter(account).await;
+        match &result {
+            Ok(installed) => {
+                tracing::info!(account = account.id, ?installed, "server filter saved");
+            }
+            Err(e) => tracing::info!(account = account.id, "no server filter: {e}"),
+        }
+        self.set_server_filter(
+            account.id,
+            matches!(result, Ok(crate::sieve::Installed::Active)),
+        );
+        result
+    }
+
+    fn set_server_filter(&self, account: AccountId, active: bool) {
+        if active {
+            locked(&self.server_filters).insert(account);
+        } else {
+            locked(&self.server_filters).remove(&account);
+        }
+        // Remembered: mail is there before the server is asked next time.
+        if let Err(e) = locked(&self.db).set_server_filter(account, active) {
+            tracing::warn!("could not note a server filter: {e}");
+        }
+    }
+
+    /// No server has the latest filter: the app sorts the mail until it is
+    /// saved there.
+    pub(super) fn forget_server_filters(&self) {
+        let active: Vec<AccountId> = locked(&self.server_filters).iter().copied().collect();
+        for account in active {
+            self.set_server_filter(account, false);
+        }
+    }
+
+    async fn install_filter(&self, account: &Account) -> Result<crate::sieve::Installed> {
+        use crate::imap::decode_utf7;
+        use crate::sieve::Installed;
         // The big providers offer no ManageSieve; no need to ask.
         if account.config.sieve.is_none()
             && crate::config::preset_for_email(&account.config.email)
@@ -419,14 +427,46 @@ impl MailService {
         {
             return Err(Error::Message("the provider has no server filters".into()));
         }
-        let junk = locked(&self.db)
-            .folder_by_role(account.id, FolderRole::Junk)?
-            .map_or_else(|| "Junk".to_owned(), |f| f.path);
         let credential = self.credential(account).await?;
-        crate::sieve::install(&account.config, &credential, |special_use| {
-            crate::sieve::script(blocked, &junk, special_use)
+        // Sieve has folder names in UTF-8, IMAP in its own encoding.
+        let (blocked, junk, rules) = {
+            let db = locked(&self.db);
+            let junk = db
+                .folder_by_role(account.id, FolderRole::Junk)?
+                .map_or_else(|| "Junk".to_owned(), |f| decode_utf7(&f.path));
+            let mut rules = Vec::new();
+            for rule in db.rules()? {
+                if rule.account_id != account.id || !rule.works() {
+                    continue;
+                }
+                let folder = match rule.folder {
+                    Some(id) => Some(decode_utf7(&db.folder(id)?.path)),
+                    None => None,
+                };
+                rules.push(crate::sieve::ScriptRule {
+                    field: rule.field,
+                    text: rule.text,
+                    folder,
+                    mark_read: rule.mark_read,
+                    star: rule.star,
+                });
+            }
+            (db.blocked_senders()?, junk, rules)
+        };
+        let needs_flags = rules.iter().any(|r| r.mark_read || r.star);
+        let mut complete = true;
+        let installed = crate::sieve::install(&account.config, &credential, |known| {
+            complete = known.flags || !needs_flags;
+            // All the rules or none: with some of them, the server would
+            // move mail the app then could not mark.
+            let rules = if complete { rules.as_slice() } else { &[] };
+            crate::sieve::script(&blocked, rules, &junk, known)
         })
-        .await
+        .await?;
+        Ok(match installed {
+            Installed::Active if !complete => Installed::Partial,
+            other => other,
+        })
     }
 
     /// Lets a blocked sender's mail into the inbox again (what went to

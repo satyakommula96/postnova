@@ -146,6 +146,11 @@ impl Connection {
         imap::create_folder(&mut self.0, path).await
     }
 
+    /// Creates a folder called `name` beside the others; returns its path.
+    pub async fn new_folder(&mut self, name: &str) -> Result<String> {
+        imap::new_folder(&mut self.0, name).await
+    }
+
     /// Renames a folder; returns its new path and the server's separator.
     pub async fn rename_folder(
         &mut self,

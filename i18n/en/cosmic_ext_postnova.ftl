@@ -244,6 +244,35 @@ snooze-tomorrow = Snooze until tomorrow
 snooze-next-week = Snooze until next week
 snoozed-until = Snoozed until { $when }: it comes back to the top of the list then.
 snooze-failed = Could not snooze: { $error }
+rules = Rules
+rules-none = No rules yet. A rule can move, mark as read or star new mail as it arrives.
+rules-hint = The first rule that fits a message applies. Rules sort the mail that arrives from now on, each message once: what you move back to the inbox stays there. Mail servers that take filters sort it even while Postnova is closed; for others, such as Gmail, Postnova does it while it runs.
+rule-new = New rule
+rule-edit = Edit rule
+rule-from-message = Create rule…
+rule-account = Account
+rule-to = To or Cc
+rule-contains = contains
+rule-text = Name, address or words
+rule-folder = Move to
+rule-stay = Leave in the inbox
+rule-new-folder = New folder or label…
+rule-new-folder-name = Name of the new folder or label
+rule-mark-read = Mark as read
+rule-star = Star
+rule-when-from = From contains “{ $text }”
+rule-when-to = To or Cc contains “{ $text }”
+rule-when-subject = Subject contains “{ $text }”
+rule-moves = Move to { $folder }
+rule-folder-gone = Its folder is gone: edit it to choose another
+rule-run = Run on inbox
+rule-run-now = Run now
+rule-run-count = { $count ->
+    [0] No message in the inbox would change
+    [one] 1 message in the inbox will change
+   *[other] { $count } messages in the inbox will change
+}
+rule-failed = Could not save the rule: { $error }
 blocked-senders = Blocked senders
 blocked-senders-none = Nobody is blocked. Block a sender from a message's menu: their mail then goes to Junk.
 unblock = Unblock

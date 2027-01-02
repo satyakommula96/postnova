@@ -164,6 +164,7 @@ use flags::*;
 use layout::*;
 use reading::*;
 pub use reminders::{RemindMsg, SNOOZE_MINUTES};
+pub use rules::RuleMsg;
 use sending::*;
 
 mod accounts;
@@ -183,6 +184,7 @@ mod panels;
 mod reading;
 mod reminders;
 mod rendering;
+mod rules;
 mod sending;
 mod settings_page;
 mod spelling;
@@ -341,6 +343,8 @@ pub enum Message {
     /// Send this sender's mail to Junk, now and from now on.
     BlockSender(String),
     UnblockSender(String),
+    /// Rules for new mail.
+    Rule(rules::RuleMsg),
     /// The servers' filters have the blocked senders.
     FiltersSynced,
     SenderBlocked(String, Result<usize, String>),
@@ -647,6 +651,10 @@ pub struct App {
     snoozed: u32,
     /// Blocked senders (addresses and `@domain`s), for the settings.
     blocked: Vec<String>,
+    rules: Vec<mail_core::models::Rule>,
+    rule_editor: Option<rules::RuleEditor>,
+    /// A rule about to run on these messages, once the user says so.
+    rule_run: Option<(mail_core::models::RuleId, Vec<MessageId>)>,
     messages: Vec<MessageSummary>,
     /// The conversation head selected in the list.
     selected: Option<MessageId>,

@@ -1064,6 +1064,44 @@ pub async fn create_folder(session: &mut Session, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Creates a folder called `name` beside the account's others; returns
+/// its path.
+pub async fn new_folder(session: &mut Session, name: &str) -> Result<String> {
+    let listed: Vec<_> = session
+        .list(Some(""), Some("*"))
+        .await?
+        .try_collect()
+        .await?;
+    let separator = listed
+        .iter()
+        .find_map(|n| n.delimiter().filter(|d| !d.is_empty()));
+    let paths: Vec<&str> = listed.iter().map(|n| n.name()).collect();
+    let path = new_path(&paths, name, separator)?;
+    create_folder(session, &path).await?;
+    Ok(path)
+}
+
+/// The path for a new folder called `name`, given the paths there are.
+fn new_path(paths: &[&str], name: &str, separator: Option<&str>) -> Result<String> {
+    // Some servers keep every folder inside the inbox, and allow none
+    // beside it.
+    let inside = separator.map(|s| format!("INBOX{s}")).filter(|inbox| {
+        let mut others = paths
+            .iter()
+            .filter(|p| !p.eq_ignore_ascii_case("INBOX"))
+            .peekable();
+        others.peek().is_some() && others.all(|p| p.starts_with(inbox.as_str()))
+    });
+    let path = renamed(&inside.unwrap_or_default(), name, separator)?;
+    if paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+        return Err(Error::Folder(format!(
+            "there is already a folder called “{}”",
+            name.trim()
+        )));
+    }
+    Ok(path)
+}
+
 /// Deletes a folder on the server. The session leaves it first: some
 /// servers refuse to delete the selected folder.
 pub async fn delete_folder(session: &mut Session, path: &str) -> Result<()> {
@@ -1260,7 +1298,7 @@ pub fn decode_utf7(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Replies, decode_utf7, encode_utf7, moved_path, refused_login, renamed};
+    use super::{Replies, decode_utf7, encode_utf7, moved_path, new_path, refused_login, renamed};
 
     #[test]
     fn a_login_refused_for_too_many_connections_is_not_a_wrong_password() {
@@ -1367,6 +1405,22 @@ mod tests {
         let mut fetch = b"* 1 FETCH (BODY[] {5}\r\nhello)\r\n".to_vec();
         fetch.extend_from_slice(b"A4 NO [EXPUNGEISSUED] some messages were expunged\r\n");
         assert!(replies(&[&fetch]).is_some());
+    }
+
+    #[test]
+    fn a_new_folder_goes_beside_the_others() {
+        let path = |paths: &[&str], name, separator| new_path(paths, name, separator).ok();
+        let gmail = ["INBOX", "[Gmail]/Sent Mail", "Work"];
+        assert_eq!(path(&gmail, " Käufe ", Some("/")), Some("K&AOQ-ufe".into()));
+        // Where the folders are inside the inbox, so is the new one.
+        let inside = ["INBOX", "INBOX.Sent", "INBOX.Work"];
+        assert_eq!(path(&inside, "Shop", Some(".")), Some("INBOX.Shop".into()));
+        assert_eq!(path(&["INBOX"], "Shop", Some(".")), Some("Shop".into()));
+        assert_eq!(path(&["INBOX"], "Shop", None), Some("Shop".into()));
+        // One there already, no name, or a name that means a folder inside.
+        for name in ["work", "Inbox", " ", "a/b"] {
+            assert_eq!(path(&gmail, name, Some("/")), None, "{name}");
+        }
     }
 
     #[test]

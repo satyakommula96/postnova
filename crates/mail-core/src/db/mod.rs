@@ -10,6 +10,7 @@ mod folders;
 mod lists;
 mod offline;
 mod outbox;
+mod rules;
 mod schema;
 mod search;
 mod senders;

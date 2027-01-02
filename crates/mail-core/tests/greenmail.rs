@@ -1342,6 +1342,115 @@ async fn blocked_senders_are_filtered_on_the_server() {
     assert!(arrived, "unblocked mail reaches the inbox");
 }
 
+/// A rule moves new mail as it arrives, once: put back into the inbox, it
+/// stays. Where the server takes filters it does the sorting itself, which
+/// another client without the rule sees.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GreenMail server"]
+async fn rules_sort_new_mail_once() {
+    use mail_core::models::{Rule, RuleField};
+    use mail_core::service::Destination;
+    let on_server = std::env::var_os("MAIL_TEST_SIEVE_PORT").is_some();
+    mailbox("rules");
+    let (s, a) = new_service().await;
+    let plain = uniq("Rules");
+    s.sync_account(a).await.unwrap();
+    let folder = s.create_folder(a, &plain).await.unwrap();
+    let listed = s.folders(a).unwrap();
+    assert!(listed.iter().any(|f| f.id == folder && f.name == plain));
+    assert!(
+        s.create_folder(a, &plain).await.is_err(),
+        "there is one already"
+    );
+    // A name that IMAP and Sieve write differently.
+    let name = uniq("Käufe");
+    s.rename_folder(folder, &name).await.unwrap();
+    let word = uniq("receipt");
+    let old = format!("old {word}");
+    s.send(a, to_me(&old)).await.unwrap();
+    assert!(find_in_inbox(&s, a, &old).await.is_some());
+
+    s.save_rule(&Rule {
+        account_id: a,
+        field: RuleField::Subject,
+        text: word.to_uppercase(),
+        moves: true,
+        folder: Some(folder),
+        mark_read: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let rule = s.rules().unwrap().remove(0).id;
+
+    let new = format!("new {word}");
+    s.send(a, to_me(&new)).await.unwrap();
+    let sorted = |subject: String| {
+        let s = s.clone();
+        async move {
+            for _ in 0..20 {
+                s.sync_account(a).await.unwrap();
+                let messages = s.messages(folder, 200).unwrap();
+                if let Some(m) = messages.into_iter().find(|m| m.subject == subject) {
+                    return Some(m);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            None
+        }
+    };
+    let moved = sorted(new.clone()).await.expect("the new mail was moved");
+    assert!(!moved.unread, "and marked read");
+    assert!(find_in_inbox(&s, a, &new).await.is_none());
+    // Mail from before the rule is left alone.
+    assert!(find_in_inbox(&s, a, &old).await.is_some());
+
+    // Back in the inbox, and unread: it stays.
+    s.set_unread_many(&[moved.id], true).await.unwrap();
+    s.move_messages(&[moved.id], Destination::Inbox)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        s.sync_account(a).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    assert!(find_in_inbox(&s, a, &new).await.is_some(), "put back");
+
+    // Run on the inbox: both, once the user asks for it.
+    let matches = s.rule_matches(rule).unwrap();
+    assert_eq!(matches.len(), 2);
+    s.run_rule(rule, &matches).await.unwrap();
+    assert!(s.rule_matches(rule).unwrap().is_empty());
+    assert!(sorted(old).await.is_some());
+
+    if on_server {
+        // Another client has no rule: the server did it.
+        let subject = format!("closed {word}");
+        let (other, b) = new_service().await;
+        s.send(a, to_me(&subject)).await.unwrap();
+        other.sync_account(b).await.unwrap();
+        let there = other
+            .folders(b)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name == name)
+            .expect("the folder")
+            .id;
+        let mut found = false;
+        for _ in 0..20 {
+            other.sync_account(b).await.unwrap();
+            let messages = other.messages(there, 200).unwrap();
+            if messages.iter().any(|m| m.subject == subject && !m.unread) {
+                found = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert!(found, "sorted by the server");
+    }
+    s.delete_rule(rule).await.unwrap();
+}
+
 /// Contacts from the account's address book (CardDAV) are suggested when
 /// writing, and follow changes made by another app.
 #[tokio::test(flavor = "multi_thread")]

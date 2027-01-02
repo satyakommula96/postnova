@@ -21,7 +21,7 @@ smtp_port=${SMTP_PORT:-3025}
 http_port=${HTTP_PORT:-18080}
 sieve_port=${SIEVE_PORT:-34190}
 admin=admin:test-admin-password
-read -ra users <<<"${USERS:-me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking sieve queued bridge}"
+read -ra users <<<"${USERS:-me add idle drafts outbox offline search invite older unicode attach others online replies folders blocking sieve rules queued bridge}"
 password=${PASSWORD:-secret}
 domain_name=${DOMAIN:-example.org}
 

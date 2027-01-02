@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 use crate::config::{AccountConfig, Security, ServerConfig};
 use crate::error::{Error, Result};
 use crate::imap::Credential;
+use crate::models::RuleField;
 
 /// The name of Postnova's script on the server.
 pub const SCRIPT_NAME: &str = "postnova";
@@ -32,6 +33,8 @@ const MAX_LITERAL: usize = 1 << 20;
 pub enum Installed {
     /// Saved and active: the server files the mail.
     Active,
+    /// Saved and active, but the server cannot do all of it (set flags).
+    Partial,
     /// Saved, but another script is active, so it does nothing.
     Inactive,
 }
@@ -50,13 +53,39 @@ pub fn server(config: &AccountConfig) -> ServerConfig {
     })
 }
 
+/// The Sieve extensions of a server that Postnova's script uses.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extensions {
+    /// Folders by their use, such as Junk (RFC 8579).
+    pub special_use: bool,
+    /// Marking mail read or starred (RFC 5232).
+    pub flags: bool,
+}
+
+/// A rule as the script needs it: its folder by name.
+#[derive(Debug, Clone)]
+pub struct ScriptRule {
+    pub field: RuleField,
+    pub text: String,
+    /// The folder's path, in UTF-8.
+    pub folder: Option<String>,
+    pub mark_read: bool,
+    pub star: bool,
+}
+
 /// Postnova's script: mail from `blocked` senders (addresses, or
 /// `@domain`) goes to the Junk folder, `junk`; with `special_use`, to
-/// whichever folder the server marks as Junk (RFC 8579).
-pub fn script(blocked: &[String], junk: &str, special_use: bool) -> String {
+/// whichever folder the server marks as Junk. Other mail goes through the
+/// `rules`, the first that fits.
+pub fn script(
+    blocked: &[String],
+    rules: &[ScriptRule],
+    junk: &str,
+    Extensions { special_use, flags }: Extensions,
+) -> String {
     let mut out = String::from(
-        "# Written by Postnova: mail from senders blocked there goes to Junk.\n\
-         # Postnova replaces this script whenever its blocked senders change.\n",
+        "# Written by Postnova: its blocked senders and its rules for new mail.\n\
+         # Postnova replaces this script whenever they change.\n",
     );
     // A lone CR or LF is not allowed in a Sieve string, and the server
     // would refuse the whole script: control characters are dropped.
@@ -78,7 +107,8 @@ pub fn script(blocked: &[String], junk: &str, special_use: bool) -> String {
         .filter_map(|p| p.strip_prefix('@'))
         .filter(|d| !d.is_empty())
         .collect();
-    if addresses.is_empty() && domains.is_empty() {
+    let blocks = !(addresses.is_empty() && domains.is_empty());
+    if !blocks && rules.is_empty() {
         return out;
     }
     let mut tests = Vec::new();
@@ -88,23 +118,46 @@ pub fn script(blocked: &[String], junk: &str, special_use: bool) -> String {
     if !domains.is_empty() {
         tests.push(format!("address :domain :is \"from\" {}", list(&domains)));
     }
-    let (require, fileinto) = if special_use {
-        (
-            "require [\"fileinto\", \"special-use\"];",
-            format!("fileinto :specialuse \"\\\\Junk\" {};", quote(junk)),
-        )
-    } else {
-        (
-            "require [\"fileinto\"];",
-            format!("fileinto {};", quote(junk)),
-        )
-    };
-    out.push_str(require);
-    out.push('\n');
-    out.push_str(&format!(
-        "if anyof ({}) {{\n    {fileinto}\n    stop;\n}}\n",
-        tests.join(", ")
-    ));
+    let mut require = vec!["fileinto"];
+    if blocks && special_use {
+        require.push("special-use");
+    }
+    if flags && rules.iter().any(|r| r.mark_read || r.star) {
+        require.push("imap4flags");
+    }
+    out.push_str(&format!("require {};\n", list(&require)));
+    if blocks {
+        let fileinto = if special_use {
+            format!("fileinto :specialuse \"\\\\Junk\" {};", quote(junk))
+        } else {
+            format!("fileinto {};", quote(junk))
+        };
+        out.push_str(&format!(
+            "if anyof ({}) {{\n    {fileinto}\n    stop;\n}}\n",
+            tests.join(", ")
+        ));
+    }
+    for rule in rules {
+        let header = match rule.field {
+            RuleField::From => "\"from\"",
+            RuleField::To => "[\"to\", \"cc\"]",
+            RuleField::Subject => "\"subject\"",
+        };
+        out.push_str(&format!(
+            "if header :contains {header} {} {{\n",
+            quote(&rule.text)
+        ));
+        if flags && rule.mark_read {
+            out.push_str("    addflag \"\\\\Seen\";\n");
+        }
+        if flags && rule.star {
+            out.push_str("    addflag \"\\\\Flagged\";\n");
+        }
+        if let Some(folder) = &rule.folder {
+            out.push_str(&format!("    fileinto {};\n", quote(folder)));
+        }
+        out.push_str("    stop;\n}\n");
+    }
     out
 }
 
@@ -324,12 +377,12 @@ fn quoted_strings(line: &str) -> Vec<String> {
 }
 
 /// Puts Postnova's script on the account's ManageSieve server, and makes
-/// it active when no other script is. `script_for` gets whether the server
-/// knows the `special-use` extension.
+/// it active when no other script is. `script_for` gets what the server
+/// knows.
 pub async fn install(
     config: &AccountConfig,
     credential: &Credential,
-    script_for: impl FnOnce(bool) -> String,
+    script_for: impl FnOnce(Extensions) -> String,
 ) -> Result<Installed> {
     let server = server(config);
     tokio::time::timeout(TIMEOUT, async {
@@ -345,13 +398,18 @@ async fn put_script<S: Stream>(
     client: &mut Client<S>,
     username: &str,
     credential: &Credential,
-    script_for: impl FnOnce(bool) -> String,
+    script_for: impl FnOnce(Extensions) -> String,
 ) -> Result<Installed> {
     client.login(username, credential).await?;
-    let special_use = client
-        .capability("SIEVE")
-        .is_some_and(|s| s.split_whitespace().any(|e| e == "special-use"));
-    client.put(SCRIPT_NAME, &script_for(special_use)).await?;
+    let extensions = {
+        let listed = client.capability("SIEVE").unwrap_or_default();
+        let knows = |extension| listed.split_whitespace().any(|e| e == extension);
+        Extensions {
+            special_use: knows("special-use"),
+            flags: knows("imap4flags"),
+        }
+    };
+    client.put(SCRIPT_NAME, &script_for(extensions)).await?;
     let (_, active) = client.list().await?;
     let installed = match active.as_deref() {
         Some(SCRIPT_NAME) => Installed::Active,
@@ -421,8 +479,8 @@ mod tests {
         let (mut client, task) = fake_server(replies);
         let greeting = client.response().await.unwrap();
         client.read_capabilities(&greeting);
-        let result = put_script(&mut client, "me@example.org", &credential, |special| {
-            format!("# special-use: {special}\n")
+        let result = put_script(&mut client, "me@example.org", &credential, |known| {
+            format!("# special-use: {}\n", known.special_use)
         })
         .await;
         drop(client);
@@ -550,28 +608,81 @@ mod tests {
             "@junk.example".to_owned(),
             "odd\"name@x.org".to_owned(),
         ];
+        let special_use = Extensions {
+            special_use: true,
+            flags: false,
+        };
         assert_eq!(
-            script(&blocked, "Junk Mail", true),
-            "# Written by Postnova: mail from senders blocked there goes to Junk.\n\
-             # Postnova replaces this script whenever its blocked senders change.\n\
+            script(&blocked, &[], "Junk Mail", special_use),
+            "# Written by Postnova: its blocked senders and its rules for new mail.\n\
+             # Postnova replaces this script whenever they change.\n\
              require [\"fileinto\", \"special-use\"];\n\
              if anyof (address :is \"from\" [\"spam@example.com\", \"odd\\\"name@x.org\"], \
              address :domain :is \"from\" [\"junk.example\"]) {\n    \
              fileinto :specialuse \"\\\\Junk\" \"Junk Mail\";\n    stop;\n}\n"
         );
-        assert!(script(&blocked, "Junk", false).contains("fileinto \"Junk\";"));
+        assert!(
+            script(&blocked, &[], "Junk", Extensions::default()).contains("fileinto \"Junk\";")
+        );
         // Nothing blocked: comments only, which do nothing.
         assert!(
-            script(&[], "Junk", true)
+            script(&[], &[], "Junk", special_use)
                 .lines()
                 .all(|l| l.starts_with('#'))
         );
     }
 
     #[test]
+    fn rules_follow_the_blocked_senders() {
+        let rule = |field, text: &str| ScriptRule {
+            field,
+            text: text.into(),
+            folder: None,
+            mark_read: false,
+            star: false,
+        };
+        let rules = [
+            ScriptRule {
+                folder: Some("Käufe/Receipts".into()),
+                mark_read: true,
+                ..rule(RuleField::From, "shop")
+            },
+            ScriptRule {
+                star: true,
+                ..rule(RuleField::To, "say \"hi\"")
+            },
+        ];
+        let flags = Extensions {
+            special_use: true,
+            flags: true,
+        };
+        let s = script(&[], &rules, "Junk", flags);
+        let body: Vec<&str> = s.lines().skip(2).collect();
+        assert_eq!(
+            body.join("\n"),
+            "require [\"fileinto\", \"imap4flags\"];\n\
+             if header :contains \"from\" \"shop\" {\n    \
+             addflag \"\\\\Seen\";\n    \
+             fileinto \"Käufe/Receipts\";\n    stop;\n}\n\
+             if header :contains [\"to\", \"cc\"] \"say \\\"hi\\\"\" {\n    \
+             addflag \"\\\\Flagged\";\n    stop;\n}"
+        );
+        // Blocked senders come first, and a server that cannot set flags
+        // is not asked to.
+        let s = script(
+            &["spam@x.org".into()],
+            &rules,
+            "Junk",
+            Extensions::default(),
+        );
+        assert!(s.find("spam@x.org") < s.find("shop"), "{s}");
+        assert!(!s.contains("flag"), "{s}");
+    }
+
+    #[test]
     fn line_breaks_in_a_blocked_sender_are_dropped() {
         let blocked = vec!["a\r\nb@x.org".to_owned(), "@bad\n.example".to_owned()];
-        let s = script(&blocked, "Junk", true);
+        let s = script(&blocked, &[], "Junk", Extensions::default());
         assert!(s.contains("[\"ab@x.org\"]"), "{s}");
         assert!(s.contains("[\"bad.example\"]"), "{s}");
         assert!(!s.contains('\r'));

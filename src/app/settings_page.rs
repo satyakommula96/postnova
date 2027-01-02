@@ -13,16 +13,18 @@ pub enum SettingsTab {
     Notifications,
     Privacy,
     Accounts,
+    Rules,
     Shortcuts,
     About,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::Notifications,
         Self::Privacy,
         Self::Accounts,
+        Self::Rules,
         Self::Shortcuts,
         Self::About,
     ];
@@ -33,6 +35,7 @@ impl SettingsTab {
             Self::Notifications => fl!("notifications"),
             Self::Privacy => fl!("settings-privacy"),
             Self::Accounts => fl!("accounts"),
+            Self::Rules => fl!("rules"),
             Self::Shortcuts => fl!("keyboard-shortcuts"),
             Self::About => fl!("about"),
         }
@@ -47,6 +50,7 @@ impl App {
             SettingsTab::Notifications => self.notification_settings(),
             SettingsTab::Privacy => self.privacy_settings(),
             SettingsTab::Accounts => self.account_settings(),
+            SettingsTab::Rules => self.rule_settings(),
             SettingsTab::Shortcuts => shortcuts_list(),
             SettingsTab::About => {
                 widget::about(&self.about, |url| Message::OpenLink(url.to_owned()))
@@ -74,7 +78,16 @@ impl App {
                 .row_spacing(cosmic::theme::spacing().space_xxs)
                 .column_spacing(cosmic::theme::spacing().space_xxs),
             )
-            .push(widget::scrollable(page).height(Length::Fixed(460.0)))
+            .push(
+                // The space on the right keeps the scrollbar off the page.
+                widget::scrollable(widget::container(page).padding([
+                    0,
+                    cosmic::theme::spacing().space_s,
+                    0,
+                    0,
+                ]))
+                .height(Length::Fixed(460.0)),
+            )
             .into()
     }
 

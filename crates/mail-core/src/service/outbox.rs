@@ -397,11 +397,16 @@ impl MailService {
             None => {}
             Some(_) => return Ok(()),
         }
+        let quiet = if folder.role == Some(FolderRole::Inbox) {
+            self.sort_new_mail(account, folder)?
+        } else {
+            Default::default()
+        };
         if new > 0 && !first_sync {
             let mut fresh: Vec<MessageSummary> = self
                 .messages(folder.id, new)?
                 .into_iter()
-                .filter(|m| m.unread)
+                .filter(|m| m.unread && !quiet.contains(&m.id))
                 .collect();
             // Blocked senders' new mail goes to Junk, without a notice:
             // here, when the server does not do it itself.

@@ -550,7 +550,7 @@ pub fn parse_addresses(input: &str) -> Result<Vec<Address>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -573,7 +573,7 @@ mod tests {
     }
     use chrono::Utc;
 
-    fn original() -> MessageSummary {
+    pub(crate) fn original() -> MessageSummary {
         MessageSummary {
             id: 1,
             account_id: 1,

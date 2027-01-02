@@ -11,6 +11,7 @@ mod messages;
 mod offline;
 mod outbox;
 mod push;
+mod rules;
 mod sync;
 
 use crate::locked;
@@ -155,8 +156,8 @@ pub struct MailService {
     wkd_tried: Arc<Mutex<std::collections::HashSet<String>>>,
     /// When each account's address books were last synced.
     contacts_synced: Arc<Mutex<HashMap<AccountId, Instant>>>,
-    /// Accounts whose server files blocked senders' mail itself (Postnova's
-    /// Sieve script is active): the app's own rule leaves them alone.
+    /// Accounts whose server sorts new mail itself (Postnova's Sieve
+    /// script is active, with every rule): the app leaves it alone.
     server_filters: Arc<Mutex<std::collections::HashSet<AccountId>>>,
     /// Accounts whose server filter was brought up to date this run.
     filters_checked: Arc<Mutex<std::collections::HashSet<AccountId>>>,
@@ -178,6 +179,7 @@ impl MailService {
     }
 
     pub fn with_db(db: Db, secrets: Arc<dyn SecretStore>) -> Self {
+        let server_filters = db.server_filters().unwrap_or_default();
         Self {
             db: Arc::new(Mutex::new(db)),
             pool: Arc::default(),
@@ -193,7 +195,7 @@ impl MailService {
             outbox_started: Arc::default(),
             wkd_tried: Arc::default(),
             contacts_synced: Arc::default(),
-            server_filters: Arc::default(),
+            server_filters: Arc::new(Mutex::new(server_filters.into_iter().collect())),
             filters_checked: Arc::default(),
             no_dav: Arc::default(),
         }

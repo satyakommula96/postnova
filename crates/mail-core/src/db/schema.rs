@@ -222,4 +222,34 @@ CREATE TABLE meta (
 -- all accounts together (NULL: not a favourite). Kept on this computer.
 ALTER TABLE folders ADD COLUMN favourite INTEGER;
 "#,
+    r#"
+-- Rules for new mail. `moves` with no folder: the folder is gone, and the
+-- rule waits for another.
+CREATE TABLE rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    field      TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    moves      INTEGER NOT NULL,
+    folder_id  INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+    mark_read  INTEGER NOT NULL,
+    star       INTEGER NOT NULL
+);
+-- The newest message of each inbox that the rules have seen.
+CREATE TABLE rule_progress (
+    folder_id    INTEGER PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
+    uid_validity INTEGER NOT NULL,
+    uid          INTEGER NOT NULL
+);
+-- Messages sorted once, by a rule or by the user, and not again.
+CREATE TABLE sorted (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    PRIMARY KEY (account_id, message_id)
+) WITHOUT ROWID;
+-- Accounts whose server ran Postnova's whole filter when last asked.
+CREATE TABLE server_filters (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE
+);
+"#,
 ];

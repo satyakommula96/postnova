@@ -1211,3 +1211,102 @@ fn a_reply_with_another_subject_starts_its_own_conversation() {
     assert_eq!(threads.len(), 3);
     assert!(threads.iter().any(|t| t.thread_count == 2));
 }
+
+#[test]
+fn rules_see_each_new_message_once() {
+    use crate::models::{Rule, RuleField};
+    let mut db = Db::in_memory().unwrap();
+    let account = db
+        .insert_account(&guess_config("Me", "me@example.org"))
+        .unwrap()
+        .id;
+    let remote = [
+        ("INBOX", "Inbox", Some(FolderRole::Inbox)),
+        ("Receipts", "Receipts", None),
+    ]
+    .map(|(path, name, role)| (path.to_owned(), name.to_owned(), role));
+    db.replace_folders(account, &remote).unwrap();
+    let inbox = db
+        .folder_by_role(account, FolderRole::Inbox)
+        .unwrap()
+        .unwrap()
+        .id;
+    let uids = |db: &Db| {
+        let mut uids: Vec<u32> = db
+            .take_unsorted(inbox)
+            .unwrap()
+            .iter()
+            .map(|m| m.uid)
+            .collect();
+        uids.sort_unstable();
+        uids
+    };
+    // What the first download brings is old mail.
+    assert!(uids(&db).is_empty());
+    db.set_uid_validity(inbox, 1).unwrap();
+    db.insert_messages(inbox, &[msg(5, 1, true)]).unwrap();
+    assert!(uids(&db).is_empty());
+    db.insert_messages(inbox, &[msg(3, 9, true), msg(6, 0, true), msg(7, 0, true)])
+        .unwrap();
+    // 3 is older mail, downloaded later.
+    assert_eq!(uids(&db), [6, 7]);
+    assert!(uids(&db).is_empty());
+    // Numbered anew: all old again.
+    db.set_uid_validity(inbox, 2).unwrap();
+    assert!(uids(&db).is_empty());
+
+    db.mark_sorted(account, "6@test").unwrap();
+    assert!(db.is_sorted(account, "6@test").unwrap());
+    assert!(!db.is_sorted(account, "7@test").unwrap());
+
+    let receipts = db
+        .folders(account)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role.is_none())
+        .unwrap()
+        .id;
+    let mut rule = Rule {
+        account_id: account,
+        field: RuleField::Subject,
+        text: " shop ".into(),
+        moves: true,
+        folder: Some(receipts),
+        ..Default::default()
+    };
+    db.save_rule(&rule).unwrap();
+    let saved = db.rules().unwrap().remove(0);
+    rule.id = saved.id;
+    rule.text = "shop".into();
+    assert_eq!(saved, rule);
+    rule.star = true;
+    db.save_rule(&rule).unwrap();
+    assert_eq!(db.rules().unwrap(), [rule.clone()]);
+    assert!(rule.works());
+    // Without its folder it waits, and does nothing: also not the star.
+    db.replace_folders(account, &remote[..1]).unwrap();
+    let left = db.rules().unwrap().remove(0);
+    assert!(left.moves && left.folder.is_none() && !left.works());
+    db.delete_rule(left.id).unwrap();
+    assert!(db.rules().unwrap().is_empty());
+}
+
+#[test]
+fn a_rule_finds_its_text_in_any_case() {
+    use crate::models::{Rule, RuleField};
+    let m = crate::compose::tests::original();
+    let fits = |field, text: &str| {
+        Rule {
+            field,
+            text: text.into(),
+            ..Default::default()
+        }
+        .matches(&m)
+    };
+    assert!(fits(RuleField::From, "ADA"));
+    assert!(fits(RuleField::From, "@example.org"));
+    assert!(!fits(RuleField::From, "bob"));
+    assert!(fits(RuleField::To, "bob@"));
+    assert!(fits(RuleField::Subject, " plan "));
+    assert!(!fits(RuleField::Subject, " "));
+}

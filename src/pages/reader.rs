@@ -817,6 +817,10 @@ fn message_menu<'a>(id: MessageId, ctx: Html<'a>) -> Element<'a, Message> {
         ))
         .push(widget::divider::horizontal::light())
         .push(item(unread, Message::UnreadFromHere(id)))
+        .push(item(
+            fl!("rule-from-message"),
+            Message::Rule(crate::app::RuleMsg::FromMessage(id)),
+        ))
         .push(widget::divider::horizontal::light())
         .push(item(
             fl!("print"),
