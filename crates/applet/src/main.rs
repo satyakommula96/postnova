@@ -48,7 +48,20 @@ const ICON: &[u8] = include_bytes!(
     "../../../resources/icons/hicolor/symbolic/apps/io.github.satyakommula96.Postnova-symbolic.svg"
 );
 
+/// How the toolkit draws, when the environment says.
+const BACKEND: &str = "ICED_BACKEND";
+/// Drawn by the processor: an icon and a small popup need no graphics
+/// card, and its drivers took some 75 MB, all day.
+const SOFTWARE: &str = "tiny-skia";
+/// Set when the applet chose [`SOFTWARE`] itself, for itself only.
+static CHOSE_BACKEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> cosmic::iced::Result {
+    if std::env::var_os(BACKEND).is_none() {
+        // SAFETY: nothing else runs yet that could read the environment.
+        unsafe { std::env::set_var(BACKEND, SOFTWARE) };
+        CHOSE_BACKEND.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -617,6 +630,19 @@ fn shows_window(args: &[String]) -> bool {
 /// with the activation `token` that lets it come to the front.
 /// From an AppImage, the AppImage itself (`$APPIMAGE`) is Postnova.
 fn launch(args: &[String], token: Option<&str>) {
+    let chose = CHOSE_BACKEND.load(std::sync::atomic::Ordering::Relaxed);
+    match postnova(args, token, chose).spawn() {
+        // Reaped off the UI thread; the launch hands over and exits.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => tracing::warn!("could not start Postnova: {e}"),
+    }
+}
+
+/// The command for [`launch`]. Without the applet's own way of drawing
+/// (`chose_backend`): Postnova's window uses the graphics card.
+fn postnova(args: &[String], token: Option<&str>, chose_backend: bool) -> std::process::Command {
     let program = std::env::var_os("APPIMAGE")
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "cosmic-ext-postnova".into());
@@ -627,13 +653,10 @@ fn launch(args: &[String], token: Option<&str>) {
             .env("XDG_ACTIVATION_TOKEN", token)
             .env("DESKTOP_STARTUP_ID", token);
     }
-    match command.spawn() {
-        // Reaped off the UI thread; the launch hands over and exits.
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => tracing::warn!("could not start Postnova: {e}"),
+    if chose_backend {
+        command.env_remove(BACKEND);
     }
+    command
 }
 
 /// Counts Postnova sends on the session bus as it changes.
@@ -719,6 +742,17 @@ mod tests {
     fn counts_are_short() {
         assert_eq!(count_label(7), "7");
         assert_eq!(count_label(120), "99+");
+    }
+
+    #[test]
+    fn postnova_does_not_draw_as_the_applet_does() {
+        let removed = |chose| {
+            postnova(&[], None, chose)
+                .get_envs()
+                .any(|(name, value)| name == BACKEND && value.is_none())
+        };
+        assert!(removed(true));
+        assert!(!removed(false), "the user's own choice is passed on");
     }
 
     #[test]
