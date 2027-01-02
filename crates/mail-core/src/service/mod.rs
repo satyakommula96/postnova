@@ -132,6 +132,11 @@ impl From<Flag> for PendingFlag {
 #[derive(Clone)]
 pub struct MailService {
     db: Arc<Mutex<Db>>,
+    /// A second connection, which only reads, for what the window asks:
+    /// it need not wait while a sync writes, and a write can take seconds
+    /// when the disk is busy. It sees all that was written before. (The
+    /// same as `db` when that is in memory.)
+    reads: Arc<Mutex<Db>>,
     /// Logged-in IMAP sessions kept for reuse; a login costs about a second.
     pool: Arc<Mutex<SessionPool>>,
     /// Each account's places for connections (see [`MAX_CONNECTIONS`]).
@@ -180,8 +185,11 @@ impl MailService {
 
     pub fn with_db(db: Db, secrets: Arc<dyn SecretStore>) -> Self {
         let server_filters = db.server_filters().unwrap_or_default();
+        let reads = db.reader();
+        let db = Arc::new(Mutex::new(db));
         Self {
-            db: Arc::new(Mutex::new(db)),
+            reads: reads.map_or_else(|| db.clone(), |reads| Arc::new(Mutex::new(reads))),
+            db,
             pool: Arc::default(),
             places: Arc::default(),
             watchers: Arc::default(),
@@ -353,6 +361,39 @@ mod tests {
         fn delete(&self, _: AccountId) -> Result<()> {
             Ok(())
         }
+    }
+
+    /// What the window shows is read while a sync is writing, without
+    /// waiting for it, and what was written is seen at once.
+    #[test]
+    fn the_window_reads_while_a_sync_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = MailService::open(
+            &dir.path().join("mail.sqlite3"),
+            Arc::new(MemoryStore::default()),
+        )
+        .unwrap();
+        locked(&service.db).block_sender("a@example.com").unwrap();
+        assert_eq!(service.blocked_senders().unwrap(), ["a@example.com"]);
+
+        let writing = locked(&service.db);
+        let (done, answer) = std::sync::mpsc::channel();
+        let window = service.clone();
+        std::thread::spawn(move || {
+            let _ = done.send((window.accounts().is_ok(), window.conversation(1).is_err()));
+        });
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(10)),
+            Ok((true, true)),
+            "the window waited for the sync"
+        );
+        drop(writing);
+        // And it can only read.
+        assert!(
+            locked(&service.reads)
+                .block_sender("b@example.com")
+                .is_err()
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -6,47 +6,47 @@ use super::*;
 
 impl MailService {
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        locked(&self.db).accounts()
+        locked(&self.reads).accounts()
     }
 
     pub fn folders(&self, account: AccountId) -> Result<Vec<Folder>> {
-        locked(&self.db).folders(account)
+        locked(&self.reads).folders(account)
     }
 
     pub fn message(&self, id: MessageId) -> Result<MessageSummary> {
-        locked(&self.db).message(id)
+        locked(&self.reads).message(id)
     }
 
     pub fn messages(&self, folder: FolderId, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).messages(folder, limit)
+        locked(&self.reads).messages(folder, limit)
     }
 
     pub fn unified_inbox(&self, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).unified_inbox(limit)
+        locked(&self.reads).unified_inbox(limit)
     }
 
     /// Conversations in a folder (one entry each, newest first).
     pub fn threads(&self, folder: FolderId, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).threads(folder, limit)
+        locked(&self.reads).threads(folder, limit)
     }
 
     /// Conversations in every inbox.
     pub fn unified_threads(&self, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).unified_threads(limit)
+        locked(&self.reads).unified_threads(limit)
     }
 
     /// Conversations in the folders with `role`, across all accounts.
     pub fn role_threads(&self, role: FolderRole, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).role_threads(role, limit)
+        locked(&self.reads).role_threads(role, limit)
     }
 
     /// Flagged conversations across all accounts.
     pub fn starred_threads(&self, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).starred_threads(limit)
+        locked(&self.reads).starred_threads(limit)
     }
 
     pub fn starred_count(&self) -> Result<u32> {
-        locked(&self.db).starred_count()
+        locked(&self.reads).starred_count()
     }
 
     /// Searches every account's Inbox, Sent and Archive on the server and
@@ -244,23 +244,23 @@ impl MailService {
 
     /// Every card in the address books, by name.
     pub fn book_contacts(&self) -> Result<Vec<crate::models::BookContact>> {
-        locked(&self.db).book_contacts()
+        locked(&self.reads).book_contacts()
     }
 
     /// The photo on an address-book card for this address (image file
     /// bytes), if there is one.
     pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
-        locked(&self.db).contact_photo(email)
+        locked(&self.reads).contact_photo(email)
     }
 
     /// Address suggestions for the composer.
     pub fn contacts(&self, query: &str, limit: usize) -> Result<Vec<Address>> {
-        locked(&self.db).contacts(query, limit)
+        locked(&self.reads).contacts(query, limit)
     }
 
     /// Local search across all accounts (see [`Db::search`]).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).search(query, limit)
+        locked(&self.reads).search(query, limit)
     }
 
     /// The message each message of a conversation replies to, within it
@@ -269,12 +269,12 @@ impl MailService {
         &self,
         conversation: &[MessageSummary],
     ) -> Result<std::collections::HashMap<MessageId, MessageId>> {
-        locked(&self.db).reply_parents(conversation)
+        locked(&self.reads).reply_parents(conversation)
     }
 
     /// All messages of a conversation, oldest first.
     pub fn conversation(&self, id: MessageId) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).conversation(id)
+        locked(&self.reads).conversation(id)
     }
 
     /// An attachment's (file name, MIME type, bytes), from the cached message.
@@ -296,15 +296,19 @@ impl MailService {
 
     /// Messages snoozed and not yet back, soonest first.
     pub fn snoozed(&self, limit: usize) -> Result<Vec<MessageSummary>> {
-        locked(&self.db).snoozed(limit)
+        locked(&self.reads).snoozed(limit)
     }
 
     pub fn snoozed_count(&self) -> Result<u32> {
-        locked(&self.db).snoozed_count()
+        locked(&self.reads).snoozed_count()
     }
 
     /// Snoozed messages that have come back since last asked.
     pub fn take_returned(&self) -> Result<Vec<MessageSummary>> {
+        // Asked every so often, and mostly there are none.
+        if !locked(&self.reads).any_returned()? {
+            return Ok(Vec::new());
+        }
         locked(&self.db).take_returned()
     }
 
@@ -476,7 +480,7 @@ impl MailService {
     }
 
     pub fn blocked_senders(&self) -> Result<Vec<String>> {
-        locked(&self.db).blocked_senders()
+        locked(&self.reads).blocked_senders()
     }
 
     /// Finds public keys for `emails` and imports them: first a key the
@@ -505,7 +509,7 @@ impl MailService {
     }
 
     pub fn attachment(&self, id: MessageId, index: usize) -> Result<(String, String, Vec<u8>)> {
-        let raw = locked(&self.db)
+        let raw = locked(&self.reads)
             .raw_body(id)?
             .ok_or(Error::NotFound("downloaded message"))?;
         parse::attachment(&raw, index).ok_or(Error::NotFound("attachment"))
@@ -525,7 +529,7 @@ impl MailService {
 
     /// The parsed body if it is already cached.
     pub fn cached_body(&self, id: MessageId) -> Result<Option<MessageBody>> {
-        Ok(locked(&self.db)
+        Ok(locked(&self.reads)
             .raw_body(id)?
             .map(|raw| parse::body(id, &raw)))
     }
