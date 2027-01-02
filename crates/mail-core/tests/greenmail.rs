@@ -1354,20 +1354,14 @@ async fn rules_sort_new_mail_once() {
     mailbox("rules");
     let (s, a) = new_service().await;
     let plain = uniq("Rules");
-    let credential = mail_core::backend::Credential::Password("secret".into());
-    let mut session = mail_core::backend::Connection::connect(&config(), &credential)
-        .await
-        .unwrap();
-    session.create_folder(&plain).await.unwrap();
-    session.logout().await;
     s.sync_account(a).await.unwrap();
-    let folder = s
-        .folders(a)
-        .unwrap()
-        .into_iter()
-        .find(|f| f.name == plain)
-        .expect("the folder made")
-        .id;
+    let folder = s.create_folder(a, &plain).await.unwrap();
+    let listed = s.folders(a).unwrap();
+    assert!(listed.iter().any(|f| f.id == folder && f.name == plain));
+    assert!(
+        s.create_folder(a, &plain).await.is_err(),
+        "there is one already"
+    );
     // A name that IMAP and Sieve write differently.
     let name = uniq("Käufe");
     s.rename_folder(folder, &name).await.unwrap();

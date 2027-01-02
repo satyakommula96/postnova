@@ -20,6 +20,8 @@ pub enum RuleMsg {
     Field(usize),
     Text(String),
     Folder(usize),
+    /// The name of the folder to make.
+    NewFolder(String),
     MarkRead(bool),
     Star(bool),
     Save,
@@ -27,6 +29,8 @@ pub enum RuleMsg {
     Cancel,
     /// The rules are saved, here and where a server takes them.
     Saved(Result<(), String>),
+    /// The same for a rule with a new folder, or why there is none.
+    SavedWithFolder(Result<(), String>),
     /// Counts what the rule would change in the inbox, and asks.
     AskRun(RuleId),
     Run,
@@ -38,9 +42,47 @@ pub struct RuleEditor {
     rule: Rule,
     accounts: Vec<String>,
     fields: Vec<String>,
-    /// Where to move the mail; the first leaves it in the inbox.
+    /// Where to move the mail; the first leaves it in the inbox, the last
+    /// makes a new folder.
     folders: Vec<String>,
     folder_ids: Vec<FolderId>,
+    /// The name of the folder to make when the rule is saved.
+    new_folder: Option<String>,
+    /// The new folder is being made: nothing changes until it is there.
+    saving: bool,
+}
+
+impl RuleEditor {
+    /// Whether the rule can be saved as it is.
+    fn ready(&self) -> bool {
+        !self.saving
+            && match &self.new_folder {
+                Some(name) => !name.trim().is_empty() && !self.rule.text.trim().is_empty(),
+                None => self.rule.works(),
+            }
+    }
+
+    /// Takes entry `i` of the folder list.
+    fn pick_folder(&mut self, i: usize) {
+        let new = i > self.folder_ids.len();
+        self.rule.folder = i
+            .checked_sub(1)
+            .and_then(|i| self.folder_ids.get(i).copied());
+        self.rule.moves = i > 0;
+        self.new_folder = new.then(|| self.new_folder.take().unwrap_or_default());
+    }
+
+    /// The entry of the folder list that is chosen.
+    fn picked_folder(&self) -> Option<usize> {
+        if self.new_folder.is_some() {
+            return Some(self.folder_ids.len() + 1);
+        }
+        match self.rule.folder {
+            Some(id) => self.folder_ids.iter().position(|f| *f == id).map(|i| i + 1),
+            // Its folder is gone: none is chosen until the user does.
+            None => (!self.rule.moves).then_some(0),
+        }
+    }
 }
 
 /// What a rule looks for, and what it does, in words.
@@ -87,6 +129,8 @@ impl App {
                 .collect(),
             folders: Vec::new(),
             folder_ids: Vec::new(),
+            new_folder: None,
+            saving: false,
         });
         self.list_rule_folders();
     }
@@ -111,6 +155,7 @@ impl App {
             .collect();
         editor.folders = std::iter::once(fl!("rule-stay"))
             .chain(folders.iter().map(|f| sidebar::folder_label(f)))
+            .chain(std::iter::once(fl!("rule-new-folder")))
             .collect();
         editor.folder_ids = folders.iter().map(|f| f.id).collect();
     }
@@ -155,17 +200,37 @@ impl App {
             }
             RuleMsg::Account(i) => {
                 if let (Some(editor), Some(account)) = (&mut self.rule_editor, self.accounts.get(i))
+                    && !editor.saving
                     && editor.rule.account_id != account.id
                 {
                     editor.rule.account_id = account.id;
                     // The folder was the other account's.
                     editor.rule.moves = false;
                     editor.rule.folder = None;
+                    editor.new_folder = None;
                     self.list_rule_folders();
                 }
             }
             RuleMsg::Save => {
-                if let Some(editor) = self.rule_editor.take_if(|e| e.rule.works()) {
+                if let Some(editor) = self.rule_editor.as_mut().filter(|e| e.ready())
+                    && let Some(name) = editor.new_folder.clone()
+                {
+                    // The form stays until the server has made the folder.
+                    editor.saving = true;
+                    let mut rule = editor.rule.clone();
+                    return cosmic::task::future(async move {
+                        let result = async {
+                            rule.folder =
+                                Some(service.create_folder(rule.account_id, &name).await?);
+                            service.save_rule(&rule).await
+                        }
+                        .await;
+                        Message::Rule(RuleMsg::SavedWithFolder(
+                            result.map_err(|e: mail_core::error::Error| e.to_string()),
+                        ))
+                    });
+                }
+                if let Some(editor) = self.rule_editor.take_if(|e| e.ready()) {
                     let rule = editor.rule;
                     return cosmic::task::future(
                         async move { saved(service.save_rule(&rule).await) },
@@ -175,6 +240,14 @@ impl App {
             RuleMsg::Cancel => {
                 self.rule_editor = None;
                 self.rule_run = None;
+            }
+            RuleMsg::SavedWithFolder(result) => {
+                if result.is_ok() {
+                    self.rule_editor.take_if(|e| e.saving);
+                } else if let Some(editor) = &mut self.rule_editor {
+                    editor.saving = false;
+                }
+                return self.on_rule(RuleMsg::Saved(result));
             }
             RuleMsg::Saved(result) => {
                 self.rules = service.rules().unwrap_or_default();
@@ -203,7 +276,7 @@ impl App {
                 }
             }
             edit => {
-                let Some(editor) = &mut self.rule_editor else {
+                let Some(editor) = self.rule_editor.as_mut().filter(|e| !e.saving) else {
                     return Task::none();
                 };
                 let rule = &mut editor.rule;
@@ -212,12 +285,8 @@ impl App {
                         rule.field = RuleField::ALL.get(i).copied().unwrap_or_default();
                     }
                     RuleMsg::Text(text) => rule.text = text,
-                    RuleMsg::Folder(i) => {
-                        rule.folder = i
-                            .checked_sub(1)
-                            .and_then(|i| editor.folder_ids.get(i).copied());
-                        rule.moves = rule.folder.is_some();
-                    }
+                    RuleMsg::Folder(i) => editor.pick_folder(i),
+                    RuleMsg::NewFolder(name) => editor.new_folder = Some(name),
                     RuleMsg::MarkRead(on) => rule.mark_read = on,
                     RuleMsg::Star(on) => rule.star = on,
                     _ => {}
@@ -325,15 +394,7 @@ impl App {
         let rule = &editor.rule;
         let account = self.accounts.iter().position(|a| a.id == rule.account_id);
         let field = RuleField::ALL.iter().position(|f| *f == rule.field);
-        let folder = match rule.folder {
-            Some(id) => editor
-                .folder_ids
-                .iter()
-                .position(|f| *f == id)
-                .map(|i| i + 1),
-            // Its folder is gone: none is chosen until the user does.
-            None => (!rule.moves).then_some(0),
-        };
+        let folder = editor.picked_folder();
         let mut form = widget::settings::section().title(if rule.id == 0 {
             fl!("rule-new")
         } else {
@@ -347,7 +408,7 @@ impl App {
                 }),
             ));
         }
-        let form = form
+        let mut form = form
             .add(widget::settings::item_row(vec![
                 widget::dropdown(&editor.fields, field, |i| Message::Rule(RuleMsg::Field(i)))
                     .into(),
@@ -363,7 +424,17 @@ impl App {
                 widget::dropdown(&editor.folders, folder, |i| {
                     Message::Rule(RuleMsg::Folder(i))
                 }),
-            ))
+            ));
+        if let Some(name) = &editor.new_folder {
+            form = form.add(widget::settings::item_row(vec![
+                widget::text_input(fl!("rule-new-folder-name"), name.as_str())
+                    .on_input(|name| Message::Rule(RuleMsg::NewFolder(name)))
+                    .on_submit(|_| Message::Rule(RuleMsg::Save))
+                    .width(Length::Fill)
+                    .into(),
+            ]));
+        }
+        let form = form
             .add(widget::settings::item(
                 fl!("rule-mark-read"),
                 widget::toggler(rule.mark_read)
@@ -376,15 +447,64 @@ impl App {
         let buttons = widget::row::with_capacity(3)
             .spacing(spacing.space_xs)
             .push(widget::space::horizontal())
-            .push(widget::button::standard(fl!("cancel")).on_press(Message::Rule(RuleMsg::Cancel)))
+            .push(
+                widget::button::standard(fl!("cancel"))
+                    .on_press_maybe((!editor.saving).then_some(Message::Rule(RuleMsg::Cancel))),
+            )
             .push(
                 widget::button::suggested(fl!("save"))
-                    .on_press_maybe(rule.works().then_some(Message::Rule(RuleMsg::Save))),
+                    .on_press_maybe(editor.ready().then_some(Message::Rule(RuleMsg::Save))),
             );
         widget::column::with_capacity(2)
             .spacing(spacing.space_s)
             .push(form)
             .push(buttons)
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_can_go_to_a_folder_that_is_made_with_it() {
+        let mut editor = RuleEditor {
+            rule: Rule {
+                text: "shop".into(),
+                ..Default::default()
+            },
+            accounts: Vec::new(),
+            fields: Vec::new(),
+            folders: Vec::new(),
+            folder_ids: vec![7, 8],
+            new_folder: None,
+            saving: false,
+        };
+        assert_eq!(editor.picked_folder(), Some(0));
+        assert!(!editor.ready(), "it does nothing yet");
+        editor.pick_folder(2);
+        assert_eq!(
+            (editor.rule.folder, editor.picked_folder()),
+            (Some(8), Some(2))
+        );
+        assert!(editor.ready());
+        // The entry after the folders: a name is needed first.
+        editor.pick_folder(3);
+        assert_eq!(
+            (editor.rule.folder, editor.picked_folder()),
+            (None, Some(3))
+        );
+        assert!(!editor.ready());
+        editor.new_folder = Some("Receipts".into());
+        assert!(editor.ready());
+        editor.saving = true;
+        assert!(!editor.ready(), "not twice");
+        // Back to staying in the inbox: no folder is made.
+        editor.pick_folder(0);
+        assert_eq!(
+            (editor.new_folder.as_deref(), editor.rule.moves),
+            (None, false)
+        );
     }
 }

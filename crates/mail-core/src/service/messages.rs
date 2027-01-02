@@ -201,6 +201,26 @@ impl MailService {
         Ok(())
     }
 
+    /// Creates a folder (a label, on Gmail) on the server and here.
+    pub async fn create_folder(&self, account: AccountId, name: &str) -> Result<FolderId> {
+        let account = locked(&self.db).account(account)?;
+        let mut session = self.session(&account).await?;
+        let result = async {
+            let path = session.new_folder(name).await?;
+            Ok((path, session.list_folders().await?))
+        }
+        .await;
+        self.release(account.id, session, &result);
+        let (path, remote) = result?;
+        locked(&self.db).replace_folders(account.id, &remote)?;
+        self.emit(Event::MailboxChanged(account.id));
+        self.folders(account.id)?
+            .into_iter()
+            .find(|f| f.path == path)
+            .map(|f| f.id)
+            .ok_or(Error::NotFound("new folder"))
+    }
+
     /// Renames a folder (a label, on Gmail) on the server and here; the
     /// folders inside it move along. Inbox, Sent, Drafts, Trash, Junk and
     /// Archive keep their names.
