@@ -89,7 +89,7 @@ tag version:
     echo "Tagged $tag. Now: git push && git push origin $tag"
 
 # AppImage (portable, for most distributions): target/appimage/*.AppImage.
-# Needs appimagetool (APPIMAGETOOL=path/to/appimagetool-x86_64.AppImage).
+# Needs appimagetool (APPIMAGETOOL=path/to/appimagetool-<arch>.AppImage).
 # With APPIMAGE_UPDATES (where newer ones are found, in AppImage's format),
 # update tools can fetch only what changed; that needs the .zsync file
 # written beside it to be published too.
@@ -106,7 +106,7 @@ appimage:
     install -Dm0755 packaging/AppRun target/AppDir/AppRun
     rm -rf target/appimage && mkdir -p target/appimage
     # From that folder: the .zsync file is written to the current one.
-    tool=$(realpath "$(command -v "${APPIMAGETOOL:-appimagetool}")") && cd target/appimage && ARCH=x86_64 "$tool" --appimage-extract-and-run --no-appstream ${APPIMAGE_UPDATES:+-u "$APPIMAGE_UPDATES"} ../AppDir "Postnova-$(sed -n 's/^version = "\(.*\)"/\1/p' ../../Cargo.toml | head -1)-x86_64.AppImage"
+    tool=$(realpath "$(command -v "${APPIMAGETOOL:-appimagetool}")") && cd target/appimage && ARCH={{arch()}} "$tool" --appimage-extract-and-run --no-appstream ${APPIMAGE_UPDATES:+-u "$APPIMAGE_UPDATES"} ../AppDir "Postnova-$(sed -n 's/^version = "\(.*\)"/\1/p' ../../Cargo.toml | head -1)-{{arch()}}.AppImage"
 
 # Test coverage (needs cargo-llvm-cov): summary here, HTML report opened
 coverage:
@@ -176,3 +176,7 @@ dev-install: build-release
 # Debian package for Pop!_OS / Ubuntu: target/debian/*.deb
 deb:
     packaging/deb.sh
+
+# RPM package for Fedora / openSUSE (needs rpmbuild): target/rpm/*.rpm
+rpm:
+    packaging/rpm.sh
