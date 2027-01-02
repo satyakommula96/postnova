@@ -30,6 +30,8 @@ pub struct ListStyle<'a> {
     pub pictures: Pictures<'a>,
     /// The window the list is in, for right-click menus.
     pub window: Option<cosmic::iced::window::Id>,
+    /// Which rows have their right-click menu ready.
+    pub menus: RowMenus,
     /// The Snoozed view: menus offer Unsnooze instead of Snooze.
     pub snoozed_view: bool,
     /// Every account's folders, for the colours picked for labels.
@@ -39,6 +41,22 @@ pub struct ListStyle<'a> {
     /// tree): `None` when that is off; else the open ones, by the message
     /// their row shows.
     pub threads: Option<&'a Threads>,
+}
+
+/// The messages whose right-click menus are made. A menu is some 25
+/// buttons: made for every row of a long list, they took 40 MB.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct RowMenus {
+    /// The message the pointer came over last.
+    pub pointed: Option<MessageId>,
+    /// The one whose menu is open: it stays while the pointer moves on.
+    pub open: Option<MessageId>,
+}
+
+impl RowMenus {
+    fn has(self, id: MessageId) -> bool {
+        self.pointed == Some(id) || self.open == Some(id)
+    }
 }
 
 /// The open conversations of the list, by the message their row shows:
@@ -126,6 +144,7 @@ pub fn view<'a>(
         folder_label,
         pictures,
         window,
+        menus,
         snoozed_view,
         folders,
         threads,
@@ -203,7 +222,12 @@ pub fn view<'a>(
         };
         // Middle-click opens the message in a new tab; right-click shows
         // what can be done with it.
-        let item = cosmic::iced::widget::mouse_area(item).on_middle_press(Message::OpenInTab(m.id));
+        let item = cosmic::iced::widget::mouse_area(item)
+            .on_middle_press(Message::OpenInTab(m.id))
+            .on_enter(Message::PointAtMessage(m.id))
+            // After scrolling, a row can be under a pointer that did not
+            // move. The menu opens when the button is let go.
+            .on_right_press(Message::PointAtMessage(m.id));
         // Dragged onto a folder in the sidebar, it moves there.
         let (drag, label) = (MessageDrag(m.id), drag_label(m, picked));
         let item = widget::dnd_source::<Message, MessageDrag>(item)
@@ -219,7 +243,9 @@ pub fn view<'a>(
                 (icon, state, cosmic::iced::Vector::new(-12.0, -12.0))
             });
         let mut rows: Vec<Element<'a, Message>> = vec![
-            widget::context_menu(item, Some(row_menu(m, snoozed_view)))
+            widget::context_menu(item, menus.has(m.id).then(|| row_menu(m, snoozed_view)))
+                .on_open(Message::MessageMenuOpen(Some(m.id)))
+                .on_close(Message::MessageMenuOpen(None))
                 .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
                 .on_surface_action(Message::Surface)
                 .into(),

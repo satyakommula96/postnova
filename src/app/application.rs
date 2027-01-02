@@ -68,6 +68,7 @@ impl cosmic::Application for App {
             folder_filter: String::new(),
             folder_menu: None,
             hovered_folder: None,
+            row_menus: Default::default(),
             drop_over: None,
             favourite_drag: None,
             selecting: false,
