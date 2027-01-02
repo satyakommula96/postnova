@@ -1585,6 +1585,25 @@ async fn a_table_wider_than_any_number_lays_out() {
 }
 
 #[tokio::test]
+async fn an_absurd_width_behind_a_quoted_bracket_lays_out() {
+    // Found by fuzzing: the `>` in the quoted value is not the tag's end,
+    // so the width after it is still the table's.
+    let digits = "2".repeat(60);
+    for html in [
+        format!(
+            r#"<table style="b<tr><th>Date</th-o:collapse;width:10{digits}%"><tr><th>Date</th><th>What</th></tr></table>"#
+        ),
+        format!(
+            r#"<table style="b-o:collabodyth><th>What</th></tr><tr><td pse;width:10{digits}%"><tr><th>Date</th><th>What</th></tr></table>"#
+        ),
+        format!(r#"<p don't><table width={digits}><tr><td>a</td></tr></table>"#),
+    ] {
+        assert!(!html::sane_lengths(&html).contains("222222"), "{html}");
+        assert!(renderer_page(html).await.height > 0);
+    }
+}
+
+#[tokio::test]
 async fn the_quote_switch_can_be_clicked() {
     let html = "<body style='margin:0'><div>Passes.</div><div style='margin:10px 0'><a href='postnova:quoted' style='display:inline-block;padding:2px 8px;font-size:10px;line-height:12px'>•••</a></div></body>";
     let renderer = Renderer::new();
