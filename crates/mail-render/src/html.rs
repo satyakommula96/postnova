@@ -235,30 +235,24 @@ pub(crate) fn sane_lengths(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
     let mut at = 0;
-    while let Some(found) = lower[at..].find('<') {
-        let start = at + found;
-        let Some(end) = lower[start..].find('>').map(|i| start + i + 1) else {
-            break;
-        };
-        out.push_str(&html[at..start]);
-        out.push_str(&sane_attributes(&html[start..end]));
-        at = end;
-        if lower[start..].starts_with("<style") {
-            let close = lower[at..].find("</style").map_or(html.len(), |i| at + i);
-            out.push_str(&sane_css(&html[at..close], true));
-            at = close;
-        }
+    while let Some(start) = lower[at..].find("<style").map(|i| at + i) {
+        out.push_str(&sane_attributes(&html[at..start]));
+        at = lower[start..]
+            .find("</style")
+            .map_or(html.len(), |i| start + i);
+        out.push_str(&sane_css(&html[start..at], true));
     }
-    out.push_str(&html[at..]);
+    out.push_str(&sane_attributes(&html[at..]));
     out
 }
 
-/// A tag with the values of its `style`, `width` and `height` attributes
-/// made sane.
-fn sane_attributes(tag: &str) -> String {
-    let lower = tag.to_ascii_lowercase();
+/// HTML with the values of its `style`, `width` and `height` attributes
+/// made sane. They are found wherever they are, not tag by tag: in broken
+/// HTML a tag may end elsewhere than at the next `>`.
+fn sane_attributes(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
     let bytes = lower.as_bytes();
-    let mut out = String::with_capacity(tag.len());
+    let mut out = String::with_capacity(html.len());
     let mut at = 0;
     let mut i = 0;
     while i < bytes.len() {
@@ -286,22 +280,22 @@ fn sane_attributes(tag: &str) -> String {
             Some(&q @ (b'"' | b'\'')) => {
                 let end = lower[j + 1..]
                     .find(q as char)
-                    .map_or(tag.len(), |e| j + 1 + e);
+                    .map_or(html.len(), |e| j + 1 + e);
                 (j + 1, end)
             }
             _ => {
                 let end = lower[j..]
                     .find(|c: char| c.is_ascii_whitespace() || c == '>')
-                    .map_or(tag.len(), |e| j + e);
+                    .map_or(html.len(), |e| j + e);
                 (j, end)
             }
         };
-        out.push_str(&tag[at..start]);
-        out.push_str(&sane_css(&tag[start..end], name == "style"));
+        out.push_str(&html[at..start]);
+        out.push_str(&sane_css(&html[start..end], name == "style"));
         at = end;
         i = end.max(i + 1);
     }
-    out.push_str(&tag[at..]);
+    out.push_str(&html[at..]);
     out
 }
 
