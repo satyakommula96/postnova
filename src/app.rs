@@ -427,9 +427,9 @@ pub enum Message {
     /// The pointer came over a folder, or left it.
     HoverFolder(sidebar::Section, mail_core::models::FolderId, bool),
     /// The pointer came over a message in the list, or pressed on it.
-    PointAtMessage(MessageId),
+    PointAtRow(MessageId),
     /// A message's right-click menu opened, or closed.
-    MessageMenuOpen(Option<MessageId>),
+    RowMenuOpen(Option<MessageId>),
     /// A conversation is dragged over a folder, or off it again.
     DragOverFolder(sidebar::Section, mail_core::models::FolderId, bool),
     /// And dropped on it.

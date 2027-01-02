@@ -224,10 +224,10 @@ pub fn view<'a>(
         // what can be done with it.
         let item = cosmic::iced::widget::mouse_area(item)
             .on_middle_press(Message::OpenInTab(m.id))
-            .on_enter(Message::PointAtMessage(m.id))
+            .on_enter(Message::PointAtRow(m.id))
             // After scrolling, a row can be under a pointer that did not
             // move. The menu opens when the button is let go.
-            .on_right_press(Message::PointAtMessage(m.id));
+            .on_right_press(Message::PointAtRow(m.id));
         // Dragged onto a folder in the sidebar, it moves there.
         let (drag, label) = (MessageDrag(m.id), drag_label(m, picked));
         let item = widget::dnd_source::<Message, MessageDrag>(item)
@@ -244,8 +244,8 @@ pub fn view<'a>(
             });
         let mut rows: Vec<Element<'a, Message>> = vec![
             widget::context_menu(item, menus.has(m.id).then(|| row_menu(m, snoozed_view)))
-                .on_open(Message::MessageMenuOpen(Some(m.id)))
-                .on_close(Message::MessageMenuOpen(None))
+                .on_open(Message::RowMenuOpen(Some(m.id)))
+                .on_close(Message::RowMenuOpen(None))
                 .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
                 .on_surface_action(Message::Surface)
                 .into(),

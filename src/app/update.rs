@@ -840,8 +840,8 @@ impl App {
             Message::HoverFolder(section, id, false) => {
                 self.hovered_folder.take_if(|row| *row == (section, id));
             }
-            Message::PointAtMessage(id) => self.row_menus.pointed = Some(id),
-            Message::MessageMenuOpen(id) => self.row_menus.open = id,
+            Message::PointAtRow(id) => self.row_menus.pointed = Some(id),
+            Message::RowMenuOpen(id) => self.row_menus.open = id,
             Message::DragOverFolder(section, id, true) => self.drop_over = Some((section, id)),
             // The next row may have said so first.
             Message::DragOverFolder(section, id, false) => {
