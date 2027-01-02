@@ -430,6 +430,10 @@ pub enum Message {
     CloseFolderMenu(sidebar::Section, mail_core::models::FolderId),
     /// The pointer came over a folder, or left it.
     HoverFolder(sidebar::Section, mail_core::models::FolderId, bool),
+    /// The pointer came over a message in the list, or pressed on it.
+    PointAtRow(MessageId),
+    /// A message's right-click menu opened, or closed.
+    RowMenuOpen(Option<MessageId>),
     /// A conversation is dragged over a folder, or off it again.
     DragOverFolder(sidebar::Section, mail_core::models::FolderId, bool),
     /// And dropped on it.
@@ -697,6 +701,8 @@ pub struct App {
     folder_menu: Option<(sidebar::Section, FolderId)>,
     /// The folder under the pointer, which shows its "⋮".
     hovered_folder: Option<(sidebar::Section, FolderId)>,
+    /// The messages in the list that have a right-click menu ready.
+    row_menus: crate::pages::message_list::RowMenus,
     /// The folder a conversation is being dragged over.
     drop_over: Option<(sidebar::Section, FolderId)>,
     favourite_drag: Option<favourites::FavouriteDrag>,

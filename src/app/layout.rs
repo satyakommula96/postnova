@@ -611,6 +611,7 @@ impl App {
                 folder_label,
                 pictures: self.pictures(),
                 window: self.core.main_window_id(),
+                menus: self.row_menus,
                 snoozed_view: self.active == Mailbox::Snoozed,
                 folders: &self.folders,
                 threads: self.settings.conversation_tree.then_some(&self.threads),
