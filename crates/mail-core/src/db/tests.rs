@@ -1079,6 +1079,7 @@ fn snoozed_conversations_hide_and_come_back_on_top() {
         .unwrap();
     assert_eq!(subjects(&db), ["Message 2", "Message 1"]);
     assert_eq!(db.snoozed_count().unwrap(), 0);
+    assert!(db.any_returned().unwrap());
     let back = db.take_returned().unwrap();
     assert_eq!(back.iter().map(|m| m.id).collect::<Vec<_>>(), [older]);
     assert!(db.take_returned().unwrap().is_empty());

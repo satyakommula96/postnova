@@ -12,7 +12,7 @@ use crate::models::{Rule, RuleId};
 impl MailService {
     /// Every account's rules, in the order they apply.
     pub fn rules(&self) -> Result<Vec<Rule>> {
-        locked(&self.db).rules()
+        locked(&self.reads).rules()
     }
 
     /// Adds a rule (`id` 0) or changes one. It is for mail that arrives

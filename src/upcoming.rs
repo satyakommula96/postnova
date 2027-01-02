@@ -35,25 +35,29 @@ fn path() -> PathBuf {
 }
 
 /// Saves `items`, soonest first. Written to a temporary file and renamed,
-/// so the applet never reads half a file.
+/// so the applet never reads half a file. In the background: the window
+/// would wait for the disk.
 pub fn save<'a>(items: impl IntoIterator<Item = &'a AgendaItem>) {
-    if let Err(e) = save_to(&path(), items) {
-        tracing::info!("could not save the coming events for the applet: {e}");
+    let upcoming = upcoming(items);
+    std::thread::spawn(move || {
+        if let Err(e) = save_to(&path(), &upcoming) {
+            tracing::info!("could not save the coming events for the applet: {e}");
+        }
+    });
+}
+
+fn upcoming<'a>(items: impl IntoIterator<Item = &'a AgendaItem>) -> Upcoming {
+    let mut events: Vec<Event> = items.into_iter().map(event).collect();
+    events.sort_by_key(|e| (e.start, e.end));
+    Upcoming {
+        saved: chrono::Utc::now().timestamp(),
+        events,
     }
 }
 
-fn save_to<'a>(
-    path: &std::path::Path,
-    items: impl IntoIterator<Item = &'a AgendaItem>,
-) -> std::io::Result<()> {
-    let mut events: Vec<Event> = items.into_iter().map(event).collect();
-    events.sort_by_key(|e| (e.start, e.end));
-    let upcoming = Upcoming {
-        saved: chrono::Utc::now().timestamp(),
-        events,
-    };
+fn save_to(path: &std::path::Path, upcoming: &Upcoming) -> std::io::Result<()> {
     let tmp = path.with_extension("json.part");
-    std::fs::write(&tmp, serde_json::to_vec(&upcoming)?)?;
+    std::fs::write(&tmp, serde_json::to_vec(upcoming)?)?;
     std::fs::rename(&tmp, path)
 }
 
@@ -104,7 +108,7 @@ mod tests {
             item("Holiday", When::Day(day), None),
             item("Early", at(7), Some(at(8))),
         ];
-        save_to(&path, &items).unwrap();
+        save_to(&path, &upcoming(&items)).unwrap();
         assert!(!path.with_extension("json.part").exists());
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

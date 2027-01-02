@@ -48,7 +48,7 @@ impl MailService {
 
     /// Messages waiting to be sent.
     pub fn outbox(&self) -> Result<Vec<crate::db::Queued>> {
-        locked(&self.db).outbox()
+        locked(&self.reads).outbox()
     }
 
     /// Takes a message out of the outbox, returning it (to edit).

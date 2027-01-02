@@ -56,6 +56,15 @@ impl Db {
         )?)
     }
 
+    /// Whether [`Self::take_returned`] has anything to announce.
+    pub fn any_returned(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM snoozed WHERE until <= {NOW} AND notified = 0)"),
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Snoozed messages that are back and not yet announced; they are
     /// marked announced.
     pub fn take_returned(&self) -> Result<Vec<MessageSummary>> {

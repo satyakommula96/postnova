@@ -7,7 +7,7 @@ use super::*;
 impl MailService {
     /// How many changes wait for the server.
     pub fn pending_count(&self) -> Result<u32> {
-        locked(&self.db).pending_count()
+        locked(&self.reads).pending_count()
     }
 
     /// Sends the account's changes made while offline, oldest first. Stops

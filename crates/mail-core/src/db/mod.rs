@@ -119,6 +119,19 @@ impl Db {
         Self::init(Connection::open_in_memory()?)
     }
 
+    /// Another connection to the same database that can only read. None
+    /// for one in memory, which a second connection would not see.
+    pub fn reader(&self) -> Option<Self> {
+        let path = self.conn.path().filter(|p| !p.is_empty())?;
+        match Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(conn) => Some(Self { conn }),
+            Err(e) => {
+                tracing::warn!("no second connection to the mail cache: {e}");
+                None
+            }
+        }
+    }
+
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
