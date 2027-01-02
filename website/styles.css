@@ -221,3 +221,16 @@ section { padding: 96px 0; }
   border: 1px solid #4dfa9a40;
 }
 .summary p { margin: 0; }
+
+/* The comparison of email clients */
+.doc-wide { max-width: 980px; }
+.table-scroll { overflow-x: auto; margin: 36px 0 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.compare { width: 100%; min-width: 820px; border-collapse: collapse; font-size: .92rem; line-height: 1.4; background: var(--card); }
+.compare th, .compare td { padding: 14px 16px; text-align: left; vertical-align: top; }
+.compare tbody tr { border-top: 1px solid var(--line); }
+.compare tbody th { font-weight: 600; color: var(--muted); }
+.compare td { color: #c9d9d1; }
+.compare .yes { color: var(--accent); }
+.compare .no { color: var(--muted); }
+.compare .ours { color: var(--accent); }
+.compare tr > :nth-child(2) { background: #4dfa9a0d; }
