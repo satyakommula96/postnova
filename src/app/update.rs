@@ -840,6 +840,14 @@ impl App {
             Message::HoverFolder(section, id, false) => {
                 self.hovered_folder.take_if(|row| *row == (section, id));
             }
+            Message::DragOverFolder(section, id, true) => self.drop_over = Some((section, id)),
+            // The next row may have said so first.
+            Message::DragOverFolder(section, id, false) => {
+                self.drop_over.take_if(|row| *row == (section, id));
+            }
+            Message::DroppedOnFolder(folder, data) => {
+                return self.on_dropped_on_folder(folder, &data);
+            }
             Message::Favourite(msg) => self.on_favourite(msg),
             Message::SetFolderColor(id, color) => return self.on_set_folder_color(id, color),
             Message::SetFolderOffline(id, offline) => {

@@ -175,12 +175,19 @@ impl MailService {
     /// Syncs folders one after another on one connection.
     /// Syncs only the inbox; used when IDLE reports a change.
     pub async fn sync_inbox(&self, id: AccountId) -> Result<()> {
+        // Its own line, so the database is not held during the sync.
+        let inbox = locked(&self.db).folder_by_role(id, FolderRole::Inbox)?;
+        match inbox {
+            Some(inbox) => self.sync_only(id, &inbox).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Syncs one folder, without waiting for the account's next sync.
+    pub(super) async fn sync_only(&self, id: AccountId, folder: &Folder) -> Result<()> {
         let lock = self.sync_lock(id);
         let _guard = lock.lock().await;
         let account = locked(&self.db).account(id)?;
-        let Some(inbox) = locked(&self.db).folder_by_role(id, FolderRole::Inbox)? else {
-            return Ok(());
-        };
         let started = Instant::now();
         let mut session = self.session(&account).await?;
         let replayed = self.replay_changes(&account, &mut session).await;
@@ -191,7 +198,7 @@ impl MailService {
         let condstore = self.has_condstore(id, &mut session).await;
         let result = match within(
             COMMAND_TIMEOUT,
-            self.quick_sync(&mut session, id, &inbox, condstore),
+            self.quick_sync(&mut session, id, folder, condstore),
         )
         .await
         {
@@ -199,7 +206,7 @@ impl MailService {
             Ok(false) => {
                 within(
                     FOLDER_TIMEOUT,
-                    self.full_sync(&mut session, id, &inbox, condstore),
+                    self.full_sync(&mut session, id, folder, condstore),
                 )
                 .await
             }
@@ -208,9 +215,10 @@ impl MailService {
         self.release(id, session, &result);
         tracing::debug!(
             account = id,
+            folder = folder.path,
             ms = started.elapsed().as_millis() as u64,
             ok = result.is_ok(),
-            "inbox synced"
+            "folder synced"
         );
         if result.is_ok() {
             self.emit(Event::Reached(id));

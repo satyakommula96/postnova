@@ -204,6 +204,20 @@ pub fn view<'a>(
         // Middle-click opens the message in a new tab; right-click shows
         // what can be done with it.
         let item = cosmic::iced::widget::mouse_area(item).on_middle_press(Message::OpenInTab(m.id));
+        // Dragged onto a folder in the sidebar, it moves there.
+        let (drag, label) = (MessageDrag(m.id), drag_label(m, picked));
+        let item = widget::dnd_source::<Message, MessageDrag>(item)
+            .drag_content(move || drag)
+            .drag_icon(move |_| {
+                let icon: Element<'static, ()> =
+                    widget::container(widget::text::body(label.clone()))
+                        .padding([4, 12])
+                        .class(cosmic::theme::Container::Secondary)
+                        .into();
+                let state = icon.as_widget().state();
+                // Beside the pointer, wherever the row was taken hold of.
+                (icon, state, cosmic::iced::Vector::new(-12.0, -12.0))
+            });
         let mut rows: Vec<Element<'a, Message>> = vec![
             widget::context_menu(item, Some(row_menu(m, snoozed_view)))
                 .window_id(window.unwrap_or(cosmic::iced::window::Id::NONE))
@@ -228,6 +242,46 @@ pub fn view<'a>(
     )
     .height(Length::Fill)
     .into()
+}
+
+/// A conversation dragged out of the list, to drop on a folder. Only
+/// Postnova knows the type, so nothing of it reaches other apps.
+pub const MESSAGE_MIME: &str = "application/x-postnova-message";
+
+#[derive(Clone, Copy)]
+struct MessageDrag(MessageId);
+
+impl cosmic::iced::clipboard::mime::AsMimeTypes for MessageDrag {
+    fn available(&self) -> std::borrow::Cow<'static, [String]> {
+        std::borrow::Cow::Owned(vec![MESSAGE_MIME.to_owned()])
+    }
+
+    fn as_bytes(&self, mime_type: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+        (mime_type == MESSAGE_MIME).then(|| self.0.to_string().into_bytes().into())
+    }
+}
+
+/// The conversation dropped, from what [`MessageDrag`] carried.
+pub fn dropped_message(data: &[u8]) -> Option<MessageId> {
+    std::str::from_utf8(data).ok()?.trim().parse().ok()
+}
+
+/// What follows the pointer while a row is dragged: the subject, or how
+/// many conversations when it is one of several picked.
+fn drag_label(m: &MessageSummary, picked: &std::collections::HashSet<MessageId>) -> String {
+    const LONGEST: usize = 40;
+    if picked.len() > 1 && picked.contains(&m.id) {
+        return fl!("dragged-conversations", count = picked.len());
+    }
+    let subject = m.subject.trim();
+    if subject.is_empty() {
+        fl!("no-subject")
+    } else if subject.chars().count() > LONGEST {
+        let start: String = subject.chars().take(LONGEST).collect();
+        format!("{}…", start.trim_end())
+    } else {
+        subject.to_owned()
+    }
 }
 
 /// One message of an open conversation: indented under the one it
@@ -1022,7 +1076,7 @@ fn short_date(date: chrono::DateTime<Utc>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1040,7 +1094,7 @@ mod tests {
         assert_eq!(truncate("short", 10), "short");
     }
 
-    fn summary() -> MessageSummary {
+    pub(crate) fn summary() -> MessageSummary {
         MessageSummary {
             id: 1,
             account_id: 1,

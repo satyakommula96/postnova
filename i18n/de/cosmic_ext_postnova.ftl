@@ -299,6 +299,8 @@ undo-junk = { $count ->
     [one] In den Spamordner verschoben
    *[other] { $count } Unterhaltungen in den Spamordner verschoben
 }
+dragged-conversations = { $count } Konversationen
+move-other-account = E-Mails können nur in Ordner desselben Kontos verschoben werden.
 undo-moved = { $count ->
     [one] Unterhaltung verschoben
    *[other] { $count } Unterhaltungen verschoben

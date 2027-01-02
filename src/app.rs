@@ -426,6 +426,10 @@ pub enum Message {
     CloseFolderMenu(sidebar::Section, mail_core::models::FolderId),
     /// The pointer came over a folder, or left it.
     HoverFolder(sidebar::Section, mail_core::models::FolderId, bool),
+    /// A conversation is dragged over a folder, or off it again.
+    DragOverFolder(sidebar::Section, mail_core::models::FolderId, bool),
+    /// And dropped on it.
+    DroppedOnFolder(mail_core::models::FolderId, Vec<u8>),
     Favourite(FavouriteMsg),
     /// Sets or clears a folder's (or label's) colour.
     SetFolderColor(mail_core::models::FolderId, Option<[u8; 3]>),
@@ -685,6 +689,8 @@ pub struct App {
     folder_menu: Option<(sidebar::Section, FolderId)>,
     /// The folder under the pointer, which shows its "⋮".
     hovered_folder: Option<(sidebar::Section, FolderId)>,
+    /// The folder a conversation is being dragged over.
+    drop_over: Option<(sidebar::Section, FolderId)>,
     favourite_drag: Option<favourites::FavouriteDrag>,
     /// Selection mode in the message list (checkboxes; clicks pick).
     selecting: bool,

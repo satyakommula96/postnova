@@ -178,7 +178,7 @@ impl App {
         };
         cosmic::task::future(async move {
             let result = match pending.kind {
-                PendingKind::Move(dest) => service.move_messages(&pending.ids, dest).await,
+                PendingKind::Move(dest) => service.move_and_show(&pending.ids, dest).await,
                 PendingKind::Delete => service.delete_messages(&pending.ids).await,
                 PendingKind::MarkRead => service.set_unread_many(&pending.ids, false).await,
             };
@@ -208,6 +208,38 @@ impl App {
         self.picked.clear();
         self.pick_anchor = Some(id);
         cosmic::Application::update(self, Message::Open(id))
+    }
+
+    /// Moves the conversation dropped on `folder` there, with the others
+    /// picked when it is one of them. Undoable, like every move.
+    pub(super) fn on_dropped_on_folder(&mut self, folder: FolderId, data: &[u8]) -> Task<Message> {
+        self.drop_over = None;
+        let Some(dropped) = crate::pages::message_list::dropped_message(data) else {
+            return Task::none();
+        };
+        let Some(account) = self.account_of_folder(folder) else {
+            return Task::none();
+        };
+        let (here, elsewhere) =
+            drop_heads(&self.messages, dropped, &self.picked, (account, folder));
+        // Mail moves between the folders of one account only.
+        let refused = if elsewhere {
+            self.toasts
+                .push(widget::toaster::Toast::new(fl!("move-other-account")))
+                .map(cosmic::Action::App)
+        } else {
+            Task::none()
+        };
+        let moved = match here.as_slice() {
+            [] => Task::none(),
+            // One alone: the next message opens, as with Move to.
+            [one] => cosmic::Application::update(self, Message::MoveTo(*one, folder)),
+            _ => {
+                self.picked = here.into_iter().collect();
+                self.on_bulk_move(Some(Destination::Folder(folder)))
+            }
+        };
+        Task::batch([refused, moved])
     }
 
     pub(super) fn on_bulk_move(&mut self, dest: Option<Destination>) -> Task<Message> {
@@ -261,9 +293,64 @@ impl App {
     }
 }
 
+/// The conversations that go to folder `to` when `dropped` is dropped on
+/// it: with it every one picked, when it is one of them. Those already
+/// there stay, and so do those of other accounts; whether there were any.
+fn drop_heads(
+    messages: &[MessageSummary],
+    dropped: MessageId,
+    picked: &HashSet<MessageId>,
+    (account, folder): (AccountId, FolderId),
+) -> (Vec<MessageId>, bool) {
+    let all = picked.contains(&dropped);
+    let (here, elsewhere): (Vec<&MessageSummary>, Vec<_>) = messages
+        .iter()
+        .filter(|m| m.id == dropped || all && picked.contains(&m.id))
+        .partition(|m| m.account_id == account);
+    let here = here
+        .into_iter()
+        .filter(|m| m.folder_id != folder)
+        .map(|m| m.id)
+        .collect();
+    (here, !elsewhere.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SnoozeUntil, snooze_time};
+    use super::{SnoozeUntil, drop_heads, snooze_time};
+    use crate::pages::message_list::{dropped_message, tests::summary};
+    use mail_core::models::MessageSummary;
+
+    #[test]
+    fn a_dropped_conversation_brings_the_others_picked_with_it() {
+        let message = |id, account_id, folder_id| MessageSummary {
+            id,
+            account_id,
+            folder_id,
+            ..summary()
+        };
+        let list = [
+            message(1, 1, 10),
+            message(2, 1, 10),
+            message(3, 1, 11),
+            message(4, 2, 20),
+        ];
+        let to = (1, 11);
+        let none = [].into();
+        assert_eq!(drop_heads(&list, 1, &none, to), (vec![1], false));
+        // Not one of those picked: it goes alone.
+        assert_eq!(drop_heads(&list, 1, &[2, 4].into(), to), (vec![1], false));
+        // Already there, and of another account: these stay.
+        let all = [1, 2, 3, 4].into();
+        assert_eq!(drop_heads(&list, 1, &all, to), (vec![1, 2], true));
+        assert_eq!(drop_heads(&list, 3, &none, to), (vec![], false));
+        assert_eq!(drop_heads(&list, 4, &none, to), (vec![], true));
+        // Gone from the list meanwhile, or not a message at all.
+        assert_eq!(drop_heads(&list, 9, &none, to), (vec![], false));
+        assert_eq!(dropped_message(b"12"), Some(12));
+        assert_eq!(dropped_message(b"x"), None);
+    }
+
     use chrono::{Datelike, Local, TimeZone, Timelike, Weekday};
 
     #[test]
