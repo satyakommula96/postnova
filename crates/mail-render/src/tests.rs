@@ -261,6 +261,7 @@ async fn dragging_selects_text_and_repaints_it() {
             page.generation,
             Some(((2.0, 210.0), (390.0, 248.0))),
             Unit::Character,
+            all(&page),
         )
         .await
         .unwrap();
@@ -285,7 +286,7 @@ async fn dragging_selects_text_and_repaints_it() {
         .count();
     assert!(highlighted > 100, "a highlight is painted");
     let cleared = renderer
-        .select(24, page.generation, None, Unit::Character)
+        .select(24, page.generation, None, Unit::Character, all(&page))
         .await
         .unwrap();
     assert!(cleared.text.is_none());
@@ -335,7 +336,7 @@ async fn clicks_select_words_and_paragraphs() {
         .unwrap();
     let select = async |from, to, unit| {
         let selection = renderer
-            .select(25, page.generation, Some((from, to)), unit)
+            .select(25, page.generation, Some((from, to)), unit, all(&page))
             .await
             .unwrap();
         selection.text.unwrap_or_default()
@@ -676,30 +677,107 @@ async fn long_pages_are_painted_to_the_bottom() {
     );
 }
 
+/// Every strip of a page.
+fn all(page: &Page) -> Vec<usize> {
+    (0..page.places.len()).collect()
+}
+
 #[tokio::test]
-async fn long_pages_show_their_first_strip_first() {
+async fn long_pages_are_painted_where_they_are_read() {
     let renderer = Renderer::new();
-    let html = r#"<body style="margin:0"><div style="height:20000px"></div></body>"#;
+    let html = r#"<body style="margin:0"><div style="height:30000px;background:#ffffff"></div>
+        <div style="height:200px;background:#00ff00"></div></body>"#;
     let page = renderer.render(6, html.into(), opts(false)).await.unwrap();
-    assert_eq!(page.tiles.len(), 1, "only the first strip is painted");
-    assert!(page.more);
-    let mut tiles = page.tiles.len();
-    loop {
-        let strips = renderer.paint_more(6, page.generation).await.unwrap();
-        tiles += strips.tiles.len();
-        if !strips.more {
-            break;
-        }
-    }
-    let painted: u32 = tiles as u32 * TILE_HEIGHT;
-    assert!(painted >= page.height, "all strips arrive");
+    let painted: u32 = page.tiles.iter().map(|t| t.height).sum();
+    assert_eq!(painted, FIRST_ROWS, "a screen or so is painted");
+    let height: u32 = page.places.iter().map(|p| p.height).sum();
+    assert_eq!(height, page.height, "the places fill the page");
+    // The end, then the middle: as the scrollbar is dragged.
+    let last = page.places.len() - 1;
+    let strips = renderer
+        .paint(6, page.generation, vec![last, 7])
+        .await
+        .unwrap();
+    let (numbers, strips): (Vec<_>, Vec<_>) = strips.tiles.into_iter().unzip();
+    assert_eq!(numbers, [last, 7]);
+    let end = &strips[0];
+    assert_eq!(end.height, page.places[last].height);
+    let at = ((end.height - 50) * end.width * 4) as usize;
+    assert_eq!(end.pixels[at..at + 3], [0, 255, 0], "its own content");
+    assert!(strips[1].pixels.iter().all(|&b| b == 255));
+    // Painted on its own or with the rest, a strip is the same.
+    let whole = renderer
+        .render_all(7, html.into(), opts(false))
+        .await
+        .unwrap();
+    assert!(whole.tiles[last].pixels == end.pixels);
+    // A strip that is not there is left out.
+    let none = renderer.paint(6, page.generation, vec![999]).await.unwrap();
+    assert!(none.tiles.is_empty());
     // A render replaced by a newer one is not painted on.
     let again = renderer.render(6, html.into(), opts(false)).await.unwrap();
     assert!(again.generation > page.generation);
     assert_eq!(
-        renderer.paint_more(6, page.generation).await.unwrap_err(),
+        renderer
+            .paint(6, page.generation, vec![7])
+            .await
+            .unwrap_err(),
         CANCELLED
     );
+}
+
+#[tokio::test]
+async fn a_strip_painted_after_selecting_shows_the_selection() {
+    let renderer = Renderer::new();
+    let html = r#"<body style="margin:0"><p style="margin:0">first</p>
+        <div style="height:9000px"></div><p style="margin:0">last words</p></body>"#;
+    let page = renderer.render(6, html.into(), opts(false)).await.unwrap();
+    let last = page.places.len() - 1;
+    let before = renderer.paint(6, page.generation, vec![last]).await;
+    let bottom = page.height as f32;
+    let selection = renderer
+        .select(
+            6,
+            page.generation,
+            Some(((1.0, 5.0), (300.0, bottom - 5.0))),
+            Unit::Character,
+            vec![0],
+        )
+        .await
+        .unwrap();
+    assert!(selection.text.is_some_and(|t| t.contains("last words")));
+    assert!(
+        selection.patches.iter().all(|p| p.strip == 0),
+        "only strips the reader has are repainted"
+    );
+    let after = renderer.paint(6, page.generation, vec![last]).await;
+    assert!(
+        before.unwrap().tiles[0].1.pixels != after.unwrap().tiles[0].1.pixels,
+        "highlighted"
+    );
+}
+
+#[tokio::test]
+async fn pages_not_in_use_are_let_go_of() {
+    let renderer = Renderer::new();
+    let html = r#"<body style="margin:0"><div style="height:9000px"></div></body>"#;
+    let mut pages = Vec::new();
+    for key in 1..=3 {
+        pages.push(
+            renderer
+                .render(key, html.into(), opts(false))
+                .await
+                .unwrap(),
+        );
+    }
+    let paint = |key: usize| renderer.paint(key as u64, pages[key - 1].generation, vec![4]);
+    // 1 is on screen, 2 was read before it, 3 is not needed any more.
+    renderer.retain([1]);
+    renderer.hold([1, 2]);
+    assert!(paint(1).await.is_ok());
+    renderer.retain([1, 2, 3]);
+    assert!(paint(2).await.is_ok());
+    assert_eq!(paint(3).await.unwrap_err(), EVICTED);
 }
 
 #[tokio::test]
@@ -719,7 +797,7 @@ async fn many_long_pages_on_screen_all_finish() {
     }
     assert!(pages.len() > KEEP_DOCUMENTS);
     for page in pages {
-        let strips = renderer.paint_more(page.key, page.generation).await;
+        let strips = renderer.paint(page.key, page.generation, vec![4]).await;
         assert!(strips.is_ok(), "page {} was evicted", page.key);
     }
 }
@@ -730,7 +808,10 @@ async fn a_page_rendered_whole_is_finished_off_screen() {
     renderer.retain([1]);
     let html = r#"<body style="margin:0"><div style="height:9000px"></div></body>"#;
     let page = renderer.render_all(99, html.into(), opts(false)).await;
-    assert!(page.as_ref().is_ok_and(|p| !p.more), "{page:?}");
+    assert!(
+        page.as_ref().is_ok_and(|p| p.tiles.len() == p.places.len()),
+        "{page:?}"
+    );
     // Only while it runs: afterwards the key is off screen again.
     assert_eq!(
         renderer
@@ -750,7 +831,7 @@ async fn messages_no_longer_shown_are_not_rendered() {
     let (gone, shown) = tokio::join!(gone, shown);
     assert_eq!(gone.unwrap_err(), CANCELLED);
     assert!(shown.is_ok());
-    assert_eq!(renderer.paint_more(2, 1).await.unwrap_err(), CANCELLED);
+    assert_eq!(renderer.paint(2, 1, vec![0]).await.unwrap_err(), CANCELLED);
 }
 
 #[tokio::test]
@@ -837,6 +918,7 @@ async fn identifiers_in_tables_too_wide_wrap_at_their_punctuation() {
             page.generation,
             Some(((2.0, 8.0), (300.0, 30.0))),
             Unit::Character,
+            all(&page),
         )
         .await
         .unwrap();
@@ -872,6 +954,7 @@ async fn text_cut_short_by_its_box_ends_in_an_ellipsis() {
             page.generation,
             Some(((2.0, 9.0), (148.0, 10.0))),
             Unit::Character,
+            all(&page),
         )
         .await
         .unwrap();
@@ -951,6 +1034,7 @@ async fn ellipsis_also_ends_text_in_inline_elements_and_rtl() {
             page.generation,
             Some(((2.0, 9.0), (148.0, 10.0))),
             Unit::Character,
+            all(&page),
         )
         .await
         .unwrap()
@@ -972,6 +1056,7 @@ async fn ellipsis_also_ends_text_in_inline_elements_and_rtl() {
             page.generation,
             Some(((149.0, 9.0), (0.5, 10.0))),
             Unit::Character,
+            all(&page),
         )
         .await
         .unwrap()

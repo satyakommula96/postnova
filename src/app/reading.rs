@@ -522,6 +522,9 @@ impl App {
         let wanted = matches!(
             self.pages.get(&id),
             Some(PageState::Rendering(o)) if *o == options
+        ) || matches!(
+            self.pages.get(&id),
+            Some(PageState::Ready(p)) if p.again == Again::UnderWay && p.options == options
         );
         if !wanted {
             // A newer render was requested meanwhile; it will arrive.
@@ -533,8 +536,11 @@ impl App {
                 if self.page_select.as_ref().is_some_and(|s| s.id == id) {
                     self.page_select = None;
                 }
-                self.pages
-                    .insert(id, PageState::Ready(ReadyPage::new(page)));
+                let mut page = ReadyPage::new(page);
+                if let Some(PageState::Ready(old)) = self.pages.get(&id) {
+                    page.seen = old.seen;
+                }
+                self.pages.insert(id, PageState::Ready(page));
             }
             // Dropped while the message was off screen: forget the
             // attempt, so it is rendered again if it comes back.
@@ -561,15 +567,13 @@ impl App {
         if page.generation != generation {
             return Task::none();
         }
-        page.painting = false;
+        page.painting.clear();
         match result {
             Ok(strips) => page.add_strips(strips),
             // Off screen for now; painting resumes if it comes back.
             Err(e) if e == mail_render::CANCELLED => {}
             // The renderer let the page go: render it again.
-            Err(e) if e == mail_render::EVICTED => {
-                self.pages.remove(&id);
-            }
+            Err(e) if e == mail_render::EVICTED => page.again = Again::Wanted,
             // Painting crashed: rendering again would crash again.
             Err(e) => {
                 tracing::warn!("painting the rest of a page failed: {e}");
@@ -824,6 +828,13 @@ impl App {
         let now: HashSet<MessageId> = self.conversation.iter().map(|m| m.id).collect();
         self.pages
             .retain(|m, _| before.contains(m) || now.contains(m) || *m == id);
+        for (m, page) in &mut self.pages {
+            if let PageState::Ready(page) = page
+                && !now.contains(m)
+            {
+                page.leave();
+            }
+        }
         if self.conversation.is_empty()
             && let Some(head) = self.messages.iter().find(|m| m.id == id)
         {
@@ -970,6 +981,7 @@ impl App {
         }
         select.busy = true;
         select.stale = false;
+        let strips = painted_strips(&self.pages, select.id);
         let (id, generation) = (select.id, select.generation);
         let (span, unit) = ((select.anchor, select.focus), select.unit);
         let renderer = self.renderer.clone();
@@ -978,7 +990,7 @@ impl App {
                 id,
                 generation,
                 renderer
-                    .select(id as u64, generation, Some(span), unit)
+                    .select(id as u64, generation, Some(span), unit, strips)
                     .await,
             )
         })
@@ -989,6 +1001,7 @@ impl App {
         let Some(select) = self.page_select.take() else {
             return Task::none();
         };
+        let strips = painted_strips(&self.pages, select.id);
         let renderer = self.renderer.clone();
         cosmic::task::future(async move {
             Message::PageSelected(
@@ -1000,10 +1013,19 @@ impl App {
                         select.generation,
                         None,
                         Default::default(),
+                        strips,
                     )
                     .await,
             )
         })
+    }
+}
+
+/// The strips of message `id`'s page to repaint when its selection changes.
+fn painted_strips(pages: &HashMap<MessageId, PageState>, id: MessageId) -> Vec<usize> {
+    match pages.get(&id) {
+        Some(PageState::Ready(page)) => page.painted(),
+        _ => Vec::new(),
     }
 }
 

@@ -93,6 +93,7 @@ impl App {
         self.favourite_drag = None;
         self.pages.clear();
         self.renderer.retain([]);
+        self.renderer.hold([]);
         self.reader_measured.set(0.0);
     }
 

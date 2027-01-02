@@ -417,6 +417,11 @@ impl App {
             Message::PageRendered(id, options, result) => {
                 return self.on_page_rendered(id, options, result);
             }
+            Message::PageSeen(id, seen) => {
+                if let Some(PageState::Ready(page)) = self.pages.get_mut(&id) {
+                    page.look_at(seen);
+                }
+            }
             Message::PageStrips(id, generation, result) => {
                 return self.on_page_strips(id, generation, result);
             }

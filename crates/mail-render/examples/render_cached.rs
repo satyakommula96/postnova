@@ -90,12 +90,10 @@ async fn main() {
         let first_ms = started.elapsed().as_millis();
         let all = match first {
             Ok(mut page) => {
-                while page.more {
-                    match renderer.paint_more(id as u64, page.generation).await {
-                        Ok(strips) => {
-                            page.tiles.extend(strips.tiles);
-                            page.more = strips.more;
-                        }
+                while page.tiles.len() < page.places.len() {
+                    let next = vec![page.tiles.len()];
+                    match renderer.paint(id as u64, page.generation, next).await {
+                        Ok(strips) => page.tiles.extend(strips.tiles.into_iter().map(|t| t.1)),
                         Err(e) => {
                             println!("#{index:2} id={id:5} paint FAILED: {e}");
                             break;
