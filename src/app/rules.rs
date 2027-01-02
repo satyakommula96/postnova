@@ -101,7 +101,13 @@ impl App {
             .get(&editor.rule.account_id)
             .into_iter()
             .flatten()
-            .filter(|f| f.role != Some(FolderRole::Inbox))
+            // New mail does not belong among the sent messages or the drafts.
+            .filter(|f| {
+                !matches!(
+                    f.role,
+                    Some(FolderRole::Inbox | FolderRole::Sent | FolderRole::Drafts)
+                ) || editor.rule.folder == Some(f.id)
+            })
             .collect();
         editor.folders = std::iter::once(fl!("rule-stay"))
             .chain(folders.iter().map(|f| sidebar::folder_label(f)))

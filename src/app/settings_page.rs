@@ -78,7 +78,16 @@ impl App {
                 .row_spacing(cosmic::theme::spacing().space_xxs)
                 .column_spacing(cosmic::theme::spacing().space_xxs),
             )
-            .push(widget::scrollable(page).height(Length::Fixed(460.0)))
+            .push(
+                // The space on the right keeps the scrollbar off the page.
+                widget::scrollable(widget::container(page).padding([
+                    0,
+                    cosmic::theme::spacing().space_s,
+                    0,
+                    0,
+                ]))
+                .height(Length::Fixed(460.0)),
+            )
             .into()
     }
 
