@@ -43,6 +43,7 @@ impl MailService {
         config.auth = current.config.auth.clone();
         config.sieve = current.config.sieve.clone();
         config.signature = current.config.signature.clone();
+        config.aliases = current.config.aliases.clone();
         // Not on the form: kept as they were.
         config.carddav = current.config.carddav.clone();
         config.caldav = current.config.caldav.clone();
@@ -108,6 +109,23 @@ impl MailService {
         let db = locked(&self.db);
         let mut account = db.account(id)?;
         account.config.signature = signature.trim_end().to_owned();
+        db.update_account_config(id, &account.config)?;
+        drop(db);
+        self.emit(Event::MailboxChanged(id));
+        Ok(())
+    }
+
+    /// Sets the other addresses the account sends from. Its own, and any
+    /// given twice, are left out.
+    pub fn set_aliases(&self, id: AccountId, aliases: &[Address]) -> Result<()> {
+        let db = locked(&self.db);
+        let mut account = db.account(id)?;
+        account.config.aliases.clear();
+        for alias in aliases {
+            if !account.config.owns(&alias.email) {
+                account.config.aliases.push(alias.clone());
+            }
+        }
         db.update_account_config(id, &account.config)?;
         drop(db);
         self.emit(Event::MailboxChanged(id));

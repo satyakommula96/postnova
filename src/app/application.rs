@@ -112,6 +112,7 @@ impl cosmic::Application for App {
             signature_editor: cosmic::iced::widget::text_editor::Content::new(),
             signature_account: 0,
             account_labels: Vec::new(),
+            alias_edits: HashMap::new(),
             logos: Default::default(),
             logos_requested: HashSet::new(),
             photos: Default::default(),

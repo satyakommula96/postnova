@@ -36,6 +36,7 @@ fn main() {
         // packaging/screenshots/README.md).
         carddav: Some("http://127.0.0.1:18081/.well-known/carddav".into()),
         caldav: Some("http://127.0.0.1:18081/.well-known/caldav".into()),
+        aliases: Vec::new(),
         sieve: None,
         auth: Default::default(),
         signature: "Alex Morgan\nLumenworks".into(),

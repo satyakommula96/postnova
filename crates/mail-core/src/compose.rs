@@ -43,7 +43,7 @@ pub enum ReplyKind {
 }
 
 /// A reply to `original`, quoting `text` (and `html`, when the original has
-/// it). `me` is the replying account's address, left out of Reply All
+/// it). `me` is the replying account's addresses, left out of Reply All
 /// recipients. It goes to `reply_to` when the sender asked for that
 /// (Reply-To), otherwise to the sender. A reply to my own message goes on
 /// writing to the people it was for.
@@ -52,11 +52,11 @@ pub fn reply(
     reply_to: &[Address],
     text: &str,
     html: Option<&str>,
-    me: &str,
+    me: &[String],
     kind: ReplyKind,
 ) -> Draft {
     // Each address once, and never mine.
-    let mut seen: Vec<String> = vec![me.to_lowercase()];
+    let mut seen: Vec<String> = me.iter().map(|m| m.to_lowercase()).collect();
     let mut others = |people: &[Address]| -> Vec<Address> {
         people
             .iter()
@@ -69,7 +69,9 @@ pub fn reply(
             .cloned()
             .collect()
     };
-    let mine = original.from.email.eq_ignore_ascii_case(me);
+    let mine = me
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(&original.from.email));
     let mut to = if mine {
         others(&original.to)
     } else if !reply_to.is_empty() {
@@ -618,7 +620,7 @@ pub(crate) mod tests {
             &[],
             "Hello\n\nBye",
             None,
-            "me@example.com",
+            &["me@example.com".into()],
             ReplyKind::Sender,
         );
         assert_eq!(d.to, vec![original().from]);
@@ -643,7 +645,7 @@ pub(crate) mod tests {
             std::slice::from_ref(&comment),
             "",
             None,
-            "me@example.com",
+            &["me@example.com".into()],
             ReplyKind::Sender,
         );
         assert_eq!(d.to, vec![comment.clone()]);
@@ -653,7 +655,7 @@ pub(crate) mod tests {
             std::slice::from_ref(&comment),
             "",
             None,
-            "me@example.com",
+            &["me@example.com".into()],
             ReplyKind::All,
         );
         assert_eq!(d.to, vec![comment]);
@@ -662,7 +664,14 @@ pub(crate) mod tests {
 
     #[test]
     fn reply_all_skips_me_and_duplicates() {
-        let d = reply(&original(), &[], "", None, "ME@example.com", ReplyKind::All);
+        let d = reply(
+            &original(),
+            &[],
+            "",
+            None,
+            &["ME@example.com".into()],
+            ReplyKind::All,
+        );
         let cc: Vec<_> = d.cc.iter().map(|a| a.email.as_str()).collect();
         assert_eq!(cc, ["bob@example.org"]);
     }
@@ -677,17 +686,38 @@ pub(crate) mod tests {
         sent.from = person("Me@example.com");
         sent.to = vec![person("ada@example.org"), person("me@example.com")];
         sent.cc = vec![person("bob@example.org"), person("ADA@example.org")];
-        let d = reply(&sent, &[], "", None, "me@example.com", ReplyKind::Sender);
+        let d = reply(
+            &sent,
+            &[],
+            "",
+            None,
+            &["me@example.com".into()],
+            ReplyKind::Sender,
+        );
         assert_eq!(d.to, [person("ada@example.org")]);
         assert!(d.cc.is_empty());
-        let d = reply(&sent, &[], "", None, "me@example.com", ReplyKind::All);
+        let d = reply(
+            &sent,
+            &[],
+            "",
+            None,
+            &["me@example.com".into()],
+            ReplyKind::All,
+        );
         assert_eq!(d.to, [person("ada@example.org")]);
         assert_eq!(d.cc, [person("bob@example.org")]);
 
         // A note to myself.
         sent.to = vec![person("me@example.com")];
         sent.cc.clear();
-        let d = reply(&sent, &[], "", None, "me@example.com", ReplyKind::All);
+        let d = reply(
+            &sent,
+            &[],
+            "",
+            None,
+            &["me@example.com".into()],
+            ReplyKind::All,
+        );
         assert_eq!(d.to, [person("Me@example.com")]);
     }
 
@@ -700,7 +730,7 @@ pub(crate) mod tests {
             &[],
             "Hi & bye",
             Some(original_html),
-            "me@example.com",
+            &["me@example.com".into()],
             ReplyKind::Sender,
         );
         let quote = d.quote.as_ref().unwrap();
@@ -726,7 +756,7 @@ pub(crate) mod tests {
             &[],
             "Hi",
             Some("<p>Hi</p>"),
-            "me@example.com",
+            &["me@example.com".into()],
             ReplyKind::Sender,
         );
         let (text, html) = assemble("Sounds good\n\n-- \nSatya", d.quote.as_ref());
@@ -747,7 +777,7 @@ pub(crate) mod tests {
             &[],
             "Hello",
             None,
-            "me@example.com",
+            &["me@example.com".into()],
             ReplyKind::Sender,
         );
         let (text, html) = assemble("Sure", d.quote.as_ref());

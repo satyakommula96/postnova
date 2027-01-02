@@ -568,6 +568,10 @@ impl App {
                 self.signature_account = i;
                 self.load_signature_editor();
             }
+            Message::AliasesEdit(account, text) => {
+                self.alias_edits.insert(account, text);
+            }
+            Message::SaveAliases(account) => return self.on_save_aliases(account),
             Message::SignatureEdit(action) => self.signature_editor.perform(action),
             Message::SaveSignature => return self.on_save_signature(),
             Message::Quit => return self.quit(),

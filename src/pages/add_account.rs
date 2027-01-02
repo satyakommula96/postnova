@@ -555,6 +555,7 @@ impl Form {
         Ok(AccountConfig {
             carddav: None,
             caldav: None,
+            aliases: Vec::new(),
             sieve: None,
             signature: String::new(),
             label: self.label.trim().to_owned(),

@@ -96,6 +96,7 @@ fn config() -> AccountConfig {
             port: port("MAIL_TEST_IMAP_PORT", "3143"),
             security: Security::None,
         },
+        aliases: Vec::new(),
         sieve: std::env::var("MAIL_TEST_SIEVE_PORT")
             .ok()
             .map(|p| ServerConfig {

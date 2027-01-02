@@ -154,6 +154,7 @@ impl App {
                     summary.account_id,
                     draft,
                     id,
+                    &summary.from.email,
                 ));
             }
             Err(e) => self.notice = Some(e),
@@ -388,6 +389,28 @@ impl App {
         )))
     }
 
+    /// Saves the other addresses typed for an account in the settings.
+    pub(super) fn on_save_aliases(&mut self, account: AccountId) -> Task<Message> {
+        let (Some(text), Ok(service)) = (self.alias_edits.get(&account), &self.service) else {
+            return Task::none();
+        };
+        let text = match mail_core::compose::parse_addresses(text) {
+            Ok(aliases) => match service.set_aliases(account, &aliases) {
+                Ok(()) => {
+                    self.alias_edits.remove(&account);
+                    self.reload();
+                    fl!("aliases-saved")
+                }
+                Err(e) => e.to_string(),
+            },
+            // Kept in the field, to put right.
+            Err(bad) => fl!("error-address", field = fl!("aliases"), value = bad),
+        };
+        self.toasts
+            .push(widget::toaster::Toast::new(text))
+            .map(cosmic::Action::App)
+    }
+
     pub(super) fn on_quick_reply_send(&mut self) -> Task<Message> {
         let text = self.quick_reply.trim().to_owned();
         let Some(latest) = self.conversation.last().map(|m| m.id) else {
@@ -527,8 +550,8 @@ pub(super) fn key_check(
     composer: &composer::Composer,
 ) -> Option<composer::KeyCheck> {
     let id = composer.account_id()?;
-    let me = &accounts.iter().find(|a| a.id == id)?.config.email;
-    composer.key_check(me)
+    let account = accounts.iter().find(|a| a.id == id)?;
+    composer.key_check(composer.alias().unwrap_or(&account.config.email))
 }
 
 #[cfg(test)]

@@ -231,6 +231,7 @@ impl App {
             self.settings_tab = settings_page::SettingsTab::General;
         }
         self.load_signature_editor();
+        self.alias_edits.clear();
         self.drawer = None;
         self.form = None;
         self.settings_open = true;

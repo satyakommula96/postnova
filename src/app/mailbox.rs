@@ -291,7 +291,7 @@ impl App {
         self.my_addresses = self
             .accounts
             .iter()
-            .map(|a| a.config.email.clone())
+            .flat_map(|a| a.config.addresses())
             .collect();
         self.rebuild_nav();
         self.account_labels = self
