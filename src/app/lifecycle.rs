@@ -290,9 +290,13 @@ impl App {
             tracing::debug!("opening link in browser");
             // Without the parameters that only tell the sender who clicked.
             let url = mail_core::links::clean(&url);
-            if let Err(e) = open::that_detached(&url) {
-                tracing::warn!("could not open link: {e}");
-            }
+            // Not here: it waits a moment to see whether the browser
+            // starts, and the window could not respond meanwhile.
+            std::thread::spawn(move || {
+                if let Err(e) = open::that_detached(&url) {
+                    tracing::warn!("could not open link: {e}");
+                }
+            });
         }
         Task::none()
     }
