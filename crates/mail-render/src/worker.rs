@@ -11,9 +11,10 @@ pub(crate) enum Job {
         options: Options,
         reply: oneshot::Sender<Result<Page, String>>,
     },
-    PaintMore {
+    Paint {
         key: u64,
         generation: u64,
+        strips: Vec<usize>,
         reply: oneshot::Sender<Result<Strips, String>>,
     },
     LinkAt {
@@ -27,8 +28,11 @@ pub(crate) enum Job {
         generation: u64,
         span: Option<((f32, f32), (f32, f32))>,
         unit: Unit,
+        strips: Vec<usize>,
         reply: oneshot::Sender<Result<Selection, String>>,
     },
+    /// Lets go of documents no longer held.
+    Tidy,
 }
 
 /// Keys whose jobs are still wanted.
@@ -42,6 +46,15 @@ pub(crate) struct Wanted {
     /// Pages being rendered whole ([`Renderer::render_all`], to print),
     /// wanted whether on screen or not.
     pub(crate) whole: HashSet<u64>,
+    /// Pages in use, on screen or not ([`Renderer::hold`]); `None` until
+    /// first said.
+    pub(crate) held: Option<HashSet<u64>>,
+}
+
+impl Wanted {
+    fn on_screen(&self, key: u64) -> bool {
+        self.whole.contains(&key) || self.shown.as_ref().is_some_and(|k| k.contains(&key))
+    }
 }
 
 /// A rendered document, kept for link lookups and further painting.
@@ -52,30 +65,17 @@ pub(crate) struct Kept {
     pub(crate) painting: Painting,
 }
 
-/// Where painting a page has got to.
+/// What is needed to paint the strips of a page.
 pub(crate) struct Painting {
     pub(crate) options: Options,
     pub(crate) scale: f32,
     pub(crate) height: u32,
-    /// Top of the next strip to paint (physical pixels).
-    pub(crate) next_y: u32,
     /// Pictures that dark mode leaves alone.
     pub(crate) pictures: Vec<Picture>,
-    /// Physical width of strips without wide content.
-    pub(crate) pane_width: u32,
-    /// Physical rows `[top, bottom)` with content wider than the pane, and
-    /// the width they are painted at. Sorted, not overlapping.
-    pub(crate) wide: Vec<(u32, u32, u32)>,
-    /// Strips painted so far: top, height and width (physical).
-    pub(crate) strips: Vec<(u32, u32, u32)>,
+    /// The page's strips: the top of each (physical), and its place.
+    pub(crate) strips: Vec<(u32, Place)>,
     /// Physical rows the text selection covers, to repaint when it changes.
     pub(crate) selected_rows: Option<(u32, u32)>,
-}
-
-impl Painting {
-    pub(crate) fn more(&self) -> bool {
-        self.next_y < self.height
-    }
 }
 
 /// The next job to run: link lookups first (a click is waiting), then
@@ -136,7 +136,7 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
             let result = keep(
                 &mut documents,
                 &mut generations,
-                &is_live,
+                &live,
                 w.key,
                 w.since,
                 finished,
@@ -162,7 +162,9 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
         let Some(job) = next_job(&mut queue) else {
             continue;
         };
+        tidy(&mut documents, &live);
         match job {
+            Job::Tidy => {}
             Job::Render {
                 key,
                 html,
@@ -221,7 +223,7 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
                         let result = keep(
                             &mut documents,
                             &mut generations,
-                            &is_live,
+                            &live,
                             key,
                             since,
                             finished,
@@ -234,9 +236,10 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
                     }
                 }
             }
-            Job::PaintMore {
+            Job::Paint {
                 key,
                 generation,
+                strips,
                 reply,
             } => {
                 let superseded = queue
@@ -248,13 +251,10 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
                     Some(kept) if kept.generation == generation => {
                         let painted =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                paint_strips(&mut kept.doc, &mut kept.painting, STRIPS_PER_JOB)
+                                paint_strips(&mut kept.doc, &kept.painting, strips)
                             }));
                         match painted {
-                            Ok(tiles) => Ok(Strips {
-                                tiles,
-                                more: kept.painting.more(),
-                            }),
+                            Ok(tiles) => Ok(Strips { tiles }),
                             Err(_) => {
                                 documents.retain(|k| k.key != key);
                                 Err("the renderer crashed on this message".to_owned())
@@ -272,6 +272,7 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
                 generation,
                 span,
                 unit,
+                strips,
                 reply,
             } => {
                 // Only the latest of selections queued for the page.
@@ -285,7 +286,7 @@ pub(crate) fn run(rx: std::sync::mpsc::Receiver<Job>, live: Live) {
                 let result = match documents.iter_mut().find(|k| k.key == key) {
                     Some(kept) if kept.generation == generation => {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            select(&mut kept.doc, &mut kept.painting, span, unit)
+                            select(&mut kept.doc, &mut kept.painting, span, unit, &strips)
                         }))
                         .map_err(|_| "the renderer crashed on this message".to_owned())
                     }
@@ -322,7 +323,7 @@ pub(crate) struct Waiting {
 pub(crate) fn keep(
     documents: &mut VecDeque<Kept>,
     generations: &mut u64,
-    is_live: &dyn Fn(u64) -> bool,
+    live: &Live,
     key: u64,
     since: Instant,
     finished: Result<(BaseDocument, Painting, Page), String>,
@@ -339,12 +340,12 @@ pub(crate) fn keep(
                 doc,
                 painting,
             });
-            evict(documents, is_live);
+            evict(documents, live);
             tracing::debug!(
                 width = page.width,
                 height = page.height,
                 blocked = page.blocked,
-                more = page.more,
+                strips = page.places.len(),
                 ms = since.elapsed().as_millis() as u64,
                 "rendered email"
             );
@@ -357,15 +358,28 @@ pub(crate) fn keep(
     }
 }
 
-/// Lets go of the oldest documents beyond [`KEEP_DOCUMENTS`], sparing
-/// pages still being painted for messages on screen (up to
-/// [`MAX_DOCUMENTS`]): evicting one only to render it again would never
-/// let it finish.
-pub(crate) fn evict(documents: &mut VecDeque<Kept>, is_live: &dyn Fn(u64) -> bool) {
-    while documents.len() > KEEP_DOCUMENTS {
-        let spare = |k: &Kept| k.painting.more() && is_live(k.key);
-        let oldest_done = documents.iter().position(|k| !spare(k));
-        match oldest_done {
+/// Lets go of the documents of pages no longer in use.
+fn tidy(documents: &mut VecDeque<Kept>, live: &Live) {
+    if let Ok(live) = live.lock()
+        && let Some(held) = &live.held
+    {
+        documents.retain(|k| held.contains(&k.key) || live.on_screen(k.key));
+    }
+}
+
+/// Lets go of the oldest documents beyond [`KEEP_DOCUMENTS`] (when it is
+/// not known which are in use), or else [`MAX_DOCUMENTS`], sparing those of
+/// messages on screen as long as there are others.
+pub(crate) fn evict(documents: &mut VecDeque<Kept>, live: &Live) {
+    tidy(documents, live);
+    let Ok(live) = live.lock() else { return };
+    let most = if live.held.is_some() {
+        MAX_DOCUMENTS
+    } else {
+        KEEP_DOCUMENTS
+    };
+    while documents.len() > most {
+        match documents.iter().position(|k| !live.on_screen(k.key)) {
             Some(index) => {
                 documents.remove(index);
             }

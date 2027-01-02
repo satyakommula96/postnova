@@ -10,12 +10,13 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::*;
 
 /// Sets the text selection (see [`Renderer::select`]) and repaints the
-/// rows of painted strips where it was or now is.
+/// rows of `strips` where it was or now is.
 pub(crate) fn select(
     doc: &mut BaseDocument,
     painting: &mut Painting,
     span: Option<((f32, f32), (f32, f32))>,
     unit: Unit,
+    strips: &[usize],
 ) -> Selection {
     let anchor = span.and_then(|((x, y), _)| text_position_near(doc, x, y));
     match (span, anchor) {
@@ -36,7 +37,10 @@ pub(crate) fn select(
     painting.selected_rows = rows;
     let mut patches = Vec::new();
     if let Some((from, to)) = changed {
-        for (index, &(top, height, width)) in painting.strips.iter().enumerate() {
+        for &index in strips {
+            let Some(&(top, Place { width, height, .. })) = painting.strips.get(index) else {
+                continue;
+            };
             let (start, end) = (from.max(top), to.min(top + height));
             if start >= end {
                 continue;

@@ -500,35 +500,40 @@ pub(crate) fn finish(started: Started) -> (BaseDocument, Painting, Page) {
         );
     }
 
-    let mut painting = Painting {
+    let pane = (width as f32 * canvas.scale).round() as u32;
+    let wide = if canvas.width > pane {
+        wide_rows(
+            &doc,
+            width as f32,
+            canvas.scale,
+            canvas.width,
+            canvas.height,
+        )
+    } else {
+        Vec::new()
+    };
+    let painting = Painting {
         options,
         scale: canvas.scale,
         height: canvas.height,
-        next_y: 0,
         // Pictures keep their colours in dark mode.
         pictures: if options.dark {
             picture_rects(&doc, canvas.scale)
         } else {
             Vec::new()
         },
-        pane_width: canvas
-            .width
-            .min((width as f32 * canvas.scale).round() as u32),
-        wide: if canvas.width > (width as f32 * canvas.scale).round() as u32 {
-            wide_rows(
-                &doc,
-                width as f32,
-                canvas.scale,
-                canvas.width,
-                canvas.height,
-            )
-        } else {
-            Vec::new()
-        },
-        strips: Vec::new(),
+        strips: divide(canvas.height, canvas.width.min(pane), &wide),
         selected_rows: None,
     };
-    let tiles = paint_strips(&mut doc, &mut painting, 1);
+    let first = painting
+        .strips
+        .iter()
+        .take_while(|(top, _)| *top < FIRST_ROWS)
+        .count();
+    let tiles = paint_strips(&mut doc, &painting, 0..first)
+        .into_iter()
+        .map(|(_, strip)| strip)
+        .collect();
     let page = Page {
         key: 0,
         generation: 0,
@@ -536,8 +541,8 @@ pub(crate) fn finish(started: Started) -> (BaseDocument, Painting, Page) {
         width: canvas.width,
         height: canvas.height,
         scale: canvas.scale,
+        places: painting.strips.iter().map(|(_, place)| *place).collect(),
         tiles,
-        more: painting.more(),
         blocked: loader.blocked.load(Ordering::SeqCst),
         trackers: loader.trackers.sites.clone(),
         truncated: canvas.truncated,
@@ -622,23 +627,46 @@ fn canvas_color(doc: &BaseDocument, dark: bool) -> [u8; 3] {
     }
 }
 
-/// Paints up to `count` strips from where `painting` got to, by scrolling
-/// the document under a strip-sized window.
+/// Divides a page `height` rows tall into strips. They end where wide
+/// content (`wide`: rows `[top, bottom)` and the width they are painted at,
+/// sorted, not overlapping) starts or stops.
+fn divide(height: u32, pane_width: u32, wide: &[(u32, u32, u32)]) -> Vec<(u32, Place)> {
+    let mut strips = Vec::new();
+    let mut y = 0;
+    while y < height {
+        let (wide, end, width) = match wide.iter().find(|(_, bottom, _)| *bottom > y) {
+            Some(&(top, bottom, width)) if top <= y => (true, bottom, width),
+            Some(&(top, ..)) => (false, top, pane_width),
+            None => (false, height, pane_width),
+        };
+        let place = Place {
+            width,
+            height: TILE_HEIGHT.min(end.min(height) - y),
+            wide,
+        };
+        strips.push((y, place));
+        y += place.height;
+    }
+    strips
+}
+
+/// Paints strips by number, scrolling the document under a strip-sized
+/// window.
 pub(crate) fn paint_strips(
     doc: &mut BaseDocument,
-    painting: &mut Painting,
-    count: usize,
-) -> Vec<Strip> {
+    painting: &Painting,
+    strips: impl IntoIterator<Item = usize>,
+) -> Vec<(usize, Strip)> {
     let mut tiles = Vec::new();
-    while painting.more() && tiles.len() < count {
-        let y = painting.next_y;
-        // Strips end where wide content starts or stops.
-        let (wide, end, w) = match painting.wide.iter().find(|(_, bottom, _)| *bottom > y) {
-            Some(&(top, bottom, w)) if top <= y => (true, bottom, w),
-            Some(&(top, ..)) => (false, top, painting.pane_width),
-            None => (false, painting.height, painting.pane_width),
+    for index in strips {
+        let Some(&(y, place)) = painting.strips.get(index) else {
+            continue;
         };
-        let h = TILE_HEIGHT.min(end.min(painting.height) - y);
+        let Place {
+            width: w,
+            height: h,
+            wide,
+        } = place;
         doc.set_viewport_scroll(blitz_dom::Point {
             x: 0.0,
             y: f64::from(y) / f64::from(painting.scale),
@@ -651,14 +679,13 @@ pub(crate) fn paint_strips(
         if painting.options.dark {
             darken(&mut pixels, w, y, h, &painting.pictures);
         }
-        painting.strips.push((y, h, w));
-        tiles.push(Strip {
+        let strip = Strip {
             pixels: Arc::new(pixels),
             width: w,
             height: h,
             wide,
-        });
-        painting.next_y += h;
+        };
+        tiles.push((index, strip));
     }
     // Link lookups use unscrolled coordinates.
     doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 0.0 });

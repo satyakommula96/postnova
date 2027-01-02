@@ -69,19 +69,20 @@ use worker::*;
 const MAX_HEIGHT: f32 = 100_000.0;
 /// Pages are painted in strips this tall (physical pixels): GPUs limit
 /// texture size, and no single huge buffer is needed.
-pub const TILE_HEIGHT: u32 = 4096;
-/// Strips painted by each [`Renderer::paint_more`] call. Small batches let
-/// a newly opened message jump ahead of the rest of a long one.
-const STRIPS_PER_JOB: usize = 2;
+pub const TILE_HEIGHT: u32 = 2048;
+/// Rows painted at once by [`Renderer::render`]: a screen or more.
+const FIRST_ROWS: u32 = 4096;
+/// Strips to ask for in one [`Renderer::paint`] call. Small batches let a
+/// newly opened message jump ahead of the rest of a long one.
+pub const STRIPS_PER_JOB: usize = 2;
 /// Pixel memory a page may use; very tall pages are painted at a lower
 /// scale to stay within it.
 const MAX_PIXEL_BYTES: f64 = 512.0 * 1024.0 * 1024.0;
 /// Widest canvas painted for content that overflows the pane.
 const MAX_WIDTH: f32 = 4_000.0;
-/// Documents kept for link lookups and for painting the rest of a page.
-/// Pages still being painted for messages on screen are kept beyond this,
-/// up to [`MAX_DOCUMENTS`], so several long messages do not evict each
-/// other before they are finished.
+/// Documents kept for link lookups and for painting the rest of a page,
+/// until [`Renderer::hold`] says which are needed. Those of messages on
+/// screen are kept beyond this, up to [`MAX_DOCUMENTS`].
 const KEEP_DOCUMENTS: usize = 6;
 const MAX_DOCUMENTS: usize = 16;
 /// Remote image limits.
@@ -93,7 +94,7 @@ const REMOTE_WAIT: Duration = Duration::from_secs(10);
 /// [`Renderer::retain`]) or a newer render of it is queued.
 pub const CANCELLED: &str = "cancelled";
 
-/// Error from [`Renderer::paint_more`] when the page's document was let go
+/// Error from [`Renderer::paint`] when the page's document was let go
 /// (too many open): render it again.
 pub const EVICTED: &str = "the page is no longer kept";
 
@@ -115,6 +116,15 @@ pub struct Options {
     pub dark: bool,
 }
 
+/// Where a strip goes, painted or not: strips follow each other from the
+/// page's top (physical pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub width: u32,
+    pub height: u32,
+    pub wide: bool,
+}
+
 /// One painted strip of a page: RGBA pixels, `width` × `height`.
 ///
 /// Where the content is no wider than the pane, strips are the pane's width;
@@ -133,7 +143,7 @@ pub struct Strip {
 #[derive(Clone)]
 pub struct Page {
     pub key: u64,
-    /// Identifies this render, for [`Renderer::paint_more`]: a message
+    /// Identifies this render, for [`Renderer::paint`]: a message
     /// rendered again (even with the same options) gets a new one.
     pub generation: u64,
     pub options: Options,
@@ -143,11 +153,12 @@ pub struct Page {
     /// Display scale the page was painted at (may be below the requested
     /// scale for very tall pages).
     pub scale: f32,
-    /// Strips from the top. Only the first is painted by [`Renderer::render`]
-    /// so the message shows quickly; [`Renderer::paint_more`] adds the rest.
+    /// The page's strips from the top, painted or not.
+    pub places: Vec<Place>,
+    /// The first of them, painted. [`Renderer::render`] paints a screen or
+    /// so, as a long page takes time and hundreds of megabytes whole;
+    /// [`Renderer::paint`] paints any of the others.
     pub tiles: Vec<Strip>,
-    /// Strips below `tiles` still to be painted.
-    pub more: bool,
     /// Remote images that were not loaded (tracking pixels aside).
     pub blocked: usize,
     /// Sites whose tracking pixels were found and never loaded, even with
@@ -167,7 +178,7 @@ impl std::fmt::Debug for Page {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("tiles", &self.tiles.len())
-            .field("more", &self.more)
+            .field("places", &self.places.len())
             .field("blocked", &self.blocked)
             .field("trackers", &self.trackers)
             .finish()
@@ -214,18 +225,16 @@ impl std::fmt::Debug for Selection {
     }
 }
 
-/// Further strips of a page, from [`Renderer::paint_more`].
+/// Strips of a page by their number, from [`Renderer::paint`].
 #[derive(Clone)]
 pub struct Strips {
-    pub tiles: Vec<Strip>,
-    pub more: bool,
+    pub tiles: Vec<(usize, Strip)>,
 }
 
 impl std::fmt::Debug for Strips {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Strips")
             .field("tiles", &self.tiles.len())
-            .field("more", &self.more)
             .finish()
     }
 }
@@ -265,8 +274,21 @@ impl Renderer {
         }
     }
 
-    /// Lays out `html` and paints its first strip. `key` identifies the
-    /// message for later [`Self::paint_more`] and [`Self::link_at`] calls.
+    /// The pages in use: the documents of all others are let go of, once
+    /// the jobs already waiting are done.
+    pub fn hold(&self, keys: impl IntoIterator<Item = u64>) {
+        let keys: HashSet<u64> = keys.into_iter().collect();
+        if let Ok(mut live) = self.live.lock() {
+            if live.held.as_ref() == Some(&keys) {
+                return;
+            }
+            live.held = Some(keys);
+        }
+        let _ = self.jobs.send(Job::Tidy);
+    }
+
+    /// Lays out `html` and paints its first strips. `key` identifies the
+    /// message for later [`Self::paint`] and [`Self::link_at`] calls.
     pub async fn render(&self, key: u64, html: String, options: Options) -> Result<Page, String> {
         let (reply, rx) = oneshot::channel();
         self.jobs
@@ -280,23 +302,29 @@ impl Renderer {
         rx.await.map_err(|_| "renderer stopped".to_string())?
     }
 
-    /// Paints the next strips of `key`'s page from render `generation`
-    /// ([`Page::generation`]). Errors: [`CANCELLED`] when that render was
+    /// Paints `strips` (numbers in [`Page::places`]) of `key`'s page from
+    /// render `generation` ([`Page::generation`]). Errors: [`CANCELLED`] when that render was
     /// replaced or the message is off screen, [`EVICTED`] when it must be
     /// rendered again, anything else when painting failed.
-    pub async fn paint_more(&self, key: u64, generation: u64) -> Result<Strips, String> {
+    pub async fn paint(
+        &self,
+        key: u64,
+        generation: u64,
+        strips: Vec<usize>,
+    ) -> Result<Strips, String> {
         let (reply, rx) = oneshot::channel();
         self.jobs
-            .send(Job::PaintMore {
+            .send(Job::Paint {
                 key,
                 generation,
+                strips,
                 reply,
             })
             .map_err(|_| "renderer stopped".to_string())?;
         rx.await.map_err(|_| "renderer stopped".to_string())?
     }
 
-    /// [`Self::render`] followed by [`Self::paint_more`] until the whole
+    /// [`Self::render`] followed by [`Self::paint`] until the whole
     /// page is painted. Runs to the end whatever [`Self::retain`] says,
     /// so `key` should be one the reader does not use.
     pub async fn render_all(
@@ -319,10 +347,11 @@ impl Renderer {
         }
         let _whole = Whole(&self.live, key);
         let mut page = self.render(key, html, options).await?;
-        while page.more {
-            let strips = self.paint_more(key, page.generation).await?;
-            page.tiles.extend(strips.tiles);
-            page.more = strips.more;
+        while page.tiles.len() < page.places.len() {
+            let next = page.tiles.len()..page.places.len();
+            let next = next.take(STRIPS_PER_JOB).collect();
+            let strips = self.paint(key, page.generation, next).await?;
+            page.tiles.extend(strips.tiles.into_iter().map(|(_, s)| s));
         }
         Ok(page)
     }
@@ -331,13 +360,15 @@ impl Renderer {
     /// CSS-pixel position to another, as a pointer dragged from `from` to
     /// `to` would; `None` clears the selection. With a larger `unit`, both
     /// ends grow to take in whole words or paragraphs. Returns the selected
-    /// text and the painted rows that changed.
+    /// text and the rows that changed in `strips`, those the caller has;
+    /// strips painted later have the selection in them.
     pub async fn select(
         &self,
         key: u64,
         generation: u64,
         span: Option<((f32, f32), (f32, f32))>,
         unit: Unit,
+        strips: Vec<usize>,
     ) -> Result<Selection, String> {
         let (reply, rx) = oneshot::channel();
         self.jobs
@@ -346,6 +377,7 @@ impl Renderer {
                 generation,
                 span,
                 unit,
+                strips,
                 reply,
             })
             .map_err(|_| "renderer stopped".to_string())?;

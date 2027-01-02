@@ -90,6 +90,7 @@ async fn fixtures_fit_the_pane_and_keep_their_content() {
                     page.generation,
                     Some(all),
                     mail_render::Unit::Character,
+                    (0..page.places.len()).collect(),
                 )
                 .await
                 .ok()

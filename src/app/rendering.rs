@@ -291,17 +291,18 @@ impl App {
             let current = match self.pages.get_mut(&id) {
                 Some(PageState::Rendering(o)) => Some(*o),
                 Some(PageState::Ready(p)) => {
-                    // The first screen shows; paint the rest of a long page.
-                    if p.options == options && p.more && !p.painting {
-                        p.painting = true;
+                    // Paint what is about to be read.
+                    let strips = p.to_paint();
+                    if p.options == options && !strips.is_empty() {
+                        p.start_painting(&strips);
                         let generation = p.generation;
                         let renderer = self.renderer.clone();
                         tasks.push(cosmic::task::future(async move {
-                            let strips = renderer.paint_more(id as u64, generation).await;
+                            let strips = renderer.paint(id as u64, generation, strips).await;
                             Message::PageStrips(id, generation, strips)
                         }));
                     }
-                    Some(p.options)
+                    (p.again != Again::Wanted).then_some(p.options)
                 }
                 Some(PageState::Failed(_)) => continue,
                 None => None,
@@ -320,7 +321,13 @@ impl App {
                 _ => html.clone(),
             };
             let html = mail_render::inline_cid_images(&source, &body.inline_images);
-            self.pages.insert(id, PageState::Rendering(options));
+            match self.pages.get_mut(&id) {
+                // Shown as it is until then.
+                Some(PageState::Ready(p)) if p.options == options => p.again = Again::UnderWay,
+                _ => {
+                    self.pages.insert(id, PageState::Rendering(options));
+                }
+            }
             let renderer = self.renderer.clone();
             tasks.push(cosmic::task::future(async move {
                 let page = renderer.render(id as u64, html, options).await;
@@ -331,7 +338,7 @@ impl App {
         let busy = !tasks.is_empty()
             || shown.iter().any(|id| match self.pages.get(id) {
                 Some(PageState::Rendering(_)) => true,
-                Some(PageState::Ready(p)) => p.more,
+                Some(PageState::Ready(p)) => !p.painting.is_empty(),
                 _ => false,
             });
         if !busy
@@ -345,6 +352,8 @@ impl App {
             };
             tasks.push(self.render_ahead(ahead, options));
         }
+        // Of pages not kept here, the renderer need keep nothing either.
+        self.renderer.hold(self.pages.keys().map(|&id| id as u64));
         Task::batch(tasks)
     }
 

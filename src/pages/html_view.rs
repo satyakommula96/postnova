@@ -3,7 +3,7 @@
 //! Shows an email rendered by `mail-render` as a "sheet of paper", with a
 //! banner for blocked remote images and a switch to the simple view.
 
-use cosmic::iced::{Alignment, Length};
+use cosmic::iced::{Alignment, Event, Length, Rectangle, Size, advanced};
 use cosmic::prelude::*;
 use cosmic::widget::{self, icon};
 use mail_core::models::MessageId;
@@ -27,20 +27,24 @@ pub struct ReadyPage {
     pub options: mail_render::Options,
     /// Layout width in CSS pixels, for finding links under the pointer.
     pub css_width: f32,
-    /// The render this page came from, for painting its remaining strips.
+    /// The render this page came from, for painting more of its strips.
     pub generation: u64,
     /// Logical (CSS) size of the whole page.
     pub width: f32,
     pub height: f32,
-    /// Painted strips from the top.
+    /// The page's strips from the top. Only those near the part being
+    /// read are painted: whole, a long email took hundreds of megabytes.
     pub tiles: Vec<Tile>,
     /// Logical width of strips without wide content (the pane's width when
     /// rendered).
     pub narrow_width: f32,
-    /// Strips below `tiles` are still to be painted.
-    pub more: bool,
-    /// A request for more strips is on its way.
-    pub painting: bool,
+    /// The part on screen, once the reader has told.
+    pub seen: Option<Seen>,
+    /// Strips asked for and not here yet.
+    pub painting: Vec<usize>,
+    /// The renderer let the page go: it is to be rendered again, and is
+    /// shown as it is meanwhile.
+    pub again: Again,
     pub blocked: usize,
     /// Sites whose tracking pixels were never loaded.
     pub trackers: Vec<String>,
@@ -48,6 +52,30 @@ pub struct ReadyPage {
     /// Scale the strips were painted at.
     scale: f32,
 }
+
+/// Whether a page is rendered again while it shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Again {
+    #[default]
+    No,
+    Wanted,
+    UnderWay,
+}
+
+/// The part of a page on screen: logical pixels from the page's top, at
+/// 100%. Above or below a page off screen, its very top or end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seen {
+    pub top: f32,
+    pub bottom: f32,
+    /// How much fits on screen.
+    pub screen: f32,
+}
+
+/// Strips are painted when within this many screens of the part being
+/// read, and let go of beyond the other.
+const PAINT_WITHIN: f32 = 1.5;
+const KEEP_WITHIN: f32 = 3.0;
 
 /// Images at or over this size reach the GPU in the background, and are
 /// not drawn until then (iced's `MAX_SYNC_SIZE` is 2 MiB): a strip shown
@@ -63,9 +91,12 @@ pub struct Piece {
     pub rows: u32,
 }
 
-/// A painted strip, in logical pixels.
+/// A strip of a page, in logical pixels.
 pub struct Tile {
+    /// Its pixels; empty when it is not painted.
     pub pieces: Vec<Piece>,
+    /// The selection changed while it was being painted: to paint again.
+    outdated: bool,
     /// Physical width of the strip's pixels.
     pub pixel_width: u32,
     pub width: f32,
@@ -89,44 +120,121 @@ impl ReadyPage {
             generation: page.generation,
             width: page.width as f32 / scale,
             height: page.height as f32 / scale,
-            tiles: Vec::with_capacity(page.tiles.len()),
+            tiles: page
+                .places
+                .iter()
+                .map(|place| Tile {
+                    pieces: Vec::new(),
+                    outdated: false,
+                    pixel_width: place.width,
+                    width: place.width as f32 / scale,
+                    height: place.height as f32 / scale,
+                    wide: place.wide,
+                })
+                .collect(),
             narrow_width: page
-                .tiles
+                .places
                 .iter()
                 .find(|t| !t.wide)
                 .map_or(page.width, |t| t.width) as f32
                 / scale,
-            more: page.more,
-            painting: false,
+            seen: None,
+            painting: Vec::new(),
+            again: Again::No,
             blocked: page.blocked,
             trackers: page.trackers.clone(),
             truncated: page.truncated,
             scale,
         };
-        ready.push_tiles(page.tiles);
+        for (index, strip) in page.tiles.into_iter().enumerate() {
+            ready.add_strip(index, strip);
+        }
         ready
     }
 
     pub fn add_strips(&mut self, strips: mail_render::Strips) {
-        self.push_tiles(strips.tiles);
-        self.more = strips.more;
+        for (index, strip) in strips.tiles {
+            self.add_strip(index, strip);
+        }
     }
 
-    fn push_tiles(&mut self, tiles: Vec<mail_render::Strip>) {
-        for strip in tiles {
-            // The renderer keeps no copy, so the pixels move without one.
-            let pixels = std::sync::Arc::try_unwrap(strip.pixels).unwrap_or_else(|p| (*p).clone());
-            self.tiles.push(Tile {
-                pieces: pieces(strip.width, strip.height, pixels),
-                pixel_width: strip.width,
-                width: strip.width as f32 / self.scale,
-                height: strip.height as f32 / self.scale,
-                wide: strip.wide,
-            });
-            if !strip.wide {
-                self.narrow_width = strip.width as f32 / self.scale;
+    fn add_strip(&mut self, index: usize, strip: mail_render::Strip) {
+        let Some(tile) = self.tiles.get_mut(index) else {
+            return;
+        };
+        // The renderer keeps no copy, so the pixels move without one.
+        let pixels = std::sync::Arc::try_unwrap(strip.pixels).unwrap_or_else(|p| (*p).clone());
+        tile.pieces = pieces(strip.width, strip.height, pixels);
+    }
+
+    /// The strips painted here or about to be: those to repaint when the
+    /// selection changes.
+    pub fn painted(&self) -> Vec<usize> {
+        (0..self.tiles.len())
+            .filter(|i| !self.tiles[*i].pieces.is_empty() || self.painting.contains(i))
+            .collect()
+    }
+
+    /// How far each strip is from the part on screen, in screens.
+    fn distances(&self) -> Vec<f32> {
+        let Some(seen) = self.seen else {
+            return Vec::new();
+        };
+        let mut top = 0.0;
+        self.tiles
+            .iter()
+            .map(|tile| {
+                let (start, end) = (top, top + tile.height);
+                top = end;
+                (start - seen.bottom).max(seen.top - end).max(0.0) / seen.screen.max(1.0)
+            })
+            .collect()
+    }
+
+    /// The strips to paint next, those on screen first. None while some
+    /// are on their way.
+    pub fn to_paint(&self) -> Vec<usize> {
+        if !self.painting.is_empty() || self.again != Again::No {
+            return Vec::new();
+        }
+        let distances = self.distances();
+        let mut wanted: Vec<usize> = (0..distances.len())
+            .filter(|&i| distances[i] <= PAINT_WITHIN)
+            .filter(|&i| self.tiles[i].pieces.is_empty() || self.tiles[i].outdated)
+            .collect();
+        wanted.sort_by(|a, b| distances[*a].total_cmp(&distances[*b]));
+        wanted.truncate(mail_render::STRIPS_PER_JOB);
+        wanted
+    }
+
+    /// `strips` are being painted from now on.
+    pub fn start_painting(&mut self, strips: &[usize]) {
+        for &i in strips {
+            self.tiles[i].outdated = false;
+        }
+        self.painting = strips.to_vec();
+    }
+
+    /// The part on screen changed: lets go of strips now far from it.
+    pub fn look_at(&mut self, seen: Seen) {
+        self.seen = Some(seen);
+        for (i, distance) in self.distances().into_iter().enumerate() {
+            if distance > KEEP_WITHIN {
+                self.tiles[i].pieces = Vec::new();
             }
         }
+    }
+
+    /// Not shown any more, but may be again: keeps its first screens.
+    pub fn leave(&mut self) {
+        if let Some(seen) = self.seen {
+            self.look_at(Seen {
+                top: 0.0,
+                bottom: seen.screen,
+                ..seen
+            });
+        }
+        self.seen = None;
     }
 
     /// Puts repainted rows (the text selection changed) into the strips.
@@ -136,6 +244,10 @@ impl ReadyPage {
             let Some(tile) = self.tiles.get_mut(patch.strip) else {
                 continue;
             };
+            // It may have been painted before the selection changed.
+            if self.painting.contains(&patch.strip) {
+                tile.outdated = true;
+            }
             let width = tile.pixel_width;
             let row_bytes = width as usize * 4;
             let height: u32 = tile.pieces.iter().map(|p| p.rows).sum();
@@ -163,12 +275,6 @@ impl ReadyPage {
                 piece.handle = widget::image::Handle::from_rgba(width, piece.rows, copy);
             }
         }
-    }
-
-    /// Logical height not painted yet.
-    fn unpainted(&self) -> f32 {
-        let painted: f32 = self.tiles.iter().map(|t| t.height).sum();
-        (self.height - painted).max(0.0)
     }
 }
 
@@ -396,7 +502,13 @@ pub fn view<'a>(
             // reports the pointer from the page's top-left, scrolled
             // sideways or not, for finding links and selecting.
             let mut sheet = widget::column::with_capacity(page.tiles.len() + 1)
-                .width(Length::Fixed(sheet_width));
+                .width(Length::Fixed(sheet_width))
+                .push(Watch {
+                    seen: page.seen,
+                    height: page.height,
+                    factor,
+                    tell: Box::new(move |seen| Message::PageSeen(id, seen)),
+                });
             let mut top = 0.0;
             let mut tiles = page.tiles.iter().peekable();
             while let Some(first) = tiles.next() {
@@ -408,6 +520,14 @@ pub fn view<'a>(
                 let mut strips = widget::column::with_capacity(run.len());
                 let mut height = 0.0;
                 for tile in run {
+                    // Holds its place, so nothing moves when it is painted.
+                    if tile.pieces.is_empty() {
+                        strips = strips.push(
+                            widget::Space::new()
+                                .width(Length::Fixed(tile.width * factor))
+                                .height(Length::Fixed(tile.height * factor)),
+                        );
+                    }
                     for piece in &tile.pieces {
                         strips = strips.push(
                             widget::image(piece.handle.clone())
@@ -436,15 +556,6 @@ pub fn view<'a>(
                     Element::from(tracked)
                 });
                 top += height;
-            }
-            // The rest of a long page is still being painted: hold its
-            // place so the scrollbar and the layout below do not jump.
-            if page.more {
-                sheet = sheet.push(
-                    widget::Space::new()
-                        .width(Length::Fixed(sheet_width))
-                        .height(Length::Fixed(page.unpainted() * factor)),
-                );
             }
             // Leaving the whole sheet (not just one stretch of it) ends a
             // press or drag.
@@ -479,6 +590,88 @@ pub fn view<'a>(
             }
             column.into()
         }
+    }
+}
+
+/// Sits at the top of a page, unseen, and tells which part of the page is
+/// on screen when that changed.
+struct Watch<'a> {
+    /// What it told last.
+    seen: Option<Seen>,
+    /// The page's height at 100%, and the scale it is shown at.
+    height: f32,
+    factor: f32,
+    tell: Box<dyn Fn(Seen) -> Message + 'a>,
+}
+
+impl Watch<'_> {
+    /// `top`: the page's top, from the top of the screen's part of it.
+    fn look(&self, top: f32, screen: f32) -> Option<Seen> {
+        let screen = screen / self.factor.max(0.01);
+        let from = top / self.factor.max(0.01);
+        let now = Seen {
+            top: from.clamp(0.0, self.height),
+            bottom: (from + screen).clamp(0.0, self.height),
+            screen,
+        };
+        // Not for every line scrolled: strips are painted well ahead.
+        let moved = self.seen.is_none_or(|old| {
+            let step = screen / 4.0;
+            (old.top - now.top).abs() > step
+                || (old.bottom - now.bottom).abs() > step
+                || (old.screen - now.screen).abs() > step
+        });
+        (moved && screen > 0.0).then_some(now)
+    }
+}
+
+impl advanced::Widget<Message, cosmic::Theme, cosmic::Renderer> for Watch<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        _: &mut advanced::widget::Tree,
+        _: &cosmic::Renderer,
+        _: &advanced::layout::Limits,
+    ) -> advanced::layout::Node {
+        advanced::layout::Node::new(Size::ZERO)
+    }
+
+    fn update(
+        &mut self,
+        _: &mut advanced::widget::Tree,
+        _: &Event,
+        layout: advanced::Layout<'_>,
+        _: cosmic::iced::mouse::Cursor,
+        _: &cosmic::Renderer,
+        _: &mut dyn advanced::Clipboard,
+        shell: &mut advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Some(seen) = self.look(viewport.y - layout.bounds().y, viewport.height) {
+            self.seen = Some(seen);
+            shell.publish((self.tell)(seen));
+        }
+    }
+
+    fn draw(
+        &self,
+        _: &advanced::widget::Tree,
+        _: &mut cosmic::Renderer,
+        _: &cosmic::Theme,
+        _: &advanced::renderer::Style,
+        _: advanced::Layout<'_>,
+        _: cosmic::iced::mouse::Cursor,
+        _: &Rectangle,
+    ) {
+    }
+}
+
+impl<'a> From<Watch<'a>> for Element<'a, Message> {
+    fn from(watch: Watch<'a>) -> Self {
+        Self::new(watch)
     }
 }
 
@@ -528,13 +721,17 @@ mod tests {
             width,
             height,
             scale: 1.0,
+            places: vec![mail_render::Place {
+                width,
+                height,
+                wide: false,
+            }],
             tiles: vec![mail_render::Strip {
                 pixels: std::sync::Arc::new(pixels),
                 width,
                 height,
                 wide: false,
             }],
-            more: false,
             blocked: 0,
             trackers: Vec::new(),
             truncated: false,
@@ -569,6 +766,247 @@ mod tests {
             (row(&page, 0), row(&page, 300), row(&page, 4095)),
             (0, 49, 79)
         );
+    }
+
+    /// A page of ten strips of 1000 rows, the first two painted.
+    fn long_page() -> ReadyPage {
+        let strip = mail_render::Strip {
+            pixels: std::sync::Arc::new(vec![9; 100 * 1000 * 4]),
+            width: 100,
+            height: 1000,
+            wide: false,
+        };
+        let mut page = page(100, 1);
+        page.height = 10_000.0;
+        page.tiles = (0..10)
+            .map(|_| Tile {
+                pieces: Vec::new(),
+                outdated: false,
+                pixel_width: 100,
+                width: 100.0,
+                height: 1000.0,
+                wide: false,
+            })
+            .collect();
+        page.add_strip(0, strip.clone());
+        page.add_strip(1, strip);
+        page
+    }
+
+    fn seen(top: f32) -> Seen {
+        Seen {
+            top,
+            bottom: (top + 500.0).min(10_000.0),
+            screen: 500.0,
+        }
+    }
+
+    /// Paints until nothing more is wanted.
+    fn paint(page: &mut ReadyPage) {
+        loop {
+            let strips = page.to_paint();
+            if strips.is_empty() {
+                return;
+            }
+            page.start_painting(&strips);
+            assert!(page.to_paint().is_empty(), "one request at a time");
+            page.painting.clear();
+            page.add_strips(mail_render::Strips {
+                tiles: strips
+                    .into_iter()
+                    .map(|i| {
+                        let strip = mail_render::Strip {
+                            pixels: std::sync::Arc::new(vec![9; 100 * 1000 * 4]),
+                            width: 100,
+                            height: 1000,
+                            wide: false,
+                        };
+                        (i, strip)
+                    })
+                    .collect(),
+            });
+        }
+    }
+
+    #[test]
+    fn strips_are_painted_near_what_is_read_and_dropped_far_from_it() {
+        let mut page = long_page();
+        assert!(page.to_paint().is_empty(), "not before it is on screen");
+        page.look_at(seen(0.0));
+        paint(&mut page);
+        assert_eq!(page.painted(), [0, 1]);
+        // Dragged to the middle: what is on screen first.
+        page.look_at(seen(5200.0));
+        assert_eq!(page.to_paint()[0], 5);
+        paint(&mut page);
+        assert_eq!(page.painted(), [4, 5, 6], "the start was dropped");
+        // A little further: kept for going back.
+        page.look_at(seen(6400.0));
+        paint(&mut page);
+        assert_eq!(page.painted(), [4, 5, 6, 7]);
+        page.look_at(seen(9500.0));
+        paint(&mut page);
+        assert_eq!(page.painted(), [7, 8, 9]);
+        // Another message is opened: only the first screens stay.
+        page.look_at(seen(0.0));
+        paint(&mut page);
+        page.look_at(seen(1900.0));
+        paint(&mut page);
+        page.leave();
+        assert_eq!(page.painted(), [0, 1, 2]);
+        assert!(page.seen.is_none());
+    }
+
+    #[test]
+    fn a_strip_painted_while_the_selection_changed_is_painted_again() {
+        let mut page = long_page();
+        page.look_at(seen(2100.0));
+        let strips = page.to_paint();
+        assert_eq!(strips, [2, 3]);
+        page.start_painting(&strips);
+        assert_eq!(page.painted(), [0, 1, 2, 3], "patches are asked for these");
+        page.apply_patches(vec![mail_render::Patch {
+            strip: 2,
+            top: 0,
+            width: 100,
+            height: 1,
+            pixels: vec![7; 400],
+        }]);
+        page.painting.clear();
+        assert_eq!(page.to_paint(), [2, 3]);
+        paint(&mut page);
+        assert!(page.to_paint().is_empty());
+    }
+
+    /// A long email as the reader shows it: scrolled anywhere, its own
+    /// content is on screen, and only a little of it in memory.
+    #[tokio::test]
+    async fn a_long_email_shows_wherever_it_is_scrolled_to() {
+        use cosmic::iced::advanced::{clipboard, mouse, renderer::Headless};
+        use cosmic::iced::runtime::user_interface::{Cache, UserInterface};
+        const SCREEN: Size = Size::new(500.0, 600.0);
+        // Bands of 500 px, each in a colour of its own.
+        let bands: String = (0..100)
+            .map(|i| format!(r#"<div style="height:500px;background:rgb({i},200,50)"></div>"#))
+            .collect();
+        let options = mail_render::Options {
+            width: 400,
+            scale: 1.0,
+            allow_remote: false,
+            dark: false,
+        };
+        let renderer = mail_render::Renderer::new();
+        let html = format!(r#"<body style="margin:0">{bands}</body>"#);
+        let page = renderer.render(1, html, options).await.unwrap();
+        assert!(page.height >= 50_000);
+        let generation = page.generation;
+        let mut state = PageState::Ready(ReadyPage::new(page));
+        let mut screen = <cosmic::Renderer as Headless>::new(
+            cosmic::iced::Font::DEFAULT,
+            14.0.into(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("a renderer without a window");
+        let mut cache = Cache::new();
+        let cursor = mouse::Cursor::Available(cosmic::iced::Point::new(200.0, 300.0));
+        let wheel = |y: f32| {
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y },
+            })
+        };
+        let mut shown = Vec::new();
+        for by in [0.0, -900.0, -20_000.0, -90_000.0, 30_000.0, 90_000.0] {
+            let mut event = Some(wheel(by));
+            // Frames until nothing more is asked for.
+            for _ in 0..20 {
+                let shape = Shown {
+                    fit_width: false,
+                    on_link: false,
+                    offer_trust: false,
+                };
+                let body = view(1, &state, false, 450.0, "", shape, Vec::new());
+                let mut ui = UserInterface::build(
+                    widget::scrollable(body).height(Length::Fill),
+                    SCREEN,
+                    cache,
+                    &mut screen,
+                );
+                let redraw = Event::Window(cosmic::iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                ));
+                let mut messages = Vec::new();
+                for event in event.take().into_iter().chain([redraw]) {
+                    let _ = ui.update(
+                        &[event],
+                        cursor,
+                        &mut screen,
+                        &mut clipboard::Null,
+                        &mut messages,
+                    );
+                }
+                let theme = cosmic::theme::Theme::light();
+                let style = advanced::renderer::Style {
+                    icon_color: cosmic::iced::Color::BLACK,
+                    text_color: cosmic::iced::Color::BLACK,
+                    scale_factor: 1.0,
+                };
+                ui.draw(&mut screen, &theme, &style, cursor);
+                cache = ui.into_cache();
+                let PageState::Ready(page) = &mut state else {
+                    unreachable!()
+                };
+                for message in messages {
+                    if let Message::PageSeen(1, seen) = message {
+                        page.look_at(seen);
+                    }
+                }
+                let strips = page.to_paint();
+                if strips.is_empty() {
+                    break;
+                }
+                page.start_painting(&strips);
+                let strips = renderer.paint(1, generation, strips).await.unwrap();
+                page.painting.clear();
+                page.add_strips(strips);
+            }
+            let pixels = screen.screenshot(Size::new(500, 600), 1.0, cosmic::iced::Color::WHITE);
+            let at = (500 * 300 + 200) * 4;
+            let [red, green, blue] = [pixels[at], pixels[at + 1], pixels[at + 2]];
+            assert_eq!((green, blue), (200, 50), "scrolled by {by}: not painted");
+            shown.push(red);
+            let PageState::Ready(page) = &state else {
+                unreachable!()
+            };
+            let painted = page.painted().len();
+            assert!(painted <= 4, "{painted} strips of {}", page.tiles.len());
+        }
+        assert_eq!(shown[0], 0, "{shown:?}");
+        assert!(shown[1] >= 2, "{shown:?}");
+        assert!(shown[2] > 35, "{shown:?}");
+        assert_eq!(shown[3], 99, "{shown:?}");
+        assert!((30..50).contains(&shown[4]), "{shown:?}");
+        assert_eq!(shown[5], 0, "{shown:?}");
+    }
+
+    #[test]
+    fn a_page_tells_where_it_is_on_screen() {
+        let watch = |seen| Watch {
+            seen,
+            height: 10_000.0,
+            factor: 0.5,
+            tell: Box::new(|_| Message::Done(Ok(()))),
+        };
+        // Shown at half size, a screen of 400 px fits 800 of the page's.
+        let first = watch(None).look(-100.0, 400.0).unwrap();
+        assert_eq!((first.top, first.bottom), (0.0, 600.0));
+        assert!(watch(Some(first)).look(-60.0, 400.0).is_none(), "a bit");
+        let on = watch(Some(first)).look(2000.0, 400.0).unwrap();
+        assert_eq!((on.top, on.bottom, on.screen), (4000.0, 4800.0, 800.0));
+        // Far above the screen: its end.
+        let past = watch(Some(on)).look(90_000.0, 400.0).unwrap();
+        assert_eq!((past.top, past.bottom), (10_000.0, 10_000.0));
+        assert!(watch(Some(past)).look(95_000.0, 400.0).is_none());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use mail_core::service::Destination;
 use crate::fl;
 use crate::pages::add_account::{self, Form};
 use crate::pages::composer::{self, Composer};
-use crate::pages::html_view::{PageState, ReadyPage};
+use crate::pages::html_view::{Again, PageState, ReadyPage};
 use crate::pages::sidebar::{self, Mailbox};
 use crate::pages::source_view::Source;
 use crate::pages::{message_list, reader};
@@ -579,9 +579,10 @@ pub enum Message {
         mail_render::Options,
         Result<mail_render::Page, String>,
     ),
-    /// More strips of a long page, painted after its first screen.
-    /// The render generation ([`mail_render::Page::generation`]) they
-    /// belong to.
+    /// The part of a message's page on screen changed.
+    PageSeen(MessageId, crate::pages::html_view::Seen),
+    /// Strips of a long page, painted as it is scrolled, and the render
+    /// generation ([`mail_render::Page::generation`]) they belong to.
     PageStrips(MessageId, u64, Result<mail_render::Strips, String>),
     /// A window's new width (only the main window's is used).
     WindowResized(cosmic::iced::window::Id, f32),
